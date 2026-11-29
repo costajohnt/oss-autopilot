@@ -76,7 +76,7 @@ GITHUB_TOKEN=$(gh auth token) node "${CLAUDE_PLUGIN_ROOT}/packages/core/dist/cli
 
 **gh CLI for operations MCP/CLI doesn't expose** (rebase, force-push, rerun):
 ```bash
-gh pr view NUMBER --repo OWNER/REPO --json state,title,updatedAt,mergeable,mergeStateStatus,statusCheckRollup,reviewDecision,reviews,baseRefName,headRefName
+gh pr view NUMBER --repo OWNER/REPO --json state,title,updatedAt,mergeable,mergeStateStatus,statusCheckRollup,reviewDecision,baseRefName,headRefName
 ```
 
 **On failure:** if MCP + CLI + gh all fail, report every error and stop — do not improvise.
@@ -107,7 +107,7 @@ node "${CLAUDE_PLUGIN_ROOT}/packages/core/dist/cli.bundle.cjs" pr-preflight --lo
 
 `--local` makes no GitHub call and `<main-branch>` is the PR's base branch. Read `data.behind`: the number of commits the branch is behind `data.remote`/`data.base` after a fetch (`null` means the ref could not be fetched; the `upstream-drift` entry's `summary` says why). Ignore the other `data.checks` entries and the exit code here: they gate a new PR. `success: false` means the command did not run; report the error instead of a count.
 
-If behind, check review state first via `gh pr view NUMBER --repo OWNER/REPO --json reviewDecision,reviews`:
+If behind, check review state first: `reviewDecision` from `gh pr view NUMBER --repo OWNER/REPO --json reviewDecision`, plus `data.reviews` from `comments <pr-url> --include-own --json` (each entry's `user`, `state` and `submittedAt`; `--include-own` keeps verdict-only approvals; skip entries by the user). `reviewDecision` stays empty on repos that require no review, so a review by someone else in `data.reviews` counts as active even then:
 
 - **Active review:** do NOT auto-rebase. Recommend new commits on top; rebase only on explicit user request.
 - **No active review (Tier 1):** `git rebase upstream/<main>`. If clean: `git branch --set-upstream-to=origin/<branch>`, `git fetch origin <branch>`, then ask via `AskUserQuestion` ("Force-push the rebased `<branch>` to `<fork>` for PR #N?") and run `git push --force-with-lease` only on a yes. If `--force-with-lease` fails, STOP — do NOT fall back to `--force`. If conflicts, `git rebase --abort` and escalate to Tier 2.
@@ -129,16 +129,19 @@ Read `pr.ciCategorization.category` (#1272) — five mutually-exclusive states p
 `pr.ciCategorization.summary` is a short pre-rendered description; render it verbatim if displaying inline. Do NOT re-derive the category from `failingCheckNames` + `classifiedChecks` — the typed function is the canonical source.
 
 ### 4. Check Reviews
+
 ```bash
-gh pr view NUMBER --repo OWNER/REPO --json reviews,reviewDecision
+gh pr view NUMBER --repo OWNER/REPO --json reviewDecision
 ```
+Read the reviews themselves through `mcp__plugin_oss-autopilot_oss-autopilot__comments` (or `comments <pr-url> --json`), which fences every body. Never add `reviews` to a `gh pr view --json` list: it returns review bodies outside the fence.
+
 - `APPROVED` — has approvals
 - `CHANGES_REQUESTED` — needs updates (Tier 2)
 - `REVIEW_REQUIRED` — awaiting review
 
 ### 5. Check for Missing Required Files
 
-`gh api repos/OWNER/REPO/issues/NUMBER/comments --jq '.[] | select(.user.login | endswith("[bot]")) | {author: .user.login, body: .body}'` — look for `changeset-bot` (missing changeset), `CLAassistant` (unsigned CLA), `codecov` (informational), `copilot` (automated suggestions).
+`comments <pr-url> --json --bots` (or `mcp__plugin_oss-autopilot_oss-autopilot__comments` with `showBots: true`) — bot comment bodies arrive pre-fenced; look for `changeset-bot` (missing changeset), `CLAassistant` (unsigned CLA), `codecov` (informational), `copilot` (automated suggestions).
 
 ### 6. Multi-Repo Batches and Same-Repo Coordination
 
