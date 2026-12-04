@@ -66,7 +66,7 @@ Restart Claude Code, then:
 
 Setup asks for your GitHub username, the languages and labels you care about, and how many PRs you want open at once. After that, run `/oss` whenever you want to check in.
 
-**About the first run.** The marketplace install ships the CLI and dashboard prebuilt, taken from the published `@oss-autopilot/core` package. Nothing is installed or built in the plugin directory. The bundled MCP server is fetched by `npx` at a pinned version the first time Claude Code starts it.
+**About the first run.** The marketplace install ships the CLI and dashboard prebuilt, taken from the published `@oss-autopilot/core` package. Nothing is installed or built in the plugin directory. The plugin's MCP server ships prebuilt in the same tree and runs with `node`, on the same core version as the CLI. (A source checkout of this repo has no built MCP bundle, so its `.mcp.json` fetches `@oss-autopilot/mcp` by `npx` at a pinned version instead.)
 
 ## Other ways to run it
 
