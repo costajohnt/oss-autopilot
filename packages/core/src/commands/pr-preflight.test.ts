@@ -173,6 +173,7 @@ describe('runPrPreflight: a ready branch', () => {
       ['repo-cap', 'pass'],
       ['repo-policy', 'pass'],
       ['commit-rules', 'skipped'],
+      ['pr-description', 'skipped'],
     ]);
     expect(mocks.reposGet).toHaveBeenCalledWith({ owner: 'up', repo: 'proj' });
     expect(mocks.getBranch).toHaveBeenCalledWith({ owner: 'up', repo: 'proj', branch: 'main' });
@@ -444,6 +445,7 @@ describe('runPrPreflight: without GitHub', () => {
       ['repo-cap', 'skipped'],
       ['repo-policy', 'pass'],
       ['commit-rules', 'skipped'],
+      ['pr-description', 'skipped'],
     ]);
     expect(summaryOf(data, 'repo-cap')).toContain('no GitHub token');
     expect(mocks.reposGet).not.toHaveBeenCalled();
@@ -622,6 +624,32 @@ describe('runPrPreflight: the staged body and the issue labels (#2040)', () => {
     expect(statusOf(staged, 'repo-policy')).toBe('pass');
   });
 
+  it('checks the staged title for a WIP marker unless the PR is a draft (#1910)', async () => {
+    const titleFile = runDraftPath({ name: 'oss-up-proj-7-pr-title.txt' }).path;
+    fs.writeFileSync(titleFile, '[WIP] fix: handle blank input\n', { mode: 0o600 });
+    const options = {
+      titleFile,
+      dir: ctx.clone,
+      fetch: false,
+      local: true,
+      bodyFile: stageBody('The parser now returns an empty list for blank input.'),
+    };
+
+    const ready = await runPrPreflight(options);
+    expect(statusOf(ready, 'pr-description')).toBe('fail');
+    expect(ready.verdict).toBe('fail');
+    expect(statusOf(await runPrPreflight({ ...options, draft: true }), 'pr-description')).toBe('pass');
+  });
+
+  it('does not count body lines copied from the staged template (#1910)', async () => {
+    const template = '## Summary\n\nDescribe your changes here.\n';
+    const templateFile = runDraftPath({ name: 'oss-up-proj-7-pr-template.md' }).path;
+    fs.writeFileSync(templateFile, template, { mode: 0o600 });
+    const options = { templateFile, dir: ctx.clone, fetch: false, local: true, bodyFile: stageBody(template) };
+
+    expect(statusOf(await runPrPreflight(options), 'pr-description')).toBe('fail');
+  });
+
   it('reads the body only from the draft directory', async () => {
     const outside = path.join(ctx.tmp, 'body.md');
     fs.writeFileSync(outside, 'Assisted-by: Some Tool\n');
@@ -765,6 +793,6 @@ describe('printPrPreflight', () => {
     const lines = log.mock.calls.map((call) => String(call[0]));
     expect(lines[0]).toBe('\nPR preflight: FAIL  (detached HEAD) -> up/proj:main');
     expect(lines).toContain('  [fail] head-branch: detached HEAD: check out a feature branch before opening a PR');
-    expect(lines).toHaveLength(9);
+    expect(lines).toHaveLength(10);
   });
 });

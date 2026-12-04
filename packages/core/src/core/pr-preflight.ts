@@ -8,6 +8,7 @@
  * needs); the verdict and the output shape do not change.
  */
 
+import { hasDescription } from './compliance-score.js';
 import type { IssueAvailabilityVerdict, IssueVerification } from './issue-verification.js';
 import type { RepoCapStatus } from './repo-cap.js';
 import { banNote, fencePolicyText, quote, summarizePolicy, type RepoPolicy } from './repo-policy.js';
@@ -83,6 +84,12 @@ export interface PreflightFacts {
   isFirstContribution: boolean;
   /** The staged PR body (`--body-file`); null when none was given. */
   prBody: string | null;
+  /** The repo's PR template (`--template-file`); body lines found in it are not counted as prose. */
+  prTemplate: string | null;
+  /** The staged PR title (`--title-file`); null when none was given. */
+  prTitle: string | null;
+  /** The PR will be opened as a draft (`--draft`). */
+  isDraft: boolean;
   /** The issue's label names, read only for a `maintainer-label` gate; null when not read. */
   issueLabels: string[] | null;
   /** Why the label read failed. */
@@ -580,6 +587,86 @@ export function checkCommitRules(facts: PreflightFacts): PreflightCheck {
   );
 }
 
+/**
+ * A title opening with a work-in-progress marker: `WIP` as a word (`WIP:`, `WIP -`, `wip(scope):`), `[WIP]`,
+ * `(WIP)`, `[Draft]`, `Draft:` or a construction sign. Only these: a prefix a repo's own template asks for is left alone.
+ */
+const WIP_TITLE = /^\s*(?:\u{1F6A7}|wip\b|[[(]\s*(?:wip|draft)\s*[\])]|draft\s*:)/iu;
+/** Lines a PR template brings rather than a description of the change, tested on the trimmed line. */
+const TEMPLATE_LINES: readonly RegExp[] = [
+  /^#{1,6}(?:\s|$)/,
+  /^>?\s*(?:[-*+]|\d{1,9}[.)])\s+\[[ x]\]/i,
+  // A bold pseudo-heading, optionally followed by a parenthetical: `**What kind of change is this?** (pick one)`.
+  /^(?:\*\*[^*\n]+\*\*|__[^_\n]+__)(?: ?\([^)\n]*\))?$/,
+];
+const SETEXT_UNDERLINE = /^(?:=+|-+)$/;
+const FENCE = /^(?:`{3}|~{3})/;
+/** Images, links and HTML tags: their alt text, link text, URLs and attributes are not prose. */
+const IMAGE_OR_LINK = /!?\[[^[\]\n]*\]\([^()\n]*\)/g;
+const HTML_TAG = /<[^<>\n]*>/g;
+
+function isTemplateLine(line: string, next: string | undefined, templateLines: ReadonlySet<string>): boolean {
+  if (templateLines.has(line) || SETEXT_UNDERLINE.test(line)) return true;
+  // The text line of a setext heading (`Description` over `---`).
+  if (line !== '' && next !== undefined && SETEXT_UNDERLINE.test(next)) return true;
+  return TEMPLATE_LINES.some((pattern) => pattern.test(line));
+}
+
+/**
+ * The body without what a template brings: HTML comments first (a comment's
+ * closer may sit on a template line), then fenced code, lines that appear in
+ * the repo's template, headings, checklists and bold pseudo-headings, then
+ * images, links and tags.
+ */
+function bodyProse(body: string, template: string | null): string {
+  const templateLines = new Set((template ?? '').split('\n').map((line) => line.trim()));
+  templateLines.delete('');
+  const lines = body
+    .replaceAll(HTML_COMMENT, ' ')
+    .split('\n')
+    .map((line) => line.trim());
+  const kept: string[] = [];
+  let isInFence = false;
+  for (const [index, line] of lines.entries()) {
+    if (FENCE.test(line)) {
+      isInFence = !isInFence;
+      continue;
+    }
+    if (!isInFence && !isTemplateLine(line, lines[index + 1], templateLines)) kept.push(line);
+  }
+  return kept.join('\n').replaceAll(IMAGE_OR_LINK, ' ').replaceAll(HTML_TAG, ' ');
+}
+
+/**
+ * The staged title and body are ready to publish (#1910): the body says
+ * something beyond what the PR template brings ({@link bodyProse}), and a
+ * PR that is not a draft has no WIP marker in its title. Nothing is filled in.
+ */
+export function checkPrDescription(facts: PreflightFacts): PreflightCheck {
+  const id = 'pr-description';
+  const { prBody, prTitle } = facts;
+  if (prBody === null && prTitle === null) {
+    return check(
+      id,
+      'skipped',
+      'no --title-file or --body-file given, so the description and WIP-title gate did not run; re-run with both before opening the PR',
+    );
+  }
+  const problems: string[] = [];
+  if (prBody !== null && !hasDescription(bodyProse(prBody, facts.prTemplate))) {
+    problems.push(
+      'empty description: the body has no prose beyond the template headings, comments and checklist; say what changed and why',
+    );
+  }
+  if (prTitle !== null && !facts.isDraft && WIP_TITLE.test(prTitle)) {
+    problems.push(
+      'WIP title: the title starts with a work-in-progress marker and the PR is not a draft; drop the marker or open a draft',
+    );
+  }
+  if (problems.length > 0) return check(id, 'fail', problems.join('; '));
+  return check(id, 'pass', 'the staged title and body are ready to publish');
+}
+
 /** Every check, in output order. A new check is added here. */
 export const PREFLIGHT_CHECKS: ReadonlyArray<(facts: PreflightFacts) => PreflightCheck> = [
   checkDrift,
@@ -590,6 +677,7 @@ export const PREFLIGHT_CHECKS: ReadonlyArray<(facts: PreflightFacts) => Prefligh
   checkRepoCap,
   checkRepoPolicy,
   checkCommitRules,
+  checkPrDescription,
 ];
 
 /** `fail` when any check fails, else `warn` when any warns, else `pass`. Skipped checks do not count. */

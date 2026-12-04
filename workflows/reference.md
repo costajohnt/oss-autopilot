@@ -181,8 +181,11 @@ The draft protocol, "Before drafting a comment" and "Approval to post" live in [
 # (exit 1 on fail); each checks[] entry has id, status (pass | warn | fail | skipped), summary, details.
 # Reads only; --fetch refreshes <remote>/<base> first. No token, or --local: network checks come back
 # skipped. Exit 1 with success: true is a fail verdict; success: false means the gate did not run.
-# --body-file: the staged PR body, checked for the disclosure line a disclosure-required repo needs.
-<prefix> pr-preflight [issue-url-or-number] [--dir <path>] [--base <branch>] [--fetch] [--local] [--body-file "<draft-path>"] --json
+# --body-file: the staged PR body, checked for a description beyond the template and for the disclosure line a
+# disclosure-required repo needs. --title-file: the staged title, which fails with a WIP marker unless --draft.
+# --template-file: the repo's PR template; body lines copied from it do not count as a description.
+# pr-description comes back skipped without --title-file and --body-file: the gate did not run.
+<prefix> pr-preflight [issue-url-or-number] [--dir <path>] [--base <branch>] [--fetch] [--local] [--title-file "<draft-path>"] [--body-file "<draft-path>"] [--template-file "<draft-path>"] [--draft] --json
 
 # Compute the fresh repo health rubric (1–10 rubricScore + verdict) for owner/repo;
 # includes the cached historyScore when one exists (#1271, #1465 — docs/repo-scores.md)
