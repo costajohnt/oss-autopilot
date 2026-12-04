@@ -8,6 +8,7 @@
  * needs); the verdict and the output shape do not change.
  */
 
+import { hasDescription } from './compliance-score.js';
 import type { IssueAvailabilityVerdict, IssueVerification } from './issue-verification.js';
 import type { RepoCapStatus } from './repo-cap.js';
 import { banNote, fencePolicyText, quote, summarizePolicy, type RepoPolicy } from './repo-policy.js';
@@ -83,6 +84,10 @@ export interface PreflightFacts {
   isFirstContribution: boolean;
   /** The staged PR body (`--body-file`); null when none was given. */
   prBody: string | null;
+  /** The staged PR title (`--title-file`); null when none was given. */
+  prTitle: string | null;
+  /** The PR will be opened as a draft (`--draft`). */
+  isDraft: boolean;
   /** The issue's label names, read only for a `maintainer-label` gate; null when not read. */
   issueLabels: string[] | null;
   /** Why the label read failed. */
@@ -580,6 +585,43 @@ export function checkCommitRules(facts: PreflightFacts): PreflightCheck {
   );
 }
 
+/** A title opening with a work-in-progress marker. Only these: a prefix a repo's own template asks for is left alone. */
+const WIP_TITLE = /^\s*(?:\[\s*wip\s*\]|wip\s*:|draft\s*:)/i;
+/** Heading lines and checklist lines (ticked or not): what a PR template brings, not a description of the change. */
+const HEADING_LINE = /^ {0,3}#{1,6}(?:[ \t]|$)/;
+const CHECKLIST_LINE = /^[\s>]*(?:[-*+]|\d{1,9}[.)])\s+\[[ x]\]/i;
+
+function withoutTemplateLines(body: string): string {
+  return body
+    .split('\n')
+    .filter((line) => !HEADING_LINE.test(line) && !CHECKLIST_LINE.test(line))
+    .join('\n');
+}
+
+/**
+ * The staged title and body are ready to publish (#1910): the body says
+ * something beyond the PR template's headings, comments and checklist, and a
+ * PR that is not a draft has no WIP marker in its title. Nothing is filled in.
+ */
+export function checkPrDescription(facts: PreflightFacts): PreflightCheck {
+  const id = 'pr-description';
+  const { prBody, prTitle } = facts;
+  if (prBody === null && prTitle === null) return check(id, 'skipped', 'no staged title or body given');
+  const problems: string[] = [];
+  if (prBody !== null && !hasDescription(withoutTemplateLines(prBody))) {
+    problems.push(
+      'empty description: the body has no prose beyond the template headings, comments and checklist; say what changed and why',
+    );
+  }
+  if (prTitle !== null && !facts.isDraft && WIP_TITLE.test(prTitle)) {
+    problems.push(
+      'WIP title: the title starts with a work-in-progress marker and the PR is not a draft; drop the marker or open a draft',
+    );
+  }
+  if (problems.length > 0) return check(id, 'fail', problems.join('; '));
+  return check(id, 'pass', 'the staged title and body are ready to publish');
+}
+
 /** Every check, in output order. A new check is added here. */
 export const PREFLIGHT_CHECKS: ReadonlyArray<(facts: PreflightFacts) => PreflightCheck> = [
   checkDrift,
@@ -590,6 +632,7 @@ export const PREFLIGHT_CHECKS: ReadonlyArray<(facts: PreflightFacts) => Prefligh
   checkRepoCap,
   checkRepoPolicy,
   checkCommitRules,
+  checkPrDescription,
 ];
 
 /** `fail` when any check fails, else `warn` when any warns, else `pass`. Skipped checks do not count. */

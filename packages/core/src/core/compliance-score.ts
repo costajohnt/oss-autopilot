@@ -361,6 +361,11 @@ function proseOf(body: string): string {
   );
 }
 
+/** The body has enough prose outside scaffolding and references to describe a change; `pr-preflight` uses it too (#1910). */
+export function hasDescription(body: string): boolean {
+  return (proseOf(body).match(/\p{L}/gu)?.length ?? 0) >= 10;
+}
+
 // Headings are never required: a sentence or two of what and why is a full
 // description, and requiring a heading set pads small PRs with filler sections.
 function checkDescription(meta: PRMetadata): ComplianceCheckResult {
@@ -369,8 +374,7 @@ function checkDescription(meta: PRMetadata): ComplianceCheckResult {
   if (trimmed.length === 0) {
     return { status: 'fail', weight, detail: 'description is empty' };
   }
-  const prose = proseOf(meta.body);
-  if ((prose.match(/\p{L}/gu)?.length ?? 0) >= 10) {
+  if (hasDescription(meta.body)) {
     return { status: 'pass', weight, detail: 'describes the change' };
   }
   return {

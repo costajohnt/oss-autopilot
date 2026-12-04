@@ -31,6 +31,8 @@ interface PrPreflightCliOptions {
   fetch?: boolean;
   local?: boolean;
   bodyFile?: string;
+  titleFile?: string;
+  draft?: boolean;
 }
 
 /** Options commander parses for `policy set`. */
@@ -1872,8 +1874,10 @@ export const commands: CLICommandDef[] = [
         .option('--local', 'Skip every GitHub read: local checks and numbers only')
         .option(
           '--body-file <path>',
-          'Staged PR body (a file in the draft directory) to check the disclosure rule against',
+          'Staged PR body (a file in the draft directory) to check for a description and the disclosure rule',
         )
+        .option('--title-file <path>', 'Staged PR title (a file in the draft directory) to check for a WIP marker')
+        .option('--draft', 'The PR will be opened as a draft, which may keep a WIP title')
         .option('--json', 'Output as JSON')
         .action(async (issue: string | undefined, options: PrPreflightCliOptions) => {
           const { PrPreflightOutputSchema } = await import('./formatters/json.js');
@@ -1886,6 +1890,8 @@ export const commands: CLICommandDef[] = [
               fetch: options.fetch === true,
               local: options.local === true,
               bodyFile: options.bodyFile,
+              titleFile: options.titleFile,
+              draft: options.draft === true,
             });
             // A caller that only sees the exit code still stops on a failed gate; the output prints in full.
             if (data.verdict === 'fail') process.exitCode = 1;

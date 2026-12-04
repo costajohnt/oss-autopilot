@@ -216,8 +216,9 @@ On a command that posts or stores the text, `--body-file` and `--from-file` requ
 # (exit 1 on fail); each checks[] entry has id, status (pass | warn | fail | skipped), summary, details.
 # Reads only; --fetch refreshes <remote>/<base> first. No token, or --local: network checks come back
 # skipped. Exit 1 with success: true is a fail verdict; success: false means the gate did not run.
-# --body-file: the staged PR body, checked for the disclosure line a disclosure-required repo needs.
-<prefix> pr-preflight [issue-url-or-number] [--dir <path>] [--base <branch>] [--fetch] [--local] [--body-file "<draft-path>"] --json
+# --body-file: the staged PR body, checked for a description beyond the template and for the disclosure line a
+# disclosure-required repo needs. --title-file: the staged title, which fails with a WIP marker unless --draft.
+<prefix> pr-preflight [issue-url-or-number] [--dir <path>] [--base <branch>] [--fetch] [--local] [--title-file "<draft-path>"] [--body-file "<draft-path>"] [--draft] --json
 
 # Compute the fresh repo health rubric (1–10 rubricScore + verdict) for owner/repo;
 # includes the cached historyScore when one exists (#1271, #1465 — docs/repo-scores.md)

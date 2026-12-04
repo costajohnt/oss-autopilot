@@ -2545,6 +2545,8 @@ describe('pr-preflight command (#1952)', () => {
       fetch: false,
       local: false,
       bodyFile: undefined,
+      titleFile: undefined,
+      draft: false,
     });
     expect(mockPrintPrPreflight).toHaveBeenCalledWith(data);
     expect(mockOutputJsonValidated).not.toHaveBeenCalled();
@@ -2575,6 +2577,8 @@ describe('pr-preflight command (#1952)', () => {
       fetch: true,
       local: false,
       bodyFile: undefined,
+      titleFile: undefined,
+      draft: false,
     });
     expect(mockOutputJsonValidated).toHaveBeenCalledWith(PrPreflightOutputSchema, data);
     expect(mockPrintPrPreflight).not.toHaveBeenCalled();
@@ -2593,6 +2597,23 @@ describe('pr-preflight command (#1952)', () => {
     ]);
 
     expect(mockRunPrPreflight).toHaveBeenCalledWith(expect.objectContaining({ bodyFile: 'oss-o-r-7-pr-body.md' }));
+  });
+
+  it('--title-file and --draft are passed through (#1910)', async () => {
+    mockRunPrPreflight.mockResolvedValue(data);
+
+    await buildProgram('pr-preflight').parseAsync([
+      'node',
+      'cli',
+      'pr-preflight',
+      '--title-file',
+      'oss-o-r-7-pr-title.txt',
+      '--draft',
+    ]);
+
+    expect(mockRunPrPreflight).toHaveBeenCalledWith(
+      expect.objectContaining({ titleFile: 'oss-o-r-7-pr-title.txt', draft: true }),
+    );
   });
 
   it('--local is passed through', async () => {

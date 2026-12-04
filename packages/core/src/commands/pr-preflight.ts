@@ -54,6 +54,10 @@ export interface PrPreflightOptions {
   local: boolean;
   /** The staged PR body, a file in the draft directory; the disclosure rule is checked against it. */
   bodyFile?: string;
+  /** The staged PR title, a file in the draft directory; checked for a WIP marker. */
+  titleFile?: string;
+  /** The PR will be opened as a draft, which may keep a WIP title. */
+  draft?: boolean;
 }
 
 export interface PrPreflightOutput {
@@ -369,6 +373,7 @@ export async function runPrPreflight(options: PrPreflightOptions): Promise<PrPre
   }
   // Read before anything else, so a bad path fails before any GitHub read.
   const prBody = options.bodyFile === undefined ? null : readDraft(options.bodyFile).content;
+  const prTitle = options.titleFile === undefined ? null : readDraft(options.titleFile).content;
   const dir = repoRoot(options.dir ?? process.cwd());
   const remotes = parseRemotesOutput(git(dir, ['remote', '-v']));
   const target = resolveTarget(remotes, options.issue);
@@ -388,6 +393,8 @@ export async function runPrPreflight(options: PrPreflightOptions): Promise<PrPre
     localDefault,
     ...policy,
     prBody,
+    prTitle,
+    isDraft: options.draft === true,
   };
   const { repo, remote, issueUrl, branch, mergeBase, ahead, behind } = facts;
   const result = runPreflightChecks(facts);
