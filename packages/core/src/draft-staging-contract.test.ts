@@ -170,12 +170,13 @@ describe('prompt files do not put text to post or store on a command line (#1930
   });
 });
 
+/**
+ * A `gh issue view` / `gh pr view` command (also `gh issue -R o/r view`) up
+ * to the end of its code span or line; a backslash continues the line.
+ */
+const GH_VIEW = /\bgh\s+(?:issue|pr)\s+(?:(?:-R\s+|--repo[\s=])[\w./-]+\s+)?view\b(?:\\\n|[^\n`])*/g;
+
 describe('prompt files read GitHub threads through the fenced commands (#2046)', () => {
-  /**
-   * A `gh issue view` / `gh pr view` command (also `gh issue -R o/r view`) up
-   * to the end of its code span or line; a backslash continues the line.
-   */
-  const GH_VIEW = /\bgh\s+(?:issue|pr)\s+(?:(?:-R\s+|--repo[\s=])[\w./-]+\s+)?view\b(?:\\\n|[^\n`])*/g;
   /** Asks for the comments: `--comments`, `-c`, or a `--json` list naming `comments`. Its output is not fenced. */
   const WANTS_COMMENTS = /\s(?:--comments\b|-c(?![\w-])|--json[\s=]+["']?[\w,]*\bcomments\b)/;
   const rawThreadReads = (text: string): string[] =>
@@ -202,6 +203,51 @@ describe('prompt files read GitHub threads through the fenced commands (#2046)',
       PROMPT_FILES.flatMap((file) => rawThreadReads(readPrompt(file)).map((command) => `${file}: ${command}`)),
       'Read an issue thread with `issue-thread <url> --json` and a PR thread with `comments <pr-url> --json` ' +
         "(add `--include-own` for the user's own comments): both fence every body (workflows/reference.md)",
+    ).toEqual([]);
+  });
+});
+
+describe('prompt files do not read PR reviews or comments raw (#2071)', () => {
+  /** A `--json` list naming `reviews`, whose entries carry review bodies. `reviewDecision` alone is fine. */
+  const WANTS_REVIEWS = /\s--json[\s=]+["']?[\w,]*\breviews\b/;
+  const rawReviewReads = (text: string): string[] =>
+    (text.match(GH_VIEW) ?? []).filter((command) => WANTS_REVIEWS.test(command));
+
+  /**
+   * A `gh api` call on a `/comments` or `/reviews` endpoint (issue comments,
+   * inline review comments, reviews), up to the end of its code span or line.
+   * Every one returns raw bodies; no exceptions, timestamp-only `--jq` reads
+   * included: `comments <pr-url> --json` carries `createdAt` and `submittedAt`.
+   */
+  const GH_API_THREAD = /\bgh\s+api\b(?:\\\n|[^\n`])*\/(?:comments|reviews)\b/g;
+
+  it('the patterns match raw review and api-thread reads and skip the rest', () => {
+    const sample = [
+      '`gh pr view 7 --json state,reviews,reviewDecision`',
+      '`gh pr view 7 --repo o/r --json="reviews"`',
+      '`gh pr view 7 --json state,reviewDecision,latestReviews`',
+      "`gh api repos/o/r/issues/7/comments --jq 'last(.[]) | .created_at'`",
+      '`gh api repos/o/r/pulls/7/reviews`',
+      '`gh api .../pulls/N/comments`',
+      '`gh api repos/o/r/pulls/7 --jq .head.sha`',
+      '`comments {prUrl} --json --bots`',
+    ].join('\n');
+    expect(rawReviewReads(sample)).toHaveLength(2);
+    expect(sample.match(GH_API_THREAD)).toHaveLength(3);
+  });
+
+  it('no prompt file reads reviews with a raw `gh pr view --json reviews`', () => {
+    expect(
+      PROMPT_FILES.flatMap((file) => rawReviewReads(readPrompt(file)).map((command) => `${file}: ${command}`)),
+      'Read reviews through `comments <pr-url> --json`: it fences every body (workflows/reference.md)',
+    ).toEqual([]);
+  });
+
+  it('no prompt file reads comments or reviews through a raw `gh api` call', () => {
+    expect(
+      findInPrompts(GH_API_THREAD),
+      'Read comments and reviews through `comments <pr-url> --json` (add `--bots` for bot comments, ' +
+        '`--include-own` to keep verdict-only reviews): it fences every body (workflows/reference.md)',
     ).toEqual([]);
   });
 });
