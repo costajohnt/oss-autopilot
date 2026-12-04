@@ -10,7 +10,7 @@ MCP server for [OSS Autopilot](https://github.com/costajohnt/oss-autopilot) — 
 
 | Feature | Count | Description |
 |---------|-------|-------------|
-| **Tools** | 37 | `daily`, `status`, `search`, `features`, `vet`, `vet-list`, `verify-issue`, `issue-thread`, `track`, `compliance-score`, `repo-vet`, `strategy`, `eval`, `comments`, `post`, `claim`, `config`, `init`, `setup`, `check-setup`, `startup`, `dismiss`, `undismiss`, `work-claim`, `work-finish`, `work-release`, `work-list`, `move`, `state-show`, `state-sync`, `state-unlink`, `guidelines-list`, `guidelines-get`, `guidelines-store`, `guidelines-reset`, `guidelines-fetch-corpus`, `policy-get` |
+| **Tools** | 38 | `daily`, `status`, `search`, `features`, `vet`, `vet-list`, `verify-issue`, `issue-thread`, `track`, `compliance-score`, `fork-prune`, `repo-vet`, `strategy`, `eval`, `comments`, `post`, `claim`, `config`, `init`, `setup`, `check-setup`, `startup`, `dismiss`, `undismiss`, `work-claim`, `work-finish`, `work-release`, `work-list`, `move`, `state-show`, `state-sync`, `state-unlink`, `guidelines-list`, `guidelines-get`, `guidelines-store`, `guidelines-reset`, `guidelines-fetch-corpus`, `policy-get` |
 | **Resources** | 6 | `oss://status`, `oss://config`, `oss://prs`, `oss://prs/shelved`, `oss://pr/{owner}/{repo}/{number}`, `oss://repo/{owner}/{repo}/guidelines` |
 | **Prompts** | 4 | `triage` (PR prioritization), `respond-to-pr` (draft response), `find-issues` (discover issues), `extract-learnings` (distill per-repo guidance from past PR feedback) |
 
@@ -125,6 +125,7 @@ The token persists across restarts. To rotate, delete the file and restart — a
 | `vet-list` | Re-vet all available issues in the configured curated issue list (no other path) | No |
 | `track` | Inspect a PR: read-only metadata lookup (nothing is tracked or persisted) | Yes |
 | `compliance-score` | Score a PR against opensource.guide best practices (#1245) | Yes |
+| `fork-prune` | List your forks and which could be deleted, with the reason for every kept one; dry run only, deleting is terminal-only (#1912) | No (caches the prunable count for the digest) |
 | `repo-vet` | Compute the repo health rubric (1–10 + verdict) for `owner/repo` (#1271) | Yes |
 | `strategy` | On-demand contribution strategy snapshot via `computeStrategy()` (#1243) | Yes |
 | `eval` | Calibration and outcome report from the outcome ledger (#1825) | Yes |
