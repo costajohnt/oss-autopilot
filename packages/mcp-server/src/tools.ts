@@ -714,7 +714,7 @@ export function registerTools(server: McpServer): void {
     'post',
     {
       description:
-        "Post a comment on a GitHub issue or pull request. WARNING: posts a public comment under the authenticated user's identity. Irreversible (the comment can only be edited or deleted, not un-posted). Do not call without explicit user confirmation. The server shows the user the comment and posts only after they approve; refused when the host cannot show that form, and in unattended runs.",
+        "Post a comment on a GitHub issue or pull request. WARNING: posts a public comment under the authenticated user's identity. Irreversible (the comment can only be edited or deleted, not un-posted). Do not call without explicit user confirmation. The server shows the user the comment and posts only after they approve; refused when the host cannot show that form, and in unattended runs. Refused before posting when most of the comment's prose is in a non-Latin script the repo's README and CONTRIBUTING do not use; the refusal names the scripts and quotes the lines.",
       inputSchema: z.object({
         url: githubIssueOrPrUrlSchema.describe('Full GitHub issue or PR URL to comment on'),
         message: z.string().min(1).describe('The comment text to post'),
@@ -736,7 +736,7 @@ export function registerTools(server: McpServer): void {
     'claim',
     {
       description:
-        "Claim a GitHub issue by posting a comment expressing intent to work on it. WARNING: posts a public comment under the authenticated user's identity. Irreversible. Do not call without explicit user confirmation. The server shows the user the comment and posts only after they approve; refused when the host cannot show that form, and in unattended runs.",
+        "Claim a GitHub issue by posting a comment expressing intent to work on it. WARNING: posts a public comment under the authenticated user's identity. Irreversible. Do not call without explicit user confirmation. The server shows the user the comment and posts only after they approve; refused when the host cannot show that form, and in unattended runs. Refused before posting when most of the comment's prose is in a non-Latin script the repo's README and CONTRIBUTING do not use; the refusal names the scripts and quotes the lines.",
       inputSchema: z.object({
         issueUrl: githubIssueUrlSchema.describe('Full GitHub issue URL to claim'),
         message: z.string().optional().describe('Custom claim message. If omitted, a default message is used.'),

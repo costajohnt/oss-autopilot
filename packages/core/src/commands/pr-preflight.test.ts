@@ -174,6 +174,7 @@ describe('runPrPreflight: a ready branch', () => {
       ['repo-policy', 'pass'],
       ['commit-rules', 'skipped'],
       ['pr-description', 'skipped'],
+      ['pr-language', 'skipped'],
     ]);
     expect(mocks.reposGet).toHaveBeenCalledWith({ owner: 'up', repo: 'proj' });
     expect(mocks.getBranch).toHaveBeenCalledWith({ owner: 'up', repo: 'proj', branch: 'main' });
@@ -446,6 +447,7 @@ describe('runPrPreflight: without GitHub', () => {
       ['repo-policy', 'pass'],
       ['commit-rules', 'skipped'],
       ['pr-description', 'skipped'],
+      ['pr-language', 'skipped'],
     ]);
     expect(summaryOf(data, 'repo-cap')).toContain('no GitHub token');
     expect(mocks.reposGet).not.toHaveBeenCalled();
@@ -793,6 +795,6 @@ describe('printPrPreflight', () => {
     const lines = log.mock.calls.map((call) => String(call[0]));
     expect(lines[0]).toBe('\nPR preflight: FAIL  (detached HEAD) -> up/proj:main');
     expect(lines).toContain('  [fail] head-branch: detached HEAD: check out a feature branch before opening a PR');
-    expect(lines).toHaveLength(10);
+    expect(lines).toHaveLength(11);
   });
 });

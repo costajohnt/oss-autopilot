@@ -143,6 +143,11 @@ The draft protocol, "Before drafting a comment" and "Approval to post" live in [
 
 # Post a comment to an issue or PR, from an approved draft file (see workflows/draft-files.md).
 # Never pass the message as a shell argument: backticks and $(...) in it would run as commands (#1930).
+# post and claim refuse, before writing, text whose prose is mostly in a non-Latin script the repo's README and
+# CONTRIBUTING do not use (English when they cannot be read), naming the scripts and the lines (#1909). Latin-script
+# text is never refused. A script check: it tells Chinese from English, not Spanish from English. Rewrite the draft
+# in the repo's language, or put quoted logs in a code fence or > blockquote; never translate silently. Only when
+# the user says the repo's language was misjudged: --allow-script-mismatch (terminal only, not MCP) posts and warns.
 <prefix> post <url> --body-file "<draft-path>" --expect-sha256 <sha256> --json
 
 # Move a PR between states (attention/waiting set a status override until
@@ -185,7 +190,10 @@ The draft protocol, "Before drafting a comment" and "Approval to post" live in [
 # disclosure-required repo needs. --title-file: the staged title, which fails with a WIP marker unless --draft.
 # --template-file: the repo's PR template; body lines copied from it do not count as a description.
 # pr-description comes back skipped without --title-file and --body-file: the gate did not run.
-<prefix> pr-preflight [issue-url-or-number] [--dir <path>] [--base <branch>] [--fetch] [--local] [--title-file "<draft-path>"] [--body-file "<draft-path>"] [--template-file "<draft-path>"] [--draft] --json
+# pr-language fails when the staged title or body (scored apart) is mostly in a non-Latin script the repo's docs do
+# not use (#1909). The title drops its Conventional Commits prefix and fails only when over two thirds of its letters
+# are foreign, so `Add 微信支付 support` passes. --allow-script-mismatch makes it a warning.
+<prefix> pr-preflight [issue-url-or-number] [--dir <path>] [--base <branch>] [--fetch] [--local] [--title-file "<draft-path>"] [--body-file "<draft-path>"] [--template-file "<draft-path>"] [--draft] [--allow-script-mismatch] --json
 
 # Compute the fresh repo health rubric (1–10 rubricScore + verdict) for owner/repo;
 # includes the cached historyScore when one exists (#1271, #1465 — docs/repo-scores.md)

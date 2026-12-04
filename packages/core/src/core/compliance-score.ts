@@ -315,8 +315,8 @@ function inlineSpans(body: string, from: number, to: number): Span[] {
   return spans;
 }
 
-// 1 for each character inside code (fenced or inline). Linear time.
-function codeMask(body: string): Uint8Array {
+// 1 for each character inside code (fenced or inline). Linear time. Also used by prose-script.ts.
+export function codeMask(body: string): Uint8Array {
   const mask = new Uint8Array(body.length);
   const fences = fenceSpans(body);
   const gaps: Span[] = [];
