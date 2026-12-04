@@ -166,6 +166,7 @@ The draft protocol, "Before drafting a comment" and "Approval to post" live in [
 <prefix> work claim <url> --kind <implementation|pr> --session <name> [--branch <b>] [--worktree <path>] [--run-id <id>] [--ttl <hours>] [--takeover] --json
 <prefix> work finish <issue-url> --session <name> --json      # branch ready to collect; refused if another session holds it; claim: null = not recorded
 <prefix> work release <url> --json                            # drop one claim
+<prefix> work release <url> --pr <pr-url> --json             # after gh pr create: also record the PR for the pacing caps
 <prefix> work release --session <name> [--kind pr] --json     # drop a session's claims (Session End)
 <prefix> work list --json                                     # live claims (Gist mode: refreshed first, throttled; warnings[] when the refresh failed and the list may be stale)
 
@@ -185,6 +186,8 @@ The draft protocol, "Before drafting a comment" and "Approval to post" live in [
 # disclosure-required repo needs. --title-file: the staged title, which fails with a WIP marker unless --draft.
 # --template-file: the repo's PR template; body lines copied from it do not count as a description.
 # pr-description comes back skipped without --title-file and --body-file: the gate did not run.
+# pacing fails with "deferred:" at a maxNewPrsPerDay / maxNewForksPerDay cap. The fork cap is a soft limit: it counts a repo's
+# first known PR as a new fork and gates only a PR from a clone with no fork remote of the user's.
 <prefix> pr-preflight [issue-url-or-number] [--dir <path>] [--base <branch>] [--fetch] [--local] [--title-file "<draft-path>"] [--body-file "<draft-path>"] [--template-file "<draft-path>"] [--draft] --json
 
 # Compute the fresh repo health rubric (1–10 rubricScore + verdict) for owner/repo;

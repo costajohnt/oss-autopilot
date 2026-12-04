@@ -1128,6 +1128,7 @@ export const WorkFinishOutputSchema = z.object({
 
 export const WorkReleaseOutputSchema = z.object({
   released: z.array(z.string()),
+  recordedPR: z.string().optional(),
   gistSyncWarning: z.string().optional(),
 });
 

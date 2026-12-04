@@ -643,10 +643,10 @@ If created as ready:
 If created as draft:
 > "Draft PR #{prNumber} created: {prUrl}. Run `/oss` later to mark it ready."
 
-**Release the implementation claim (#1856).** The issue now has a linked PR, which keeps search and vet away from it on its own:
+**Release the implementation claim (#1856) and record the new PR (#1911).** The issue now has a linked PR, which keeps search and vet away from it on its own. `--pr` records the PR for the user's pacing caps; with no issue, run `work release --pr "{prUrl}" --json`:
 
 ```bash
-node "${CLAUDE_PLUGIN_ROOT}/packages/core/dist/cli.bundle.cjs" work release "{issueContext.url}" --json
+node "${CLAUDE_PLUGIN_ROOT}/packages/core/dist/cli.bundle.cjs" work release "{issueContext.url}" --pr "{prUrl}" --json
 ```
 
 An empty `released` list is fine (the claim had expired or this was a foreground run without one). If the command fails, say so once; the claim expires by itself.

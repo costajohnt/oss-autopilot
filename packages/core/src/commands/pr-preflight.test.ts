@@ -40,6 +40,8 @@ import { PrPreflightOutputSchema } from '../formatters/json.js';
 import { git } from './overnight-push-prep.js';
 import { printPrPreflight, runPrPreflight, type PrPreflightOutput } from './pr-preflight.js';
 import { runDraftPath } from './draft.js';
+import { releaseWork } from './work.js';
+import { StateManager } from '../core/state.js';
 import { isoAt } from '../core/pacing.js';
 
 const IDENTITY = ['-c', 'user.name=t', '-c', 'user.email=t@example.com', '-c', 'commit.gpgsign=false'];
@@ -444,6 +446,46 @@ describe('runPrPreflight: competing work and repo cap', () => {
     expect(data.verdict).toBe('fail');
     expect(statusOf(data, 'pacing')).toBe('fail');
     expect(summaryOf(data, 'pacing')).toContain('1 new PRs in the last 24 hours, at the cap of 1 (maxNewPrsPerDay)');
+  });
+});
+
+/** In-memory state with no digest (as on a fresh machine) and the PR cap set. */
+function pacedState(): StateManager {
+  const sm = new StateManager(true);
+  sm.updateConfig({ githubUsername: 'me', maxNewPrsPerDay: 5 });
+  mocks.getState.mockImplementation(() => ({ ...sm.getState(), repoScores: {} }));
+  return sm;
+}
+
+async function preflightAt(ms: number) {
+  vi.setSystemTime(ms);
+  return runPrPreflight({ dir: ctx.clone, issue: ISSUE_URL, fetch: false, local: false });
+}
+
+describe('runPrPreflight: pacing with PRs recorded at creation (#1911)', () => {
+  const HOUR = 60 * 60 * 1000;
+  const NINE = Date.parse('2026-12-04T09:00:00Z');
+
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  it('defers the sixth PR a session opens after daily, then lets it through once the first leaves the window', async () => {
+    vi.useFakeTimers({ toFake: ['Date'] });
+    const sm = pacedState();
+    // daily ran at 9:00; the session then opens a PR every 30 minutes, recording each one.
+    for (let i = 1; i <= 5; i++) {
+      const at = NINE + i * 0.5 * HOUR;
+      expect(statusOf(await preflightAt(at), 'pacing')).toBe('pass');
+      vi.setSystemTime(at);
+      await releaseWork(sm, { pr: `https://github.com/org${i}/proj/pull/${i}` });
+    }
+
+    const sixth = await preflightAt(NINE + 3 * HOUR);
+    expect(statusOf(sixth, 'pacing')).toBe('fail');
+    expect(summaryOf(sixth, 'pacing')).toContain(`the window frees at ${isoAt(NINE + 24.5 * HOUR)}`);
+
+    expect(statusOf(await preflightAt(NINE + 24.5 * HOUR + 1), 'pacing')).toBe('pass');
   });
 });
 

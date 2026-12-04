@@ -97,6 +97,13 @@ describe('getPacingStatus (#1911)', () => {
     });
   });
 
+  it('counts the first PR into a repo forked long ago as a new fork: a soft limit', () => {
+    const openPRs = [pr('forked-in-2024/proj', 1, ago(1))];
+    const status = getPacingStatus(pacingState({ config: { maxNewForksPerDay: 3 }, openPRs }), NOW);
+
+    expect(status?.forks?.count).toBe(1);
+  });
+
   it('frees the fork cap once the first PR of the new repo leaves the window', () => {
     const openPRs = [pr('new/one', 1, ago(3))];
     const later = NOW + 21 * HOUR + 1;

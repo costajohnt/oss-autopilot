@@ -23,6 +23,7 @@ import {
 } from './types.js';
 import { AgentStateSchema, GuidelinesReviewSchema, type GuidelinesReview, type RepoPolicy } from './state-schema.js';
 import { activeWorkClaims, finishWorkClaim, workClaimKey } from './work-claims.js';
+import { PACING_WINDOW_MS, isoAt } from './pacing.js';
 import { serializeState } from './state-prune.js';
 import {
   loadState,
@@ -1626,6 +1627,21 @@ export class StateManager {
       this.autoSave();
     }
     return released;
+  }
+
+  /**
+   * Record a PR the tool just opened (#1911) so the pacing caps count it
+   * before the next `daily`. Idempotent per URL (the first open time is
+   * kept); entries older than the 24-hour window are pruned in the same write.
+   * @returns true when the PR was not recorded yet
+   */
+  recordNewPR(url: string, nowMs = Date.now()): boolean {
+    const key = url.toLowerCase();
+    const kept = (this.state.recentNewPRs ?? []).filter((e) => Date.parse(e.openedAt) > nowMs - PACING_WINDOW_MS);
+    const isNew = kept.every((e) => e.url.toLowerCase() !== key);
+    this.state.recentNewPRs = isNew ? [...kept, { url, openedAt: isoAt(nowMs) }] : kept;
+    this.autoSave();
+    return isNew;
   }
 
   setStatusOverride(url: string, status: FetchedPRStatus, lastActivityAt: string): void {

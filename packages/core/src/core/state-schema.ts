@@ -828,6 +828,24 @@ const WorkClaimListSchema = z
     }),
   );
 
+/** One PR the tool opened (#1911), recorded at creation for the pacing caps. */
+export const RecentNewPRSchema = z.object({ url: z.string(), openedAt: z.string() }).loose();
+
+/**
+ * `state.recentNewPRs`, parsed one entry at a time like `workClaims`: an
+ * entry this release cannot read is dropped instead of rejecting the state.
+ * Dropping only lowers a pacing count.
+ */
+const RecentNewPRListSchema = z
+  .array(z.unknown())
+  .optional()
+  .transform((entries) =>
+    entries?.flatMap((entry) => {
+      const parsed = RecentNewPRSchema.safeParse(entry);
+      return parsed.success ? [parsed.data] : [];
+    }),
+  );
+
 /** How many entries of `raw.workClaims` the lenient parse dropped as malformed (#1856); 0 when none or no list. */
 export function malformedWorkClaimCount(raw: unknown, parsed: { workClaims: readonly unknown[] }): number {
   const stored = raw !== null && typeof raw === 'object' ? (raw as { workClaims?: unknown }).workClaims : undefined;
@@ -963,6 +981,15 @@ export const AgentStateSchema = z
      * entries are ignored on read and pruned on write.
      */
     workClaims: WorkClaimListSchema,
+
+    /**
+     * PRs the tool opened in the last 24 hours (#1911), recorded by
+     * `work release --pr <url>` right after `gh pr create`, so the pacing
+     * caps count a PR before the next `daily` picks it up. Pruned to the
+     * window on every write. Optional; the root schema is passthrough, so an
+     * older client keeps the list when it saves.
+     */
+    recentNewPRs: RecentNewPRListSchema,
 
     /**
      * User review stamps for stored per-repo guidelines (#1929), keyed by

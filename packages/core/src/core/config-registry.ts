@@ -96,7 +96,7 @@ export const CONFIG_KEY_REGISTRY: readonly ConfigKeyDef[] = [
   {
     key: 'maxNewPrsPerDay',
     description:
-      'Optional cap on new PRs to repos you do not own per rolling 24 hours; pr-preflight defers a new PR past it. Unset or 0 = no cap. Counted from local state as of the last daily run.',
+      'Optional cap on new PRs to repos you do not own per rolling 24 hours; pr-preflight defers a new PR past it. Unset or 0 = no cap. Counted from local state: PRs recorded when the tool opened them plus those the last daily run saw.',
     settableVia: 'setup',
     valueHint: 'non-negative integer (0 or empty = no cap)',
     trust: 'safeguard',
@@ -104,7 +104,7 @@ export const CONFIG_KEY_REGISTRY: readonly ConfigKeyDef[] = [
   {
     key: 'maxNewForksPerDay',
     description:
-      'Optional cap on new forks per rolling 24 hours (a first PR into a repo counts as one); pr-preflight defers a PR that needs a new fork past it. Unset or 0 = no cap.',
+      'Optional soft cap on new forks per rolling 24 hours: the first known PR into a repo counts as one new fork, and pr-preflight defers only a PR from a clone with no fork remote of yours. Unset or 0 = no cap.',
     settableVia: 'setup',
     valueHint: 'non-negative integer (0 or empty = no cap)',
     trust: 'safeguard',

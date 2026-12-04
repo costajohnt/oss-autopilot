@@ -4,12 +4,15 @@
  * default, and nothing here runs then.
  *
  * Counts come from local state only, never a GitHub search:
- *   - PRs: the open PRs of the last digest (`createdAt`) plus the merged and
- *     closed PRs the digest and the outcome ledger record (`openedAt`), so
- *     they are as fresh as the last `daily` run.
+ *   - PRs: those the tool recorded when it opened them (`recentNewPRs`,
+ *     written by `work release --pr`), plus the open PRs of the last digest
+ *     (`createdAt`) and the merged and closed PRs the digest and the outcome
+ *     ledger record (`openedAt`), once per URL. A PR opened outside the tool
+ *     counts once a `daily` run has seen it.
  *   - Forks: state records no fork creation. A fork is made for the first PR
  *     into a repo, so a counted PR that is the earliest known PR in its repo
- *     counts as one new fork. A fork made without a PR yet is not seen.
+ *     counts as one new fork. This is a soft limit: a fork made without a PR
+ *     is not seen, and the first PR into a repo forked long ago counts.
  * PRs to the user's own repos never count.
  */
 
@@ -51,6 +54,7 @@ export function isoAt(ms: number): string {
 function recordedPRs(state: Readonly<AgentState>): Array<{ url: string; at?: string }> {
   const digest = state.lastDigest;
   return [
+    ...(state.recentNewPRs ?? []).map((pr) => ({ url: pr.url, at: pr.openedAt })),
     ...(digest?.openPRs ?? []).map((pr) => ({ url: pr.url, at: pr.createdAt })),
     ...(digest?.recentlyMergedPRs ?? []).map((pr) => ({ url: pr.url, at: pr.openedAt })),
     ...(digest?.recentlyClosedPRs ?? []).map((pr) => ({ url: pr.url, at: pr.openedAt })),
