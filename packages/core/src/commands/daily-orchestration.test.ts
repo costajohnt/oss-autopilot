@@ -1760,12 +1760,17 @@ describe('runDaily()', () => {
   it('returns a DailyOutput with deduplicated data', async () => {
     vi.mocked(requireGitHubToken).mockReturnValue('test-token');
 
+    const pr = makePR({ repo: 'owner/repo', number: 7, status: 'needs_addressing' });
+    mockFetchUserOpenPRs.mockResolvedValue({ prs: [pr], failures: [] });
+    mockGenerateDigest.mockReturnValue(makeDigest([pr]));
+
     const result = await runDaily();
 
-    expect(result).toHaveProperty('digest');
-    expect(result).toHaveProperty('capacity');
-    expect(result).toHaveProperty('summary');
-    expect(result).toHaveProperty('briefSummary');
+    // The full PR object lives only in digest.openPRs; every other reference is its URL.
+    expect(result.digest.openPRs.map((open) => open.url)).toEqual([pr.url]);
+    expect(result.digest.needsAddressingPRs).toEqual([pr.url]);
+    expect(result.repoGroups).toEqual([{ repo: 'owner/repo', prUrls: [pr.url] }]);
+    expect(typeof result.briefSummary).toBe('string');
   });
 
   it('propagates errors to the caller', async () => {
@@ -1780,17 +1785,18 @@ describe('runDailyForDisplay()', () => {
   it('returns a full DailyCheckResult with non-deduplicated data', async () => {
     vi.mocked(requireGitHubToken).mockReturnValue('test-token');
 
+    const pr = makePR({ repo: 'owner/repo', number: 7, status: 'needs_addressing' });
+    mockFetchUserOpenPRs.mockResolvedValue({ prs: [pr], failures: [] });
+    mockGenerateDigest.mockReturnValue(makeDigest([pr]));
+
     const result = await runDailyForDisplay();
 
-    // Full result has digest with FetchedPR objects (not URL strings)
-    expect(result).toHaveProperty('digest');
-    expect(result).toHaveProperty('capacity');
-    expect(result).toHaveProperty('repoGroups');
-    // repoGroups in full result have .prs (not .prUrls)
-    if (result.repoGroups.length > 0) {
-      // eslint-disable-next-line vitest/no-conditional-expect -- group shape only applies when the fixture yields groups
-      expect(result.repoGroups[0]).toHaveProperty('prs');
-    }
+    // Full result keeps FetchedPR objects (not URL strings) in the digest and in repoGroups[].prs.
+    expect(result.digest.needsAddressingPRs.map((needy) => needy.url)).toEqual([pr.url]);
+    expect(result.repoGroups).toHaveLength(1);
+    expect(result.repoGroups[0].repo).toBe('owner/repo');
+    expect(result.repoGroups[0].prs.map((grouped) => grouped.url)).toEqual([pr.url]);
+    expect(result.repoGroups[0]).not.toHaveProperty('prUrls');
   });
 });
 
