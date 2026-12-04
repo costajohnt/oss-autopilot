@@ -306,7 +306,9 @@ jobs:
   # plugin-only tree (no pnpm workspace config, which the directory's
   # validator blocks). Append one commit per core or MCP release; never
   # force-push. The tree ships an MCP server bundle built here from the
-  # release commit, so it inlines the same core as the CLI from npm. It used
+  # release commit, so it inlines the same core version as the CLI from npm
+  # (on an MCP-only release, core source from this commit, which can hold
+  # unreleased commits under the last released core version). It used
   # to launch the npm package at the .mcp.json pin, which on a core-only
   # release was the previous MCP release on the previous core (#2037).
   publish-directory-branch:

@@ -248,7 +248,8 @@ The draft protocol, "Before drafting a comment" and "Approval to post" live in [
 
 The canonical list of config keys lives in
 `config-registry.ts` in the oss-autopilot repository source (core package; not shipped with the plugin). Run `config --list-keys` to see
-the live list (including which command accepts each key). Unknown keys are
+the live list: `config <key> <value>` sets every key except the `(auto)` ones,
+and keys tagged `[setup]` or `[both]` also work with `setup --set`. Unknown keys are
 rejected with a did-you-mean suggestion.
 
 ### Utilities
