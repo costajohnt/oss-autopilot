@@ -34,6 +34,7 @@ interface PrPreflightCliOptions {
   titleFile?: string;
   templateFile?: string;
   draft?: boolean;
+  allowScriptMismatch?: boolean;
 }
 
 /** Options commander parses for `policy set`. */
@@ -1079,6 +1080,7 @@ export const commands: CLICommandDef[] = [
         .option('--stdin', 'Read message from stdin')
         .option('--body-file <path>', BODY_FILE_HELP)
         .option('--expect-sha256 <hex>', EXPECT_SHA256_HELP)
+        .option('--allow-script-mismatch', ALLOW_SCRIPT_MISMATCH_HELP)
         .option('--json', 'Output as JSON')
         .action(async (url: string, messageParts: string[], options: MessageCliOptions) => {
           const { PostOutputSchema } = await import('./formatters/json.js');
@@ -1087,10 +1089,16 @@ export const commands: CLICommandDef[] = [
             async () => {
               const message = await readMessage(options, messageParts);
               const { runPost } = await import('./commands/comments.js');
-              return runPost({ url, message, expectSha256: options.expectSha256 });
+              return runPost({
+                url,
+                message,
+                expectSha256: options.expectSha256,
+                allowScriptMismatch: options.allowScriptMismatch,
+              });
             },
             (data) => {
               console.log(`Comment posted: ${data.commentUrl}`);
+              if (data.scriptMismatchWarning) console.log(`Warning: ${data.scriptMismatchWarning}`);
             },
             PostOutputSchema,
           );
@@ -1107,6 +1115,7 @@ export const commands: CLICommandDef[] = [
         .description('Claim an issue by posting a comment')
         .option('--body-file <path>', BODY_FILE_HELP)
         .option('--expect-sha256 <hex>', EXPECT_SHA256_HELP)
+        .option('--allow-script-mismatch', ALLOW_SCRIPT_MISMATCH_HELP)
         .option('--json', 'Output as JSON')
         .action(async (issueUrl: string, messageParts: string[], options: MessageCliOptions) => {
           const { ClaimOutputSchema } = await import('./formatters/json.js');
@@ -1116,10 +1125,16 @@ export const commands: CLICommandDef[] = [
               const { runClaim } = await import('./commands/comments.js');
               // No words and no file means the default claim message.
               const message = (await readMessage(options, messageParts)) || undefined;
-              return runClaim({ issueUrl, message, expectSha256: options.expectSha256 });
+              return runClaim({
+                issueUrl,
+                message,
+                expectSha256: options.expectSha256,
+                allowScriptMismatch: options.allowScriptMismatch,
+              });
             },
             (data) => {
               console.log(`Issue claimed: ${data.commentUrl}`);
+              if (data.scriptMismatchWarning) console.log(`Warning: ${data.scriptMismatchWarning}`);
             },
             ClaimOutputSchema,
           );
@@ -1889,6 +1904,7 @@ export const commands: CLICommandDef[] = [
           "The repo's PR template (a file in the draft directory); body lines copied from it are not a description",
         )
         .option('--draft', 'The PR will be opened as a draft, which may keep a WIP title')
+        .option('--allow-script-mismatch', ALLOW_SCRIPT_MISMATCH_HELP)
         .option('--json', 'Output as JSON')
         .action(async (issue: string | undefined, options: PrPreflightCliOptions) => {
           const { PrPreflightOutputSchema } = await import('./formatters/json.js');
@@ -1904,6 +1920,7 @@ export const commands: CLICommandDef[] = [
               titleFile: options.titleFile,
               templateFile: options.templateFile,
               draft: options.draft === true,
+              allowScriptMismatch: options.allowScriptMismatch === true,
             });
             // A caller that only sees the exit code still stops on a failed gate; the output prints in full.
             if (data.verdict === 'fail') process.exitCode = 1;
@@ -2541,6 +2558,8 @@ Load it with:
 const BODY_FILE_HELP =
   'Read the message from a draft file (see `draft path`). Needs --expect-sha256; not with --stdin or positional words.';
 const EXPECT_SHA256_HELP = 'Fail before doing anything unless the text hashes to this SHA-256 (from `draft show`)';
+const ALLOW_SCRIPT_MISMATCH_HELP =
+  "Proceed when the text's script differs from the repo's README and CONTRIBUTING; the mismatch is reported as a warning";
 
 /** Options of the commands that post a message (`post`, `claim`). */
 interface MessageCliOptions {
@@ -2548,6 +2567,7 @@ interface MessageCliOptions {
   stdin?: boolean;
   bodyFile?: string;
   expectSha256?: string;
+  allowScriptMismatch?: boolean;
 }
 
 interface GuidelinesStoreCliOptions {

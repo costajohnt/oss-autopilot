@@ -1493,6 +1493,16 @@ describe('comments command', () => {
 });
 
 describe('post command', () => {
+  it('passes --allow-script-mismatch through and prints the warning (#1909)', async () => {
+    mockRunPost.mockResolvedValue({ commentUrl: `${PR_URL}#issuecomment-9`, scriptMismatchWarning: 'mismatch' });
+    const program = buildProgram('post');
+
+    await program.parseAsync(['node', 'cli', 'post', PR_URL, 'hola', '--allow-script-mismatch']);
+
+    expect(mockRunPost).toHaveBeenCalledWith(expect.objectContaining({ allowScriptMismatch: true }));
+    expect(consoleLogSpy).toHaveBeenCalledWith('Warning: mismatch');
+  });
+
   it('joins message parts and prints the comment URL', async () => {
     mockRunPost.mockResolvedValue({ commentUrl: `${PR_URL}#issuecomment-1` });
     const program = buildProgram('post');
@@ -1679,6 +1689,14 @@ describe('claim command', () => {
     await program.parseAsync(['node', 'cli', 'claim', ISSUE_URL, 'I', 'can', 'take', 'this']);
 
     expect(mockRunClaim).toHaveBeenCalledWith({ issueUrl: ISSUE_URL, message: 'I can take this' });
+  });
+
+  it('passes --allow-script-mismatch through and prints the warning (#1909)', async () => {
+    mockRunClaim.mockResolvedValue({ commentUrl: `${ISSUE_URL}#issuecomment-5`, scriptMismatchWarning: 'mismatch' });
+    const program = buildProgram('claim');
+    await program.parseAsync(['node', 'cli', 'claim', ISSUE_URL, '--allow-script-mismatch']);
+    expect(mockRunClaim).toHaveBeenCalledWith(expect.objectContaining({ allowScriptMismatch: true }));
+    expect(consoleLogSpy).toHaveBeenCalledWith('Warning: mismatch');
   });
 });
 
@@ -2558,6 +2576,7 @@ describe('pr-preflight command (#1952)', () => {
       titleFile: undefined,
       templateFile: undefined,
       draft: false,
+      allowScriptMismatch: false,
     });
     expect(mockPrintPrPreflight).toHaveBeenCalledWith(data);
     expect(mockOutputJsonValidated).not.toHaveBeenCalled();
@@ -2591,6 +2610,7 @@ describe('pr-preflight command (#1952)', () => {
       titleFile: undefined,
       templateFile: undefined,
       draft: false,
+      allowScriptMismatch: false,
     });
     expect(mockOutputJsonValidated).toHaveBeenCalledWith(PrPreflightOutputSchema, data);
     expect(mockPrintPrPreflight).not.toHaveBeenCalled();
