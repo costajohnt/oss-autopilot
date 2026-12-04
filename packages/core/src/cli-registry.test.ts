@@ -2116,6 +2116,7 @@ describe('config command', () => {
     expect(mockRunConfig).toHaveBeenCalledWith({ key: undefined, value: undefined, listKeys: true });
     const out = logged();
     expect(out).toContain('Config keys');
+    expect(out).toContain('`config <key> <value>` sets every key below except (auto)');
     expect(out).toMatch(/maxActivePRs\s+\(auto\)\s+Cap/);
     expect(out).toMatch(/languages\s+\[setup\]\s+Langs/);
     expect(out).toContain('value: integer');

@@ -69,6 +69,50 @@ const SAMPLE: Record<string, string> = {
   complete: 'true',
 };
 
+/** A path with a shell metacharacter, which the path settings refuse. */
+const unsafePath = path.join(home, '$x');
+
+/**
+ * A value each validating key refuses. Keys missing here store any value as
+ * given (free-form lists, true/false coerced from any text) or, like
+ * preferredOrgs, store an empty list when every entry is invalid.
+ */
+const INVALID: Record<string, string> = {
+  username: 'not a user!',
+  maxActivePRs: '-1',
+  maxOpenPRsPerRepo: '-1',
+  maxOpenPRsColdRepo: '-1',
+  maxConcurrentImplementations: '-1',
+  dormantDays: '0',
+  approachingDays: '0',
+  minStars: '-5',
+  maxIssueAgeDays: 'soon',
+  skipBroadWhenSufficientResults: '-1',
+  complexIssues: 'hot',
+  minRepoScoreThreshold: '-1',
+  aiPolicyBlocklist: 'foo',
+  avoidRepos: 'foo',
+  'remove-label': 'nope',
+  'add-scope': 'expert',
+  'remove-scope': 'expert',
+  'exclude-repo': 'foo',
+  'exclude-org': 'a/b',
+  'add-avoid-repo': 'foo',
+  'remove-avoid-repo': 'nope/x',
+  'remove-boost-issue-type': 'nope',
+  issueListPath: unsafePath,
+  skippedIssuesPath: unsafePath,
+  localRepoScanPaths: unsafePath,
+  diffTool: 'emacs',
+  persistence: 'cloud',
+  autoExtractLearnings: 'maybe',
+  autoFormatBeforePush: 'maybe',
+  trustOwnRepoWrites: 'maybe',
+  healthCheckFreshnessMinutes: '0',
+  reviewMaxPasses: '0',
+  complete: 'false',
+};
+
 const LISTED_KEYS = CONFIG_KEY_REGISTRY.filter((d) => d.settableVia !== 'auto').map((d) => d.key);
 
 async function shown(): Promise<string> {
@@ -107,6 +151,24 @@ describe('config with every listed key (#1887)', () => {
     }
     const isChanged = (await shown()) !== before;
     expect(wasReportedSet && !isChanged).toBe(false);
+  });
+
+  it.each(Object.keys(INVALID))('config %s rejects an invalid value and stores nothing', async (key) => {
+    const before = await shown();
+
+    await expect(runConfig({ key, value: INVALID[key] })).rejects.toThrow();
+    expect(await shown()).toBe(before);
+  });
+
+  it.each([
+    ['avoidRepos', 'o/r'],
+    ['aiPolicyBlocklist', 'matplotlib/matplotlib'],
+  ])('config %s with only invalid entries fails and keeps the list', async (key, seeded) => {
+    await runConfig({ key, value: seeded });
+
+    await expect(runConfig({ key, value: 'foo' })).rejects.toThrow(`${key} was not changed`);
+    resetStateManager();
+    expect(await runConfig({})).toMatchObject({ config: { [key]: [seeded] } });
   });
 
   it('applies a setup-scoped key instead of rejecting it', async () => {

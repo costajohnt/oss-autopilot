@@ -1147,6 +1147,9 @@ export const commands: CLICommandDef[] = [
             (data) => {
               if ('keys' in data) {
                 console.log('\nConfig keys\n');
+                console.log(
+                  '  `config <key> <value>` sets every key below except (auto); [setup] and [both] keys also work with `setup --set key=value`.\n',
+                );
                 for (const def of data.keys) {
                   const flag = def.settableVia === 'auto' ? '(auto)' : `[${def.settableVia}]`;
                   console.log(`  ${def.key.padEnd(28)} ${flag.padEnd(10)} ${def.description}`);

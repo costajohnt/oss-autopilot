@@ -52,4 +52,15 @@ describe('config tool (#1913)', () => {
     const stateFile = path.join(os.homedir(), '.oss-autopilot', 'state.json');
     expect(JSON.parse(fs.readFileSync(stateFile, 'utf8')).config.preferredOrgs).toEqual(['a', 'b']);
   });
+
+  it('fails avoidRepos with only invalid entries and keeps the list (#1887)', async () => {
+    await client.callTool({ name: 'config', arguments: { key: 'avoidRepos', value: 'o/r' } });
+
+    const result = await client.callTool({ name: 'config', arguments: { key: 'avoidRepos', value: 'foo' } });
+
+    expect(result.isError).toBe(true);
+    expect(text(result)).toContain('avoidRepos was not changed');
+    const stateFile = path.join(os.homedir(), '.oss-autopilot', 'state.json');
+    expect(JSON.parse(fs.readFileSync(stateFile, 'utf8')).config.avoidRepos).toEqual(['o/r']);
+  });
 });
