@@ -3,7 +3,8 @@
  *
  * Keys fall into two CLI surfaces:
  *   - `oss-autopilot setup --set key=value` — direct scalar / list-replace sets
- *   - `oss-autopilot config <key> <value>`  — list mutators (add-/remove-) and aliases
+ *   - `oss-autopilot config <key> <value>`  — list mutators (add-/remove-) and aliases;
+ *     it also applies `setup` keys by delegating to setup (#1913)
  *
  * A key may be settable via one, the other, or both. `auto` means the field is
  * populated by internal code (e.g. starredRepos is fetched from GitHub), never

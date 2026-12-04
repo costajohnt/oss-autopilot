@@ -1158,6 +1158,9 @@ export const commands: CLICommandDef[] = [
                 console.log(JSON.stringify(data.config, null, 2));
               } else {
                 console.log(`Set ${data.key} to: ${data.value}`);
+                if (data.warnings) {
+                  for (const w of data.warnings) console.warn(w);
+                }
               }
             },
             ConfigCommandOutputSchema,
