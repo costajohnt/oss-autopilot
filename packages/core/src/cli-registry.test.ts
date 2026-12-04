@@ -2546,6 +2546,7 @@ describe('pr-preflight command (#1952)', () => {
       local: false,
       bodyFile: undefined,
       titleFile: undefined,
+      templateFile: undefined,
       draft: false,
     });
     expect(mockPrintPrPreflight).toHaveBeenCalledWith(data);
@@ -2578,6 +2579,7 @@ describe('pr-preflight command (#1952)', () => {
       local: false,
       bodyFile: undefined,
       titleFile: undefined,
+      templateFile: undefined,
       draft: false,
     });
     expect(mockOutputJsonValidated).toHaveBeenCalledWith(PrPreflightOutputSchema, data);
@@ -2599,7 +2601,7 @@ describe('pr-preflight command (#1952)', () => {
     expect(mockRunPrPreflight).toHaveBeenCalledWith(expect.objectContaining({ bodyFile: 'oss-o-r-7-pr-body.md' }));
   });
 
-  it('--title-file and --draft are passed through (#1910)', async () => {
+  it('--title-file, --template-file and --draft are passed through (#1910)', async () => {
     mockRunPrPreflight.mockResolvedValue(data);
 
     await buildProgram('pr-preflight').parseAsync([
@@ -2608,11 +2610,17 @@ describe('pr-preflight command (#1952)', () => {
       'pr-preflight',
       '--title-file',
       'oss-o-r-7-pr-title.txt',
+      '--template-file',
+      'oss-o-r-7-pr-template.md',
       '--draft',
     ]);
 
     expect(mockRunPrPreflight).toHaveBeenCalledWith(
-      expect.objectContaining({ titleFile: 'oss-o-r-7-pr-title.txt', draft: true }),
+      expect.objectContaining({
+        titleFile: 'oss-o-r-7-pr-title.txt',
+        templateFile: 'oss-o-r-7-pr-template.md',
+        draft: true,
+      }),
     );
   });
 

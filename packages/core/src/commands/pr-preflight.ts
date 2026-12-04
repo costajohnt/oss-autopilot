@@ -56,6 +56,8 @@ export interface PrPreflightOptions {
   bodyFile?: string;
   /** The staged PR title, a file in the draft directory; checked for a WIP marker. */
   titleFile?: string;
+  /** The repo's PR template, a file in the draft directory; body lines copied from it are not a description. */
+  templateFile?: string;
   /** The PR will be opened as a draft, which may keep a WIP title. */
   draft?: boolean;
 }
@@ -366,14 +368,20 @@ function policyFacts(
   };
 }
 
+/** A staged file's text, or null when no file was given. */
+function draftOrNull(file: string | undefined): string | null {
+  return file === undefined ? null : readDraft(file).content;
+}
+
 /** Run every preflight check for the branch checked out in `options.dir`. */
 export async function runPrPreflight(options: PrPreflightOptions): Promise<PrPreflightOutput> {
   if (options.base !== undefined && !BRANCH_NAME_PATTERN.test(options.base)) {
     throw new ValidationError(`Invalid base branch name: ${options.base}`);
   }
   // Read before anything else, so a bad path fails before any GitHub read.
-  const prBody = options.bodyFile === undefined ? null : readDraft(options.bodyFile).content;
-  const prTitle = options.titleFile === undefined ? null : readDraft(options.titleFile).content;
+  const prBody = draftOrNull(options.bodyFile);
+  const prTitle = draftOrNull(options.titleFile);
+  const prTemplate = draftOrNull(options.templateFile);
   const dir = repoRoot(options.dir ?? process.cwd());
   const remotes = parseRemotesOutput(git(dir, ['remote', '-v']));
   const target = resolveTarget(remotes, options.issue);
@@ -394,6 +402,7 @@ export async function runPrPreflight(options: PrPreflightOptions): Promise<PrPre
     ...policy,
     prBody,
     prTitle,
+    prTemplate,
     isDraft: options.draft === true,
   };
   const { repo, remote, issueUrl, branch, mergeBase, ahead, behind } = facts;

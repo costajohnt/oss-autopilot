@@ -641,6 +641,15 @@ describe('runPrPreflight: the staged body and the issue labels (#2040)', () => {
     expect(statusOf(await runPrPreflight({ ...options, draft: true }), 'pr-description')).toBe('pass');
   });
 
+  it('does not count body lines copied from the staged template (#1910)', async () => {
+    const template = '## Summary\n\nDescribe your changes here.\n';
+    const templateFile = runDraftPath({ name: 'oss-up-proj-7-pr-template.md' }).path;
+    fs.writeFileSync(templateFile, template, { mode: 0o600 });
+    const options = { templateFile, dir: ctx.clone, fetch: false, local: true, bodyFile: stageBody(template) };
+
+    expect(statusOf(await runPrPreflight(options), 'pr-description')).toBe('fail');
+  });
+
   it('reads the body only from the draft directory', async () => {
     const outside = path.join(ctx.tmp, 'body.md');
     fs.writeFileSync(outside, 'Assisted-by: Some Tool\n');
