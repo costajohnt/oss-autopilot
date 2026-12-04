@@ -325,6 +325,8 @@ export default tseslint.config(
       // A skipped or conditionally-asserting test passes without checking
       // anything (#1944). Use `it.skipIf(cond)` for environment gates and
       // `it.todo` for stubs; inline-disable audited exceptions with a reason.
+      // The lint script caps the number of such disables (#2056,
+      // scripts/check-vitest-disables.mjs): fix the test rather than add one.
       'vitest/no-disabled-tests': 'error',
       'vitest/no-conditional-expect': 'error',
       'vitest/no-standalone-expect': 'error',
