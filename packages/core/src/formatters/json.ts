@@ -1092,6 +1092,8 @@ export type IssueThreadOutput = z.infer<typeof IssueThreadOutputSchema>;
 export const PostOutputSchema = z.object({
   commentUrl: z.string(),
   url: z.string(),
+  // Posted with --allow-script-mismatch over a script mismatch (#1909). Absent otherwise.
+  scriptMismatchWarning: z.string().optional(),
 });
 
 export const ClaimOutputSchema = z.object({
@@ -1102,6 +1104,8 @@ export const ClaimOutputSchema = z.object({
   // Claim comment posted but local state save threw — claim is live but
   // untracked (#1448). Optional: absent on clean runs.
   stateSaveWarning: z.string().optional(),
+  // Claimed with --allow-script-mismatch over a script mismatch (#1909). Absent otherwise.
+  scriptMismatchWarning: z.string().optional(),
 });
 
 export const InitOutputSchema = z.object({
@@ -1958,6 +1962,8 @@ export interface CommentsOutput {
 export interface PostOutput {
   commentUrl: string;
   url: string;
+  /** Posted with `--allow-script-mismatch` over a script mismatch (#1909). */
+  scriptMismatchWarning?: string;
 }
 
 /** Output of the claim command */
@@ -1972,6 +1978,8 @@ export interface ClaimOutput {
    * runs will not monitor it. Absent on success.
    */
   stateSaveWarning?: string;
+  /** Claimed with `--allow-script-mismatch` over a script mismatch (#1909). */
+  scriptMismatchWarning?: string;
 }
 
 /** Info about a local git clone (#84) */

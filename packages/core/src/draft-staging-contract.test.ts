@@ -281,3 +281,32 @@ describe('prompt files do not read PR reviews or comments raw (#2071)', () => {
     ).toEqual([]);
   });
 });
+
+/** A `gh pr checks ... --watch` command up to the end of its code span or line. */
+const CI_WATCH = /\bgh\s+pr\s+checks\b[^\n`]*--watch\b[^\n`]*/g;
+
+/** The `--interval` of a CI watch in seconds; 0 when absent (gh then polls every 3 s). */
+function intervalOf(command: string): number {
+  return Number(/--interval[\s=]+(\d+)/.exec(command)?.[1] ?? 0);
+}
+
+describe('a push to a PR starts a background CI watch, never a blocking wait (#1907)', () => {
+  it('the pattern finds a watch and reads its interval', () => {
+    const sample =
+      '`gh pr checks 7 --repo o/r --watch --interval 60` and `gh pr checks 7 --watch` and `gh pr checks 7`';
+    expect(sample.match(CI_WATCH)?.map((command) => intervalOf(command))).toEqual([60, 0]);
+  });
+
+  it('the core router defines the watch, and every step that creates a PR or pushes to one starts it', () => {
+    expect(findInPrompts(CI_WATCH).filter((hit) => hit.startsWith('commands/oss.md:'))).not.toEqual([]);
+    expect(readPrompt('commands/oss.md')).toMatch(/run_in_background: true/);
+    for (const file of ['workflows/draft-first-workflow.md', 'workflows/pre-commit-review.md']) {
+      expect(readPrompt(file), `${file} pushes to a PR but starts no CI watch`).toMatch(/background CI watch/);
+    }
+  });
+
+  it('every CI watch polls at most once a minute (the 3 s default can exhaust the REST quota)', () => {
+    const tooFast = findInPrompts(CI_WATCH).filter((hit) => intervalOf(hit) < 60);
+    expect(tooFast, 'Add `--interval 60` (or longer) to every `gh pr checks --watch`').toEqual([]);
+  });
+});

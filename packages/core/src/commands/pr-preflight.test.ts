@@ -178,6 +178,7 @@ describe('runPrPreflight: a ready branch', () => {
       ['repo-policy', 'pass'],
       ['commit-rules', 'skipped'],
       ['pr-description', 'skipped'],
+      ['pr-language', 'skipped'],
     ]);
     expect(mocks.reposGet).toHaveBeenCalledWith({ owner: 'up', repo: 'proj' });
     expect(mocks.getBranch).toHaveBeenCalledWith({ owner: 'up', repo: 'proj', branch: 'main' });
@@ -507,6 +508,7 @@ describe('runPrPreflight: without GitHub', () => {
       ['repo-policy', 'pass'],
       ['commit-rules', 'skipped'],
       ['pr-description', 'skipped'],
+      ['pr-language', 'skipped'],
     ]);
     expect(summaryOf(data, 'repo-cap')).toContain('no GitHub token');
     expect(mocks.reposGet).not.toHaveBeenCalled();

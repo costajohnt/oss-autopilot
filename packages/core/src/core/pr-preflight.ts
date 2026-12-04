@@ -11,6 +11,13 @@
 import { hasDescription } from './compliance-score.js';
 import type { IssueAvailabilityVerdict, IssueVerification } from './issue-verification.js';
 import type { PacingCount, PacingStatus } from './pacing.js';
+import {
+  DEFAULT_REPO_SCRIPTS,
+  describeMismatch,
+  scriptMismatch,
+  titleMismatch,
+  type RepoScripts,
+} from './prose-script.js';
 import type { RepoCapStatus } from './repo-cap.js';
 import { banNote, fencePolicyText, quote, summarizePolicy, type RepoPolicy } from './repo-policy.js';
 import { wrapUntrustedContent } from './untrusted-content.js';
@@ -87,10 +94,14 @@ export interface PreflightFacts {
   isFirstContribution: boolean;
   /** The staged PR body (`--body-file`); null when none was given. */
   prBody: string | null;
+  /** The scripts the repo's README and CONTRIBUTING are written in; null when not read (no GitHub, or no staged text). */
+  repoScripts: RepoScripts | null;
   /** The repo's PR template (`--template-file`); body lines found in it are not counted as prose. */
   prTemplate: string | null;
   /** The staged PR title (`--title-file`); null when none was given. */
   prTitle: string | null;
+  /** `--allow-script-mismatch`: a script mismatch warns instead of failing. */
+  allowScriptMismatch: boolean;
   /** The PR will be opened as a draft (`--draft`). */
   isDraft: boolean;
   /** The issue's label names, read only for a `maintainer-label` gate; null when not read. */
@@ -725,6 +736,41 @@ export function checkPrDescription(facts: PreflightFacts): PreflightCheck {
   return check(id, 'pass', 'the staged title and body are ready to publish');
 }
 
+/**
+ * The staged title and body are in the script the repo writes in (#1909). A
+ * script check, not language detection: Latin-script languages are not told
+ * apart. Without the repo's docs, English (Latin script) is assumed and said so.
+ */
+export function checkPrLanguage(facts: PreflightFacts): PreflightCheck {
+  const id = 'pr-language';
+  const { prBody, prTitle } = facts;
+  if (prBody === null && prTitle === null) {
+    return check(id, 'skipped', 'no --title-file or --body-file given, so the language check did not run');
+  }
+  const repoScripts = facts.repoScripts ?? { scripts: DEFAULT_REPO_SCRIPTS, isDefault: true };
+  const repo = facts.repo ?? 'the repo';
+  // Scored apart: a short non-Latin title would be outweighed by a long English body.
+  const parts: Array<[string, string | null]> = [
+    ['title', prTitle],
+    ['body', prBody],
+  ];
+  const problems = parts
+    .map(([part, text]) => {
+      if (text === null) return '';
+      const mismatch =
+        part === 'title' ? titleMismatch(text, repoScripts.scripts) : scriptMismatch(text, repoScripts.scripts);
+      return mismatch ? `${part}: ${describeMismatch(repo, repoScripts, mismatch)}` : '';
+    })
+    .filter((problem) => problem !== '');
+  if (problems.length > 0) {
+    // --allow-script-mismatch, a deliberate terminal choice, turns the refusal into a warning.
+    return check(id, facts.allowScriptMismatch ? 'warn' : 'fail', problems.join('; '));
+  }
+  const scripts = repoScripts.scripts.join(' and ');
+  const assumed = repoScripts.isDefault ? ` (assumed: ${repo}'s README and CONTRIBUTING were not read)` : '';
+  return check(id, 'pass', `the staged title and body match ${repo}'s ${scripts} script or are Latin${assumed}`);
+}
+
 /** Every check, in output order. A new check is added here. */
 export const PREFLIGHT_CHECKS: ReadonlyArray<(facts: PreflightFacts) => PreflightCheck> = [
   checkDrift,
@@ -737,6 +783,7 @@ export const PREFLIGHT_CHECKS: ReadonlyArray<(facts: PreflightFacts) => Prefligh
   checkRepoPolicy,
   checkCommitRules,
   checkPrDescription,
+  checkPrLanguage,
 ];
 
 /** `fail` when any check fails, else `warn` when any warns, else `pass`. Skipped checks do not count. */
