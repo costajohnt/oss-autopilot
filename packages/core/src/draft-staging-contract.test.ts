@@ -70,6 +70,36 @@ describe('prompt files do not write under /tmp (#1930, #2051)', () => {
   });
 });
 
+describe('a per-PR artifact under the logs directory names its repo and PR (#2051)', () => {
+  /**
+   * A `.diff` or `.patch` under `.oss-autopilot/logs/`. Two sessions on different
+   * PRs would overwrite a fixed name, so its name must carry a `-pr-` placeholder,
+   * as the draft files do (`{owner}--{repo}-pr-{n}-...`). Shared `.log` files
+   * (startup stderr, build logs) are not per-PR and are not matched.
+   */
+  const LOGS_ARTIFACT = /\.oss-autopilot\/logs\/[^\s`"')]*\.(?:diff|patch)\b/g;
+  const fixedNames = (text: string): string[] =>
+    (text.match(LOGS_ARTIFACT) ?? []).filter((found) => !/-pr-[{<$]/.test(found));
+
+  it('the pattern flags a fixed name and skips per-PR names and shared logs', () => {
+    const sample = [
+      '`git diff > ~/.oss-autopilot/logs/pre-format.diff`',
+      '> ~/.oss-autopilot/logs/my-changes.patch',
+      '~/.oss-autopilot/logs/{owner}--{repo}-pr-{pr_number}-pre-format.diff',
+      '~/.oss-autopilot/logs/<owner>--<repo>-pr-<number>-my-changes.patch',
+      '"$OSS_LOG_DIR/oss-startup-stderr.log" ~/.oss-autopilot/logs/oss-dashboard-build.log',
+    ].join('\n');
+    expect(fixedNames(sample)).toEqual(['.oss-autopilot/logs/pre-format.diff', '.oss-autopilot/logs/my-changes.patch']);
+  });
+
+  it('no prompt file writes a fixed-name diff or patch under the logs directory', () => {
+    expect(
+      PROMPT_FILES.flatMap((file) => fixedNames(readPrompt(file)).map((found) => `${file}: ${found}`)),
+      'Put the repo and PR in the name: ~/.oss-autopilot/logs/{owner}--{repo}-pr-{n}-<what>.diff',
+    ).toEqual([]);
+  });
+});
+
 describe('the draft and approval protocol is written once, in workflows/draft-files.md (#2051)', () => {
   const PROTOCOL_FILE = 'workflows/draft-files.md';
   /** A citation of a protocol section that sends the reader to reference.md instead. */
