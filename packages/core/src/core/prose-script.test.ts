@@ -1,6 +1,7 @@
 import { describe, expect, it, vi } from 'vitest';
 import type { Octokit } from '@octokit/rest';
-import { docScripts, proseLines, readRepoScripts, scriptMismatch } from './prose-script.js';
+import { DEFAULT_CLAIM_MESSAGE } from '../commands/comments.js';
+import { describeMismatch, docScripts, proseLines, readRepoScripts, scriptMismatch } from './prose-script.js';
 
 // eslint-disable-next-line unicorn/prefer-uint8array-base64 -- Uint8Array#toBase64 is not in Node 22, which CI runs
 const base64 = (text: string) => Buffer.from(text).toString('base64');
@@ -9,6 +10,16 @@ const ENGLISH_README =
   '# Parser\n\nA small parser for configuration files. It reads YAML and TOML and reports errors with line numbers.\n';
 const CHINESE_README =
   '# 解析器\n\n一个用于配置文件的小型解析器。它读取配置并在出错时报告行号。欢迎提交问题和合并请求。\n';
+const JAPANESE_README =
+  '# パーサー\n\nこのライブラリは設定ファイルを読み込むための小さなパーサーです。問題の報告を歓迎します。\n';
+const KOREAN_README =
+  '# 파서\n\n이 라이브러리는 설정 파일을 읽는 작은 파서입니다. 문제 보고와 풀 리퀘스트를 환영합니다.\n';
+const RUSSIAN_README =
+  '# Парсер\n\nНебольшой парсер для конфигурационных файлов. Он читает YAML и TOML и сообщает об ошибках с номерами строк.\n';
+// A Chinese README that writes code names straight into its sentences, with no spaces around them.
+const CHINESE_README_WITH_CODE =
+  '# 解析器\n\n基于Node.js的配置解析器，读取config.yaml并报告错误。贡献前请阅读CONTRIBUTING.md，入口在src/index.ts，调用parse()即可。\n';
+const ENGLISH_REPLY = 'Thanks for the review! I moved the check into the loader and added a test for the empty file.';
 
 describe('proseLines', () => {
   it('drops fenced code, blockquotes, inline code, URLs, tags, comments and identifiers', () => {
@@ -18,10 +29,18 @@ describe('proseLines', () => {
       '错误代码',
       '```',
       '> 引用的维护者原话',
-      'See `解析器.parse()` at https://example.com/文档 <b>粗体</b> <!-- 注释 -->',
-      'Renamed 解析_器 and calls 配置.加载 now.',
+      'See `解析器.parse()` at https://example.com/docs <b>粗体</b> <!-- 注释 -->',
+      'Renamed max_retries and calls config.load() now.',
     ].join('\n');
     expect(proseLines(text)).toEqual(['Fixed the crash.', 'See at 粗体', 'Renamed and calls now.']);
+  });
+
+  it('removes an identifier inside unspaced CJK text, not the sentence around it', () => {
+    expect(proseLines('本次修改调整了max_retries的默认值。')).toEqual(['本次修改调整了 的默认值。']);
+  });
+
+  it('keeps the text after a fence that never closes', () => {
+    expect(proseLines('Intro.\n```\n修复了解析器的问题')).toEqual(['Intro.', '```', '修复了解析器的问题']);
   });
 });
 
@@ -48,9 +67,20 @@ describe('scriptMismatch', () => {
     expect(mismatch?.excerpt).toContain('修复了');
   });
 
-  it('flags a Latin-script body for a repo that writes in Han/Kana', () => {
-    const text = 'This change fixes the crash when the configuration file is empty.';
-    expect(scriptMismatch(text, ['Han/Kana'])?.foreign).toEqual(['Latin']);
+  it.each([
+    ['snake_case', '本次修改调整了max_retries的默认值，并修复了超时后连接未关闭的问题。同时更新了文档说明。'],
+    ['a dot between CJK words', '修复了解析器.在输入为空时崩溃的问题'],
+    ['slashes for sentence ends', '修复了解析器在输入为空时崩溃的问题/同时更新了文档说明/补充了单元测试'],
+    ['a call', '调用parse()之后会返回空列表，修复了崩溃问题'],
+    ['a dotted file name', '更新了config.yaml中的默认超时设置，并修复了崩溃问题'],
+    ['a path', '修改了src/index.ts里的入口逻辑，并修复了崩溃问题'],
+  ])('flags unspaced Chinese with %s for an English repo', (_name, text) => {
+    expect(scriptMismatch(text, ['Latin'])?.foreign).toEqual(['Han/Kana']);
+  });
+
+  it('flags Chinese after a fence that never closes', () => {
+    const text = '```\n修复了解析器在输入为空时崩溃的问题。现在空输入会返回一个空列表。';
+    expect(scriptMismatch(text, ['Latin'])?.foreign).toEqual(['Han/Kana']);
   });
 
   it('flags a Cyrillic body for an English repo', () => {
@@ -58,12 +88,49 @@ describe('scriptMismatch', () => {
       'Cyrillic',
     ]);
   });
+
+  it('never flags Latin-script text, even for a repo whose docs are in Han/Kana', () => {
+    expect(
+      scriptMismatch('This change fixes the crash when the configuration file is empty.', ['Han/Kana']),
+    ).toBeNull();
+  });
+
+  it.each([
+    ['Chinese', CHINESE_README],
+    ['Japanese', JAPANESE_README],
+    ['Korean', KOREAN_README],
+    ['Russian', RUSSIAN_README],
+  ])('passes the default claim message and an English reply into %s-only docs', (_name, readme) => {
+    const accepted = docScripts(readme) ?? [];
+    expect(accepted).not.toContain('Latin');
+    expect(scriptMismatch(DEFAULT_CLAIM_MESSAGE, accepted)).toBeNull();
+    expect(scriptMismatch(ENGLISH_REPLY, accepted)).toBeNull();
+  });
+});
+
+describe('describeMismatch', () => {
+  it('names the scripts, points quoted logs to a fence or blockquote, and names the CLI override', () => {
+    const text = 'I get this error when running the build:\n错误：无法找到模块，请检查配置文件路径\nAny idea?';
+    const mismatch = scriptMismatch(text, ['Latin']);
+    const message = mismatch && describeMismatch('o/r', { scripts: ['Latin'], isDefault: false }, mismatch);
+    expect(message).toContain('o/r writes in Latin script');
+    expect(message).toContain('is in Han/Kana script');
+    expect(message).toContain('code fence or a > blockquote');
+    expect(message).toContain('--allow-script-mismatch');
+    expect(message).toContain('错误：无法找到模块');
+  });
 });
 
 describe('docScripts', () => {
   it('reads one script from single-language docs', () => {
     expect(docScripts(ENGLISH_README)).toEqual(['Latin']);
     expect(docScripts(CHINESE_README)).toEqual(['Han/Kana']);
+  });
+
+  it('reads a Chinese README that writes code names without spaces as Han/Kana, and passes a Chinese reply', () => {
+    const accepted = docScripts(CHINESE_README_WITH_CODE);
+    expect(accepted).toEqual(['Han/Kana']);
+    expect(scriptMismatch('感谢审查！我已经把检查移到了加载器里，并为空文件补充了测试。', accepted ?? [])).toBeNull();
   });
 
   it('accepts both scripts of bilingual docs', () => {
@@ -75,14 +142,25 @@ describe('docScripts', () => {
   });
 });
 
-function octokitWith(readme: string | Error): Octokit {
+function octokitWith(readme: string | Error, contributing?: { path: string; text: string }): Octokit {
   const getReadme = vi.fn(() =>
     typeof readme === 'string'
       ? Promise.resolve({ data: { content: base64(readme) }, headers: {} })
       : Promise.reject(readme),
   );
-  const getContent = vi.fn(() => Promise.reject(Object.assign(new Error('Not Found'), { status: 404 })));
-  return { repos: { getReadme, getContent } } as unknown as Octokit;
+  const contributingUrl = contributing && `https://api.github.com/repos/o/r/contents/${contributing.path}`;
+  const getCommunityProfileMetrics = vi.fn(() =>
+    Promise.resolve({
+      data: { files: { contributing: contributingUrl ? { url: contributingUrl } : null } },
+      headers: {},
+    }),
+  );
+  const getContent = vi.fn(({ path }: { path: string }) =>
+    path === contributing?.path
+      ? Promise.resolve({ data: { content: base64(contributing.text) }, headers: {} })
+      : Promise.reject(Object.assign(new Error('Not Found'), { status: 404 })),
+  );
+  return { repos: { getReadme, getContent, getCommunityProfileMetrics } } as unknown as Octokit;
 }
 
 describe('readRepoScripts', () => {
@@ -92,6 +170,15 @@ describe('readRepoScripts', () => {
       scripts: ['Han/Kana'],
       isDefault: false,
     });
+  });
+
+  it('reads CONTRIBUTING wherever the community profile finds it', async () => {
+    const octokit = octokitWith('# x\n', { path: 'docs/CONTRIBUTING.md', text: CHINESE_README });
+    await expect(readRepoScripts(octokit, 'o', 'zh-docs')).resolves.toEqual({
+      scripts: ['Han/Kana'],
+      isDefault: false,
+    });
+    expect(octokit.repos.getContent).toHaveBeenCalledWith(expect.objectContaining({ path: 'docs/CONTRIBUTING.md' }));
   });
 
   it('assumes English when the docs cannot be read', async () => {

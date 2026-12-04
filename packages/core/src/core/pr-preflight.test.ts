@@ -71,6 +71,7 @@ const READY: PreflightFacts = {
   prTitle: null,
   prTemplate: null,
   repoScripts: null,
+  allowScriptMismatch: false,
   isDraft: false,
   issueLabels: null,
   labelsError: null,
@@ -697,6 +698,26 @@ describe('checkPrLanguage (#1909)', () => {
     const denied = checkPrLanguage({ ...READY, prBody: CHINESE_BODY, repoScripts: null });
     expect(denied.status).toBe('fail');
     expect(denied.summary).toContain('assumed: its README and CONTRIBUTING could not be read');
+  });
+
+  it('scores the title on its own: a Chinese title fails even over a long English body', () => {
+    const prBody =
+      'The parser crashed on blank input. It now returns an empty list, and a unit test covers the empty file case.';
+    const result = checkPrLanguage({ ...READY, prTitle: 'fix: 修复解析器空输入崩溃', prBody, repoScripts: ENGLISH });
+    expect(result.status).toBe('fail');
+    expect(result.summary).toMatch(/^title: language mismatch/);
+    expect(result.summary).not.toContain('body:');
+  });
+
+  it('warns instead of failing with --allow-script-mismatch', () => {
+    const result = checkPrLanguage({ ...READY, prBody: CHINESE_BODY, repoScripts: ENGLISH, allowScriptMismatch: true });
+    expect(result.status).toBe('warn');
+    expect(result.summary).toMatch(/^body: language mismatch/);
+  });
+
+  it('passes an English body for a repo whose docs are Chinese only', () => {
+    const prBody = 'The parser now returns an empty list for blank input instead of throwing.';
+    expect(checkPrLanguage({ ...READY, prBody, repoScripts: CHINESE }).status).toBe('pass');
   });
 
   it('is skipped when neither title nor body is staged', () => {

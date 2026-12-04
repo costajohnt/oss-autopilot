@@ -7,7 +7,7 @@ import { getStateManager, getOctokit, parseGitHubUrl, requireGitHubToken, maybeC
 import { wrapUntrustedContent } from '../core/untrusted-content.js';
 import { ValidationError, assertAttended, isRateLimitOrAuthError } from '../core/errors.js';
 import { warn } from '../core/logger.js';
-import { assertRepoScript } from '../core/prose-script.js';
+import { checkRepoScript } from '../core/prose-script.js';
 
 const MODULE = 'comments';
 import { paginateAllDetailed } from '../core/pagination.js';
@@ -37,6 +37,8 @@ interface PostOptions {
   message: string;
   /** When set, refuse unless `message` hashes to it: the text the user approved via `draft show` (#1930). */
   expectSha256?: string;
+  /** CLI `--allow-script-mismatch` only: post despite a script mismatch, reported as a warning (#1909). */
+  allowScriptMismatch?: boolean;
 }
 
 interface ClaimOptions {
@@ -44,6 +46,8 @@ interface ClaimOptions {
   message?: string;
   /** When set, refuse unless the claim message hashes to it (#1930). */
   expectSha256?: string;
+  /** CLI `--allow-script-mismatch` only: claim despite a script mismatch, reported as a warning (#1909). */
+  allowScriptMismatch?: boolean;
 }
 
 /**
@@ -235,7 +239,12 @@ export async function runPost(options: PostOptions): Promise<PostOutput> {
 
   const { owner, repo, number } = parsed;
   const octokit = getOctokit(token);
-  await assertRepoScript(octokit, owner, repo, options.message);
+  const scriptMismatchWarning = await checkRepoScript(
+    octokit,
+    { owner, repo },
+    options.message,
+    options.allowScriptMismatch === true,
+  );
 
   const { data: comment } = await octokit.issues.createComment({
     owner,
@@ -247,6 +256,7 @@ export async function runPost(options: PostOptions): Promise<PostOutput> {
   return {
     commentUrl: comment.html_url,
     url: options.url,
+    ...(scriptMismatchWarning && { scriptMismatchWarning }),
   };
 }
 
@@ -283,7 +293,12 @@ export async function runClaim(options: ClaimOptions): Promise<ClaimOutput> {
   const { owner, repo, number } = parsed;
 
   const octokit = getOctokit(token);
-  await assertRepoScript(octokit, owner, repo, message);
+  const scriptMismatchWarning = await checkRepoScript(
+    octokit,
+    { owner, repo },
+    message,
+    options.allowScriptMismatch === true,
+  );
 
   // Fetch the real issue title + labels so the tracked entry has useful metadata
   // rather than a permanent "(claimed)" placeholder that never gets backfilled
@@ -356,5 +371,6 @@ export async function runClaim(options: ClaimOptions): Promise<ClaimOutput> {
     issueUrl: options.issueUrl,
     ...(gistSyncWarning && { gistSyncWarning }),
     ...(stateSaveWarning && { stateSaveWarning }),
+    ...(scriptMismatchWarning && { scriptMismatchWarning }),
   };
 }

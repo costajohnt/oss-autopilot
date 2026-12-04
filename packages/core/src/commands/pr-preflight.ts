@@ -59,6 +59,8 @@ export interface PrPreflightOptions {
   titleFile?: string;
   /** The repo's PR template, a file in the draft directory; body lines copied from it are not a description. */
   templateFile?: string;
+  /** A script mismatch in the staged title or body warns instead of failing (#1909). */
+  allowScriptMismatch?: boolean;
   /** The PR will be opened as a draft, which may keep a WIP title. */
   draft?: boolean;
 }
@@ -427,6 +429,7 @@ export async function runPrPreflight(options: PrPreflightOptions): Promise<PrPre
     prTitle,
     prTemplate,
     isDraft: options.draft === true,
+    allowScriptMismatch: options.allowScriptMismatch === true,
   };
   const { repo, remote, issueUrl, branch, mergeBase, ahead, behind } = facts;
   const result = runPreflightChecks(facts);

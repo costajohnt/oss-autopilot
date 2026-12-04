@@ -91,6 +91,8 @@ export interface PreflightFacts {
   prTemplate: string | null;
   /** The staged PR title (`--title-file`); null when none was given. */
   prTitle: string | null;
+  /** `--allow-script-mismatch`: a script mismatch warns instead of failing. */
+  allowScriptMismatch: boolean;
   /** The PR will be opened as a draft (`--draft`). */
   isDraft: boolean;
   /** The issue's label names, read only for a `maintainer-label` gate; null when not read. */
@@ -683,11 +685,24 @@ export function checkPrLanguage(facts: PreflightFacts): PreflightCheck {
   }
   const repoScripts = facts.repoScripts ?? { scripts: DEFAULT_REPO_SCRIPTS, isDefault: true };
   const repo = facts.repo ?? 'the repo';
-  const mismatch = scriptMismatch(`${prTitle ?? ''}\n\n${prBody ?? ''}`, repoScripts.scripts);
-  if (mismatch) return check(id, 'fail', describeMismatch(repo, repoScripts, mismatch));
+  // Scored apart: a short non-Latin title would be outweighed by a long English body.
+  const parts: Array<[string, string | null]> = [
+    ['title', prTitle],
+    ['body', prBody],
+  ];
+  const problems = parts
+    .map(([part, text]) => {
+      const mismatch = text === null ? null : scriptMismatch(text, repoScripts.scripts);
+      return mismatch ? `${part}: ${describeMismatch(repo, repoScripts, mismatch)}` : '';
+    })
+    .filter((problem) => problem !== '');
+  if (problems.length > 0) {
+    // --allow-script-mismatch, a deliberate terminal choice, turns the refusal into a warning.
+    return check(id, facts.allowScriptMismatch ? 'warn' : 'fail', problems.join('; '));
+  }
   const scripts = repoScripts.scripts.join(' and ');
   const assumed = repoScripts.isDefault ? ` (assumed: ${repo}'s README and CONTRIBUTING were not read)` : '';
-  return check(id, 'pass', `the staged title and body are in ${scripts} script, like ${repo}${assumed}`);
+  return check(id, 'pass', `the staged title and body match ${repo}'s ${scripts} script or are Latin${assumed}`);
 }
 
 /** Every check, in output order. A new check is added here. */

@@ -907,7 +907,7 @@ describe('the repo-language gate on post and claim (#1909)', () => {
     '# Parser\n\nA small parser for configuration files. It reads YAML and TOML and reports errors with line numbers.\n';
   const CHINESE = '感谢维护者的耐心审查。我已经按照建议修改了解析器，现在空输入会返回一个空列表。';
 
-  function octokitFor(repo: string) {
+  function octokitFor(repo: string, readme = ENGLISH_README) {
     const createComment = vi
       .fn()
       .mockResolvedValue({ data: { html_url: `https://github.com/owner/${repo}/issues/10#c1` } });
@@ -915,7 +915,7 @@ describe('the repo-language gate on post and claim (#1909)', () => {
       repos: {
         getReadme: vi.fn().mockResolvedValue({
           // eslint-disable-next-line unicorn/prefer-uint8array-base64 -- Uint8Array#toBase64 is not in Node 22, which CI runs
-          data: { content: Buffer.from(ENGLISH_README).toString('base64') },
+          data: { content: Buffer.from(readme).toString('base64') },
           headers: {},
         }),
         getContent: vi.fn().mockRejectedValue(Object.assign(new Error('Not Found'), { status: 404 })),
@@ -944,6 +944,30 @@ describe('the repo-language gate on post and claim (#1909)', () => {
     await runPost({ url: TEST_PR_URL, message: 'Thanks for the review, the parser now returns an empty list.' });
 
     expect(createComment).toHaveBeenCalledTimes(1);
+  });
+
+  it('post with --allow-script-mismatch posts and carries the mismatch as a warning', async () => {
+    mockParseGitHubUrl.mockReturnValue({ owner: 'owner', repo: 'en-post-allow', number: 42, type: 'pull' });
+    const createComment = octokitFor('en-post-allow');
+
+    const result = await runPost({ url: TEST_PR_URL, message: CHINESE, allowScriptMismatch: true });
+
+    expect(createComment).toHaveBeenCalledTimes(1);
+    expect(result.scriptMismatchWarning).toMatch(/^language mismatch: owner\/en-post-allow writes in Latin script/);
+  });
+
+  it('claim posts the default English message into a repo whose docs are Chinese only', async () => {
+    mockParseGitHubUrl.mockReturnValue({ owner: 'owner', repo: 'zh-claim', number: 10, type: 'issues' });
+    const createComment = octokitFor(
+      'zh-claim',
+      '# 解析器\n\n一个用于配置文件的小型解析器。它读取配置并在出错时报告行号。欢迎提交问题和合并请求。\n',
+    );
+    mockGetStateManager.mockReturnValue({ addIssue: vi.fn() } as never);
+
+    const result = await runClaim({ issueUrl: TEST_ISSUE_URL });
+
+    expect(createComment).toHaveBeenCalledWith(expect.objectContaining({ body: DEFAULT_CLAIM_MESSAGE }));
+    expect(result.scriptMismatchWarning).toBeUndefined();
   });
 
   it('claim refuses a Chinese claim message to an English repo before any GitHub write', async () => {

@@ -5,9 +5,12 @@
  * Unicode script outside code, quoted text, URLs and identifiers. English and
  * Spanish are both Latin script and look the same here; Chinese text sent to
  * an English-language repo, the failure this guards against, does not.
+ * Latin-script text is never refused: English is welcome in any repo, and a
+ * non-Latin README that names English products would otherwise block it.
  */
 
 import type { Octokit } from '@octokit/rest';
+import { codeMask } from './compliance-score.js';
 import { ValidationError } from './errors.js';
 import { cachedRequest, getHttpCache } from './http-cache.js';
 import { decodeBase64 } from './pr-template.js';
@@ -45,31 +48,41 @@ export const MISMATCH_SHARE = 0.5;
 export const MIN_FOREIGN_WEIGHT = 12;
 const MAX_EXCERPT_CHARS = 200;
 
-const FENCE = /^\s*(?:`{3}|~{3})/;
 const QUOTE_LINE = /^\s*>/;
 const HTML_COMMENT = /<!--[\s\S]*?(?:-->|$)/g;
-const INLINE_CODE = /`[^`\n]*`/g;
-const URL = /\b(?:https?:\/\/|www\.)\S+/gi;
+const URL = /(?:https?:\/\/|www\.)[\w$.,/\\?#&=%:;@~+!*'-]+/gi;
 const HTML_TAG = /<[^<>\n]*>/g;
-// A path, a snake_case or camelCase name, a dotted name or a call: code, not prose.
-const IDENTIFIER = /[_/\\]|[\p{L}\p{N}]\.[\p{L}\p{N}]|\p{Ll}\p{Lu}|\(\)/u;
+/** A run of code-like characters. CJK has no spaces, so the run, not the whole word, is what gets removed. */
+const CODE_RUN = /[\w$./\\()-]+/g;
+// A run that is a path, a snake_case or camelCase name, a dotted name or a call: code, not prose.
+const IDENTIFIER = /[_/\\]|[A-Za-z\d]\.[A-Za-z\d]|[a-z][A-Z]|\(\)/;
 
-/** The prose lines of `text`: no fenced code, blockquotes, comments, inline code, URLs, tags or identifiers. */
+/** `text` with fenced and inline code (closed spans only, as the compliance score reads them) blanked out. */
+function withoutCode(text: string): string {
+  const mask = codeMask(text);
+  return text.replaceAll(/[^\n]/g, (char, offset: number) => (mask[offset] === 1 ? ' ' : char));
+}
+
+/**
+ * The prose lines of `text`: no code, blockquotes, comments, URLs, tags or
+ * identifiers. A fence that never closes is text, so it cannot hide what follows.
+ */
 export function proseLines(text: string): string[] {
   const lines: string[] = [];
-  let isInFence = false;
-  for (const line of text.replaceAll(HTML_COMMENT, ' ').split('\n')) {
-    const isFence = FENCE.test(line);
-    if (isFence) isInFence = !isInFence;
-    const prose = isFence || isInFence || QUOTE_LINE.test(line) ? '' : lineProse(line);
+  for (const line of withoutCode(text).replaceAll(HTML_COMMENT, ' ').split('\n')) {
+    const prose = QUOTE_LINE.test(line) ? '' : lineProse(line);
     if (prose !== '') lines.push(prose);
   }
   return lines;
 }
 
 function lineProse(line: string): string {
-  const words = line.replaceAll(INLINE_CODE, ' ').replaceAll(URL, ' ').replaceAll(HTML_TAG, ' ').split(/\s+/);
-  return words.filter((word) => word !== '' && !IDENTIFIER.test(word)).join(' ');
+  return line
+    .replaceAll(URL, ' ')
+    .replaceAll(HTML_TAG, ' ')
+    .replaceAll(CODE_RUN, (run) => (IDENTIFIER.test(run) ? ' ' : run))
+    .replaceAll(/\s+/g, ' ')
+    .trim();
 }
 
 function scriptOf(char: string): (typeof SCRIPTS)[number] | undefined {
@@ -103,7 +116,7 @@ export function docScripts(docs: string): ProseScript[] | null {
 }
 
 export interface ScriptMismatch {
-  /** Scripts in the text the repo does not write in. */
+  /** Scripts in the text the repo does not write in (never Latin). */
   foreign: ProseScript[];
   /** Weighted share of the text's prose in those scripts, 0 to 1. */
   share: number;
@@ -111,12 +124,16 @@ export interface ScriptMismatch {
   excerpt: string;
 }
 
-/** Null when `text` is written in the `accepted` scripts (or is too short to tell); else what does not match. */
+/**
+ * Null when `text` is written in the `accepted` scripts, in Latin script, or
+ * is too short to tell; else what does not match.
+ */
 export function scriptMismatch(text: string, accepted: readonly ProseScript[]): ScriptMismatch | null {
   const lines = proseLines(text);
   const weights = scriptWeights(lines);
   const foreignScripts = SCRIPTS.map((entry) => entry.script).filter(
-    (script) => !accepted.includes(script) && weights.has(script),
+    // Latin is never foreign: English is welcome everywhere, so only a non-Latin majority is refused.
+    (script) => script !== 'Latin' && !accepted.includes(script) && weights.has(script),
   );
   let foreignWeight = 0;
   for (const script of foreignScripts) foreignWeight += weights.get(script) ?? 0;
@@ -142,12 +159,16 @@ export interface RepoScripts {
 
 /** The denial text: which repo, which scripts, how much, and the offending lines. */
 export function describeMismatch(repo: string, repoScripts: RepoScripts, mismatch: ScriptMismatch): string {
-  const assumed = repoScripts.isDefault ? ' (assumed: its README and CONTRIBUTING could not be read)' : '';
+  const assumed = repoScripts.isDefault
+    ? ' (assumed: its README and CONTRIBUTING could not be read or say too little)'
+    : '';
   const percent = Math.round(mismatch.share * 100);
   return (
     `language mismatch: ${repo} writes in ${repoScripts.scripts.join(' and ')} script${assumed}, ` +
     `but ${percent}% of this text's prose is in ${mismatch.foreign.join(' and ')} script; ` +
-    `rewrite it in the repo's language. Offending text: ${JSON.stringify(mismatch.excerpt)}`
+    `rewrite it in the repo's language. Quoted log or error text in another script can go in a code fence or a > blockquote, which this check ignores. ` +
+    `If the repo's language was misjudged, post from the terminal with --allow-script-mismatch. ` +
+    `Offending text: ${JSON.stringify(mismatch.excerpt)}`
   );
 }
 
@@ -166,6 +187,32 @@ async function cachedDocText(url: string, fetch: ContentFetch): Promise<string> 
 }
 
 /**
+ * The CONTRIBUTING file wherever GitHub finds it (root, `.github/`, `docs/`),
+ * located through the community profile. Both reads go through the ETag cache;
+ * the profile answers 200 even without the file, so a missing CONTRIBUTING
+ * costs a free 304 on later reads instead of fresh 404s.
+ */
+async function contributingText(octokit: Octokit, owner: string, repo: string, base: string): Promise<string> {
+  let profile: unknown;
+  try {
+    profile = await cachedRequest(
+      getHttpCache(),
+      `${base}/community/profile`,
+      (headers) => octokit.repos.getCommunityProfileMetrics({ owner, repo, headers }) as never,
+    );
+  } catch {
+    return '';
+  }
+  const url = (profile as { files?: { contributing?: { url?: unknown } | null } }).files?.contributing?.url;
+  const path = typeof url === 'string' ? /\/contents\/([^?#]+)/.exec(url)?.[1] : undefined;
+  if (path === undefined) return '';
+  return cachedDocText(
+    `${base}/contents/${path}`,
+    (headers) => octokit.repos.getContent({ owner, repo, path, headers }) as never,
+  );
+}
+
+/**
  * The scripts `owner/repo` writes in, read from its README and CONTRIBUTING
  * through the shared ETag cache. Never throws: an unreadable repo gets the
  * English default, marked `isDefault`.
@@ -174,12 +221,7 @@ export async function readRepoScripts(octokit: Octokit, owner: string, repo: str
   const base = `/repos/${owner}/${repo}`;
   const docs = await Promise.all([
     cachedDocText(`${base}/readme`, (headers) => octokit.repos.getReadme({ owner, repo, headers }) as never),
-    ...['CONTRIBUTING.md', '.github/CONTRIBUTING.md'].map((path) =>
-      cachedDocText(
-        `${base}/contents/${path}`,
-        (headers) => octokit.repos.getContent({ owner, repo, path, headers }) as never,
-      ),
-    ),
+    contributingText(octokit, owner, repo, base),
   ]);
   const scripts = docScripts(docs.join('\n'));
   return scripts && scripts.length > 0
@@ -188,12 +230,22 @@ export async function readRepoScripts(octokit: Octokit, owner: string, repo: str
 }
 
 /**
- * Refuse `text` when its prose is in another script than `owner/repo` writes
- * in (#1909). Every comment `post` and `claim` send, from the CLI or MCP,
- * crosses this before GitHub is written to. No rewrite, no translation.
+ * Check `text` against the script `owner/repo` writes in (#1909). Every
+ * comment `post` and `claim` send, from the CLI or MCP, crosses this before
+ * GitHub is written to. A mismatch is refused; with `isMismatchAllowed` (a CLI
+ * flag only, never an MCP argument) it comes back as a warning instead. No
+ * rewrite, no translation.
  */
-export async function assertRepoScript(octokit: Octokit, owner: string, repo: string, text: string): Promise<void> {
-  const repoScripts = await readRepoScripts(octokit, owner, repo);
+export async function checkRepoScript(
+  octokit: Octokit,
+  target: { owner: string; repo: string },
+  text: string,
+  isMismatchAllowed: boolean,
+): Promise<string | undefined> {
+  const repoScripts = await readRepoScripts(octokit, target.owner, target.repo);
   const mismatch = scriptMismatch(text, repoScripts.scripts);
-  if (mismatch) throw new ValidationError(describeMismatch(`${owner}/${repo}`, repoScripts, mismatch));
+  if (!mismatch) return undefined;
+  const message = describeMismatch(`${target.owner}/${target.repo}`, repoScripts, mismatch);
+  if (isMismatchAllowed) return message;
+  throw new ValidationError(message);
 }
