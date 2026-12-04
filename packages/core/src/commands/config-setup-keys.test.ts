@@ -1,0 +1,202 @@
+/**
+ * `config <key> <value>` against real local state (#1887, #1913): every key
+ * `config --list-keys` reports either changes what is stored or fails. A
+ * success that stored nothing is the bug.
+ */
+
+import { describe, it, expect, beforeEach, afterAll } from 'vitest';
+import * as fs from 'node:fs';
+import * as os from 'node:os';
+import path from 'node:path';
+
+import { resetStateManager } from '../core/state.js';
+import { CONFIG_KEY_REGISTRY } from '../core/config-registry.js';
+import { runConfig } from './config.js';
+
+const home = os.homedir();
+const dataDir = path.join(home, '.oss-autopilot');
+const listFile = path.join(home, 'issues.md');
+const skipFile = path.join(home, 'skipped.md');
+const scanDir = path.join(home, 'src');
+
+/** A value for each key that differs from the default, so an applied write is visible. */
+const SAMPLE: Record<string, string> = {
+  username: 'octocat',
+  maxActivePRs: '5',
+  maxOpenPRsPerRepo: '3',
+  maxOpenPRsColdRepo: '2',
+  maxConcurrentImplementations: '4',
+  dormantDays: '45',
+  approachingDays: '40',
+  languages: 'rust,go',
+  labels: 'bug',
+  scope: 'beginner',
+  minStars: '100',
+  includeDocIssues: 'false',
+  maxIssueAgeDays: '180',
+  skipBroadWhenSufficientResults: '0',
+  complexIssues: 'warm',
+  minRepoScoreThreshold: '6',
+  projectCategories: 'devtools',
+  preferredOrgs: 'a,b',
+  untrackedOrgs: 'acme',
+  aiPolicyBlocklist: 'matplotlib/matplotlib,o/r',
+  avoidRepos: 'o/r',
+  boostIssueTypes: 'bug',
+  'add-language': 'python',
+  'add-label': 'bug',
+  'remove-label': 'help wanted',
+  'add-scope': 'advanced',
+  'remove-scope': 'beginner',
+  'exclude-repo': 'o/r',
+  'exclude-org': 'acme',
+  'add-avoid-repo': 'o/r',
+  'remove-avoid-repo': 'o/r',
+  'add-boost-issue-type': 'bug',
+  'remove-boost-issue-type': 'bug',
+  issueListPath: listFile,
+  skippedIssuesPath: skipFile,
+  localRepoScanPaths: scanDir,
+  diffTool: 'vscode',
+  diffToolCustomCommand: 'code --diff {old} {new}',
+  squashByDefault: 'ask',
+  persistence: 'gist',
+  autoExtractLearnings: 'false',
+  autoFormatBeforePush: 'true',
+  trustOwnRepoWrites: 'true',
+  healthCheckFreshnessMinutes: '60',
+  reviewMaxPasses: '4',
+  complete: 'true',
+};
+
+/** A path with a shell metacharacter, which the path settings refuse. */
+const unsafePath = path.join(home, '$x');
+
+/**
+ * A value each validating key refuses. Keys missing here store any value as
+ * given (free-form lists, true/false coerced from any text) or, like
+ * preferredOrgs, store an empty list when every entry is invalid.
+ */
+const INVALID: Record<string, string> = {
+  username: 'not a user!',
+  maxActivePRs: '-1',
+  maxOpenPRsPerRepo: '-1',
+  maxOpenPRsColdRepo: '-1',
+  maxConcurrentImplementations: '-1',
+  dormantDays: '0',
+  approachingDays: '0',
+  minStars: '-5',
+  maxIssueAgeDays: 'soon',
+  skipBroadWhenSufficientResults: '-1',
+  complexIssues: 'hot',
+  minRepoScoreThreshold: '-1',
+  aiPolicyBlocklist: 'foo',
+  avoidRepos: 'foo',
+  'remove-label': 'nope',
+  'add-scope': 'expert',
+  'remove-scope': 'expert',
+  'exclude-repo': 'foo',
+  'exclude-org': 'a/b',
+  'add-avoid-repo': 'foo',
+  'remove-avoid-repo': 'nope/x',
+  'remove-boost-issue-type': 'nope',
+  issueListPath: unsafePath,
+  skippedIssuesPath: unsafePath,
+  localRepoScanPaths: unsafePath,
+  diffTool: 'emacs',
+  persistence: 'cloud',
+  autoExtractLearnings: 'maybe',
+  autoFormatBeforePush: 'maybe',
+  trustOwnRepoWrites: 'maybe',
+  healthCheckFreshnessMinutes: '0',
+  reviewMaxPasses: '0',
+  complete: 'false',
+};
+
+const LISTED_KEYS = CONFIG_KEY_REGISTRY.filter((d) => d.settableVia !== 'auto').map((d) => d.key);
+
+async function shown(): Promise<string> {
+  return JSON.stringify(await runConfig({}));
+}
+
+/** A fresh process with default local state. */
+function freshState(): void {
+  fs.rmSync(dataDir, { recursive: true, force: true });
+  resetStateManager();
+}
+
+beforeEach(() => {
+  fs.writeFileSync(listFile, '');
+  fs.writeFileSync(skipFile, '');
+  fs.mkdirSync(scanDir, { recursive: true });
+  freshState();
+});
+
+afterAll(() => {
+  freshState();
+});
+
+describe('config with every listed key (#1887)', () => {
+  it('has a sample value for every key --list-keys reports', () => {
+    expect(LISTED_KEYS.filter((key) => SAMPLE[key] === undefined)).toEqual([]);
+  });
+
+  it.each(LISTED_KEYS)('config %s changes the stored value or fails', async (key) => {
+    const before = await shown();
+    let wasReportedSet = true;
+    try {
+      await runConfig({ key, value: SAMPLE[key] });
+    } catch {
+      wasReportedSet = false;
+    }
+    const isChanged = (await shown()) !== before;
+    expect(wasReportedSet && !isChanged).toBe(false);
+  });
+
+  it.each(Object.keys(INVALID))('config %s rejects an invalid value and stores nothing', async (key) => {
+    const before = await shown();
+
+    await expect(runConfig({ key, value: INVALID[key] })).rejects.toThrow();
+    expect(await shown()).toBe(before);
+  });
+
+  it.each([
+    ['avoidRepos', 'o/r'],
+    ['aiPolicyBlocklist', 'matplotlib/matplotlib'],
+  ])('config %s with only invalid entries fails and keeps the list', async (key, seeded) => {
+    await runConfig({ key, value: seeded });
+
+    await expect(runConfig({ key, value: 'foo' })).rejects.toThrow(`${key} was not changed`);
+    resetStateManager();
+    expect(await runConfig({})).toMatchObject({ config: { [key]: [seeded] } });
+  });
+
+  it('applies a setup-scoped key instead of rejecting it', async () => {
+    const result = await runConfig({ key: 'maxIssueAgeDays', value: '180' });
+
+    expect(result).toEqual({ success: true, key: 'maxIssueAgeDays', value: '180' });
+    resetStateManager();
+    expect(await runConfig({})).toMatchObject({ config: { maxIssueAgeDays: 180 } });
+  });
+
+  it('persists preferredOrgs as a list (#1913)', async () => {
+    await runConfig({ key: 'preferredOrgs', value: 'a,b' });
+
+    resetStateManager();
+    expect(await runConfig({})).toMatchObject({ config: { preferredOrgs: ['a', 'b'] } });
+  });
+
+  it("returns setup's warnings for skipped entries", async () => {
+    const result = await runConfig({ key: 'preferredOrgs', value: 'a,vercel/next.js' });
+
+    expect(result).toMatchObject({ value: 'a', warnings: [expect.stringContaining('looks like a repo path')] });
+  });
+
+  it('fails when setup would store nothing', async () => {
+    await expect(runConfig({ key: 'complete', value: 'false' })).rejects.toThrow(/complete was not changed/);
+  });
+
+  it('still validates a setup-scoped value', async () => {
+    await expect(runConfig({ key: 'maxIssueAgeDays', value: 'soon' })).rejects.toThrow(/must be a positive integer/i);
+  });
+});
