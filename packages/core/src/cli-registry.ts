@@ -31,6 +31,9 @@ interface PrPreflightCliOptions {
   fetch?: boolean;
   local?: boolean;
   bodyFile?: string;
+  titleFile?: string;
+  templateFile?: string;
+  draft?: boolean;
 }
 
 /** Options commander parses for `policy set`. */
@@ -1147,6 +1150,9 @@ export const commands: CLICommandDef[] = [
             (data) => {
               if ('keys' in data) {
                 console.log('\nConfig keys\n');
+                console.log(
+                  '  `config <key> <value>` sets every key below except (auto); [setup] and [both] keys also work with `setup --set key=value`.\n',
+                );
                 for (const def of data.keys) {
                   const flag = def.settableVia === 'auto' ? '(auto)' : `[${def.settableVia}]`;
                   console.log(`  ${def.key.padEnd(28)} ${flag.padEnd(10)} ${def.description}`);
@@ -1158,6 +1164,9 @@ export const commands: CLICommandDef[] = [
                 console.log(JSON.stringify(data.config, null, 2));
               } else {
                 console.log(`Set ${data.key} to: ${data.value}`);
+                if (data.warnings) {
+                  for (const w of data.warnings) console.warn(w);
+                }
               }
             },
             ConfigCommandOutputSchema,
@@ -1872,8 +1881,14 @@ export const commands: CLICommandDef[] = [
         .option('--local', 'Skip every GitHub read: local checks and numbers only')
         .option(
           '--body-file <path>',
-          'Staged PR body (a file in the draft directory) to check the disclosure rule against',
+          'Staged PR body (a file in the draft directory) to check for a description and the disclosure rule',
         )
+        .option('--title-file <path>', 'Staged PR title (a file in the draft directory) to check for a WIP marker')
+        .option(
+          '--template-file <path>',
+          "The repo's PR template (a file in the draft directory); body lines copied from it are not a description",
+        )
+        .option('--draft', 'The PR will be opened as a draft, which may keep a WIP title')
         .option('--json', 'Output as JSON')
         .action(async (issue: string | undefined, options: PrPreflightCliOptions) => {
           const { PrPreflightOutputSchema } = await import('./formatters/json.js');
@@ -1886,6 +1901,9 @@ export const commands: CLICommandDef[] = [
               fetch: options.fetch === true,
               local: options.local === true,
               bodyFile: options.bodyFile,
+              titleFile: options.titleFile,
+              templateFile: options.templateFile,
+              draft: options.draft === true,
             });
             // A caller that only sees the exit code still stops on a failed gate; the output prints in full.
             if (data.verdict === 'fail') process.exitCode = 1;

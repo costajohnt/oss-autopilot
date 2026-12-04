@@ -8,6 +8,7 @@ import {
   checkCompetingWork,
   checkDrift,
   checkHeadBranch,
+  checkPrDescription,
   checkRepoCap,
   checkRepoPolicy,
   checkWorkingTree,
@@ -66,6 +67,9 @@ const READY: PreflightFacts = {
   policy: null,
   isFirstContribution: false,
   prBody: null,
+  prTitle: null,
+  prTemplate: null,
+  isDraft: false,
   issueLabels: null,
   labelsError: null,
 };
@@ -510,6 +514,142 @@ describe('preflightVerdict', () => {
   });
 });
 
+describe('checkPrDescription (#1910)', () => {
+  const TEMPLATE = [
+    '## Description',
+    '<!-- Describe your change and link the issue it fixes. -->',
+    '',
+    '## What kind of change is this?',
+    '<!-- Bug fix, feature, docs... -->',
+    '',
+    '## Checklist',
+    '- [ ] I have read the contributing guide',
+    '- [x] I added tests for my change',
+    '',
+  ].join('\n');
+  const FILLED = TEMPLATE.replace(
+    '<!-- Describe your change and link the issue it fixes. -->',
+    'The parser now returns an empty list for blank input instead of throwing.\n\nFixes #7',
+  );
+
+  it('denies a body that is the template with only comments under each heading', () => {
+    const result = checkPrDescription({ ...READY, prBody: TEMPLATE });
+    expect(result.status).toBe('fail');
+    expect(result.summary).toMatch(/^empty description:/);
+    expect(result.summary).not.toContain('WIP title');
+  });
+
+  it('passes the same template with a filled description', () => {
+    expect(checkPrDescription({ ...READY, prBody: FILLED }).status).toBe('pass');
+  });
+
+  it('does not count an issue reference alone as a description', () => {
+    expect(checkPrDescription({ ...READY, prBody: `${TEMPLATE}\nFixes #7\n` }).status).toBe('fail');
+  });
+
+  it('denies a WIP title on a PR that is not a draft', () => {
+    const result = checkPrDescription({ ...READY, prTitle: '[WIP] fix: handle blank input', prBody: FILLED });
+    expect(result.status).toBe('fail');
+    expect(result.summary).toMatch(/^WIP title:/);
+    expect(result.summary).not.toContain('empty description');
+  });
+
+  it('passes the same title on a draft', () => {
+    const facts = { ...READY, prTitle: '[WIP] fix: handle blank input', prBody: FILLED, isDraft: true };
+    expect(checkPrDescription(facts).status).toBe('pass');
+  });
+
+  it.each([
+    'WIP: handle blank input',
+    'Draft: handle blank input',
+    ' [ wip ] handle blank input',
+    'WIP - handle blank input',
+    'WIP handle blank input',
+    'wip(parser): handle blank input',
+    '[Draft] handle blank input',
+    '(WIP) handle blank input',
+    '\u{1F6A7} handle blank input',
+  ])('denies the %j marker', (prTitle) => {
+    expect(checkPrDescription({ ...READY, prTitle }).status).toBe('fail');
+  });
+
+  it.each([
+    'fix: handle blank input',
+    '[parser] handle blank input',
+    'Wipe the cache on logout',
+    'fix: wipe stale cache',
+    'docs: draft guide',
+    '[RFC] handle blank input',
+    'Drafting table component',
+  ])('leaves %j alone', (prTitle) => {
+    expect(checkPrDescription({ ...READY, prTitle }).status).toBe('pass');
+  });
+
+  it('names both conditions when both fire', () => {
+    const { summary } = checkPrDescription({ ...READY, prTitle: 'WIP: x', prBody: TEMPLATE });
+    expect(summary).toContain('empty description');
+    expect(summary).toContain('WIP title');
+  });
+
+  it('is skipped when neither title nor body is staged, and says the gate did not run', () => {
+    const result = checkPrDescription(READY);
+    expect(result.status).toBe('skipped');
+    expect(result.summary).toBe(
+      'no --title-file or --body-file given, so the description and WIP-title gate did not run; re-run with both before opening the PR',
+    );
+  });
+
+  const VUE_TEMPLATE = [
+    '**What kind of change does this PR introduce?** (check at least one)',
+    '',
+    '- [ ] Bugfix',
+    '- [ ] Feature',
+    '',
+    '**Does this PR introduce a breaking change?**',
+    '',
+    '- [ ] Yes',
+    '- [ ] No',
+    '',
+    '**Other information:**',
+    '',
+  ].join('\n');
+  const PLACEHOLDER_TEMPLATE =
+    '## Summary\n\nDescribe your changes here.\n\n## Testing\n\nExplain how you tested them.\n';
+
+  it.each([
+    ['bold pseudo-headings over an unchecked checklist', VUE_TEMPLATE, null],
+    ['a plain-prose placeholder copied from the template', PLACEHOLDER_TEMPLATE, PLACEHOLDER_TEMPLATE],
+    ['a setext heading', 'Description\n---\n\nMotivation\n===\n', null],
+    ['only an image', '![screenshot of the settings page](https://example.com/settings-page.png)\n', null],
+    ['only a link', '[screenshot of the settings page](https://example.com/settings-page.png)\n', null],
+    ['only an HTML image', '<img width="600" alt="settings page screenshot" src="https://example.com/a.png">\n', null],
+    ['only a fenced code block', '```js\nconst parser = createParser({ strict: true });\n```\n', null],
+    ['a comment that closes on a checklist line', '<!--\nPlease confirm the following:\n- [ ] tests pass -->\n', null],
+  ])('denies a body that is %s', (_name, prBody, prTemplate) => {
+    const result = checkPrDescription({ ...READY, prBody, prTemplate });
+    expect(result.status).toBe('fail');
+    expect(result.summary).toMatch(/^empty description:/);
+  });
+
+  it('passes a filled template with real prose under the same headings', () => {
+    const prBody = PLACEHOLDER_TEMPLATE.replace(
+      'Describe your changes here.',
+      'The parser now returns an empty list for blank input instead of throwing.',
+    );
+    expect(checkPrDescription({ ...READY, prBody, prTemplate: PLACEHOLDER_TEMPLATE }).status).toBe('pass');
+  });
+
+  it('passes a body that keeps one template line and adds real prose', () => {
+    const prBody = `Describe your changes here.\nThe parser now returns an empty list for blank input.\n`;
+    expect(checkPrDescription({ ...READY, prBody, prTemplate: PLACEHOLDER_TEMPLATE }).status).toBe('pass');
+  });
+
+  it('passes the Vue-style template once a description follows the bold headings', () => {
+    const prBody = `${VUE_TEMPLATE}The parser now returns an empty list for blank input instead of throwing.\n`;
+    expect(checkPrDescription({ ...READY, prBody }).status).toBe('pass');
+  });
+});
+
 describe('runPreflightChecks', () => {
   it('runs every check in order with unique ids', () => {
     const { verdict, checks } = runPreflightChecks(READY);
@@ -523,6 +663,7 @@ describe('runPreflightChecks', () => {
       'repo-cap',
       'repo-policy',
       'commit-rules',
+      'pr-description',
     ]);
     expect(checks).toHaveLength(PREFLIGHT_CHECKS.length);
   });
@@ -535,6 +676,7 @@ describe('runPreflightChecks', () => {
       'competing-work',
       'repo-cap',
       'commit-rules',
+      'pr-description',
     ]);
   });
 

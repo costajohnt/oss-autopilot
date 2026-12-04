@@ -7,6 +7,7 @@ import {
   CONFIG_KEY_REGISTRY,
   type ConfigKeyDef,
   formatUnknownKeyError,
+  getKeyDef,
   getStateManager,
   maybeCheckpoint,
   type StateManager,
@@ -21,6 +22,7 @@ import {
 } from '../core/local-config.js';
 import { ISSUE_SCOPES, type IssueScope, DIFF_TOOLS } from '../core/types.js';
 import type { ConfigOutput } from '../formatters/json.js';
+import { runSetup } from './setup.js';
 import { validateGitHubUsername } from './validation.js';
 
 const MODULE = 'config';
@@ -35,6 +37,8 @@ export interface ConfigSetOutput {
   success: true;
   key: string;
   value: string;
+  /** Setup's warnings for a setup-scoped key, e.g. list entries it skipped. */
+  warnings?: string[];
   /** Set when the post-mutation Gist checkpoint failed; the local mutation succeeded (#1440). */
   gistSyncWarning?: string;
 }
@@ -115,6 +119,12 @@ export async function runConfig(options: ConfigOptions): Promise<ConfigCommandOu
   }
   const { key, value } = options;
 
+  // `config --list-keys` and the MCP tool's key enum advertise setup-scoped
+  // keys too, so apply them through setup's validators (#1887, #1913).
+  if (getKeyDef(key)?.settableVia === 'setup') {
+    return runSetupKey(key, value);
+  }
+
   const apply = (): void => applyConfigKey(stateManager, key, value);
   apply();
 
@@ -123,6 +133,26 @@ export async function runConfig(options: ConfigOptions): Promise<ConfigCommandOu
   // bootstrap reverts it from the Gist (#1440).
   const gistSyncWarning = await maybeCheckpoint(stateManager, MODULE, apply);
   return { success: true, key, value, ...(gistSyncWarning && { gistSyncWarning }) };
+}
+
+/**
+ * Set a setup-scoped key via `setup --set key=value`. Setup skips some
+ * values without storing anything (e.g. `complete` with anything but
+ * `true`); that is an error here, never a success (#1887).
+ */
+async function runSetupKey(key: string, value: string): Promise<ConfigSetOutput> {
+  const result = await runSetup({ set: [`${key}=${value}`] });
+  if (!('settings' in result) || result.settings[key] === undefined) {
+    const hint = getKeyDef(key)?.valueHint;
+    throw new ValidationError(`${key} was not changed: "${value}" is not a value it accepts (expected ${hint}).`);
+  }
+  return {
+    success: true,
+    key,
+    value: result.settings[key],
+    ...(result.warnings && { warnings: result.warnings }),
+    ...(result.gistSyncWarning && { gistSyncWarning: result.gistSyncWarning }),
+  };
 }
 
 /**

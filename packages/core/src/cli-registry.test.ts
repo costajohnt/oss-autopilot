@@ -2116,6 +2116,7 @@ describe('config command', () => {
     expect(mockRunConfig).toHaveBeenCalledWith({ key: undefined, value: undefined, listKeys: true });
     const out = logged();
     expect(out).toContain('Config keys');
+    expect(out).toContain('`config <key> <value>` sets every key below except (auto)');
     expect(out).toMatch(/maxActivePRs\s+\(auto\)\s+Cap/);
     expect(out).toMatch(/languages\s+\[setup\]\s+Langs/);
     expect(out).toContain('value: integer');
@@ -2136,6 +2137,15 @@ describe('config command', () => {
 
     expect(mockRunConfig).toHaveBeenCalledWith({ key: 'maxActivePRs', value: '7', listKeys: undefined });
     expect(consoleLogSpy).toHaveBeenCalledWith('Set maxActivePRs to: 7');
+  });
+
+  it("prints setup's warnings after the set confirmation (#1913)", async () => {
+    mockRunConfig.mockResolvedValue({ key: 'preferredOrgs', value: 'a', warnings: ['"o/r" looks like a repo path.'] });
+
+    await buildProgram('config').parseAsync(['node', 'cli', 'config', 'preferredOrgs', 'a,o/r']);
+
+    expect(consoleLogSpy).toHaveBeenCalledWith('Set preferredOrgs to: a');
+    expect(consoleWarnSpy).toHaveBeenCalledWith('"o/r" looks like a repo path.');
   });
 
   it('--json routes through outputJsonValidated', async () => {
@@ -2545,6 +2555,9 @@ describe('pr-preflight command (#1952)', () => {
       fetch: false,
       local: false,
       bodyFile: undefined,
+      titleFile: undefined,
+      templateFile: undefined,
+      draft: false,
     });
     expect(mockPrintPrPreflight).toHaveBeenCalledWith(data);
     expect(mockOutputJsonValidated).not.toHaveBeenCalled();
@@ -2575,6 +2588,9 @@ describe('pr-preflight command (#1952)', () => {
       fetch: true,
       local: false,
       bodyFile: undefined,
+      titleFile: undefined,
+      templateFile: undefined,
+      draft: false,
     });
     expect(mockOutputJsonValidated).toHaveBeenCalledWith(PrPreflightOutputSchema, data);
     expect(mockPrintPrPreflight).not.toHaveBeenCalled();
@@ -2593,6 +2609,29 @@ describe('pr-preflight command (#1952)', () => {
     ]);
 
     expect(mockRunPrPreflight).toHaveBeenCalledWith(expect.objectContaining({ bodyFile: 'oss-o-r-7-pr-body.md' }));
+  });
+
+  it('--title-file, --template-file and --draft are passed through (#1910)', async () => {
+    mockRunPrPreflight.mockResolvedValue(data);
+
+    await buildProgram('pr-preflight').parseAsync([
+      'node',
+      'cli',
+      'pr-preflight',
+      '--title-file',
+      'oss-o-r-7-pr-title.txt',
+      '--template-file',
+      'oss-o-r-7-pr-template.md',
+      '--draft',
+    ]);
+
+    expect(mockRunPrPreflight).toHaveBeenCalledWith(
+      expect.objectContaining({
+        titleFile: 'oss-o-r-7-pr-title.txt',
+        templateFile: 'oss-o-r-7-pr-template.md',
+        draft: true,
+      }),
+    );
   });
 
   it('--local is passed through', async () => {
