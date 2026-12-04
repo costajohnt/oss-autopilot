@@ -239,6 +239,7 @@ describe('paths and the AI-policy ban list are terminal-only (#2035, #2036)', ()
   const CLONE_LIST = '/abs/clone/issues.md';
   const REFUSED = [
     'aiPolicyBlocklist',
+    'keepForks',
     'issueListPath',
     'skippedIssuesPath',
     'localRepoScanPaths',

@@ -119,6 +119,7 @@ export { formatBriefSummary, formatSummary, printDigest } from './daily-render.j
 // (#1208 M7). Re-exported here for backward compatibility with anyone
 // importing from this module.
 import { buildStarFilter } from '../core/daily-logic.js';
+import { cachedForkPruneLine } from './fork-prune.js';
 
 /**
  * Internal result of the daily check, using full (non-deduplicated) types.
@@ -792,7 +793,10 @@ function generateDigestOutput(
   const issueResponses = filteredCommentedIssues.filter(
     (i): i is CommentedIssueWithResponse => i.status === 'new_response',
   );
-  const summary = formatSummary(digest, capacity, issueResponses);
+  // The fork line reads the last fork-prune dry run's cached count: daily makes no fork scan (#1912).
+  const forkPruneLine = cachedForkPruneLine();
+  const baseSummary = formatSummary(digest, capacity, issueResponses);
+  const summary = forkPruneLine ? `${baseSummary}\n${forkPruneLine}\n` : baseSummary;
 
   // Auto-undismiss mutations are auto-saved by undismissIssue()
   const actionableIssues = collectActionableIssues(activePRs, previousLastDigestAt);

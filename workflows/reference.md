@@ -181,6 +181,15 @@ The draft protocol, "Before drafting a comment" and "Approval to post" live in [
 # and excludeRepos; counts your open PRs there live from GitHub (used before pushing a new PR)
 <prefix> repo-cap <owner/repo> --json
 
+# List your forks and which could be deleted (#1912). A fork is prunable only when no open PR has it as head or
+# targets it, none of its branches holds your commits without a merged or closed PR (PR state, not ancestry),
+# local state does not refer to it, and it (or its parent) is not on keepForks. Dry run by default; the output
+# carries setDigest and, when something is prunable, the exact apply command. Never run --apply yourself: deleting
+# forks is the user's decision in a terminal. It needs the delete_repo scope (gh auth refresh -h github.com -s
+# delete_repo, which the user runs), refuses when the set differs from the dry run's digest, re-checks each fork
+# right before its delete, and is refused in unattended runs. The MCP fork-prune tool is the dry run only.
+<prefix> fork-prune --json
+
 # Gate before a PR is opened, run in the clone or worktree (or with --dir): upstream drift, base and
 # head branch, working tree, competing work on the issue, repo cap, repo contribution policy. The verdict is pass | warn | fail
 # (exit 1 on fail); each checks[] entry has id, status (pass | warn | fail | skipped), summary, details.

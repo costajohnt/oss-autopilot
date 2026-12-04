@@ -150,6 +150,7 @@ Debug and warning output goes to stderr via the logger, so it never contaminates
 | `ledger-backfill` | `ledger-backfill.ts` | Fill missing outcome-ledger fields: opened date, closing issue, close reason, list vet score (#1824) |
 | `eval` | `eval.ts` | Calibration and outcome report from the outcome ledger (#1825) |
 | `repo-cap` | `repo-cap.ts` | Check `owner/repo` against the per-repo open-PR cap (live open-PR count from GitHub) and `excludeRepos` |
+| `fork-prune` | `fork-prune.ts`, `core/fork-prune.ts` | List the user's forks that back no open PR and hold no unmerged work of theirs, by paginated GraphQL; dry run by default (also the MCP tool). `--apply --expect <digest>` deletes exactly the reviewed set, terminal only, never unattended, after a per-fork re-check and a fresh REST fork check (#1912) |
 | `pr-preflight` | `pr-preflight.ts` | Gate before a PR is opened: upstream drift, base and head branch, working tree, competing work on the issue, repo cap, repo policy, commit rules, and a staged title and body that are still an empty template or carry a WIP marker on a non-draft PR, or are mostly in a non-Latin script the repo's docs do not use (Latin is never refused). One `checks` entry per check plus a `verdict`; exits 1 on `fail`. Reads only (`--fetch` refreshes the remote-tracking ref; `--local` makes no GitHub call) |
 | `overnight run` / `record` / `implement-blocked` / `report` / `push-prep` / `schedule` | `overnight.ts`, `overnight-push-prep.ts` | Overnight prepare-and-queue run: daily check, morning report, no external side effects (#1574) |
 
@@ -238,6 +239,7 @@ ETag-based caching for GitHub API responses:
 | `stats.ts` | Contribution statistics computation (merge rate, PR counts, timeline) |
 | `comment-utils.ts` | Bot detection and acknowledgment comment filtering |
 | `pr-template.ts` | Fetch PR description templates from repositories |
+| `fork-prune.ts` | The five keep conditions of `fork-prune` (`evaluateFork`) and its paginated GraphQL reads of forks, branches and PRs (#1912) |
 
 ## Data Flow
 

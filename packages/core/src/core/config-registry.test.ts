@@ -90,6 +90,7 @@ describe('getKeyTrust (#2035, #2036)', () => {
     );
     expect(tiers).toEqual({
       aiPolicyBlocklist: 'safeguard',
+      keepForks: 'safeguard',
       issueListPath: 'path',
       skippedIssuesPath: 'path',
       localRepoScanPaths: 'path',

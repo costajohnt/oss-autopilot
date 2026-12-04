@@ -17,6 +17,7 @@ const EXPECTED_TOOLS = [
   'issue-thread',
   'track',
   'compliance-score',
+  'fork-prune',
   'repo-vet',
   'strategy',
   'eval',
@@ -69,6 +70,8 @@ const EXPECTED_ANNOTATIONS: Record<(typeof EXPECTED_TOOLS)[number], Record<strin
   // track is read-only in v2: fetches metadata from GitHub, does not persist (#1001).
   track: READ,
   'compliance-score': READ,
+  // fork-prune is the dry run only; it writes the cached count the digest shows.
+  'fork-prune': LOCAL,
   'repo-vet': READ,
   strategy: READ,
   eval: READ,
@@ -142,8 +145,13 @@ describe('MCP tool registrations', () => {
     await client.close();
   });
 
-  it('registers exactly 37 tools', () => {
-    expect(tools).toHaveLength(37);
+  it('registers exactly 38 tools', () => {
+    expect(tools).toHaveLength(38);
+  });
+
+  it('exposes fork-prune as a dry run with no arguments, so nothing over MCP reaches --apply (#1912)', () => {
+    const schema = tools.find((t) => t.name === 'fork-prune')?.inputSchema as { properties?: Record<string, unknown> };
+    expect(Object.keys(schema.properties ?? {})).toEqual([]);
   });
 
   it('registers all expected tool names', () => {

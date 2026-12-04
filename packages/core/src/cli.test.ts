@@ -439,6 +439,7 @@ describe('Command registration', () => {
       'undismiss',
       'pr-template',
       'repo-cap',
+      'fork-prune',
       'pr-preflight',
       'repo-vet',
       'stats',

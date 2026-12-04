@@ -63,6 +63,7 @@ const REGISTERED_MCP_TOOLS = new Set([
   'issue-thread',
   'track',
   'compliance-score',
+  'fork-prune',
   'repo-vet',
   'strategy',
   'eval',

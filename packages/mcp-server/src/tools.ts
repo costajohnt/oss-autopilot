@@ -23,6 +23,7 @@ import {
   configuredIssueListPath,
   runTrack,
   runComplianceScore,
+  runForkPrune,
   runRepoVet,
   runComments,
   runPost,
@@ -642,6 +643,22 @@ export function registerTools(server: McpServer): void {
       annotations: { readOnlyHint: true },
     },
     wrapTool(runComplianceScore),
+  );
+
+  // 5c. fork-prune — the dry run only (#1912). Deleting forks stays in the
+  // terminal: no MCP argument reaches --apply.
+  server.registerTool(
+    'fork-prune',
+    {
+      description:
+        'List the forks you own and which of them could be deleted: a fork is prunable only when no open PR has it as head or targets it, ' +
+        'none of its branches holds your commits without a merged or closed PR, local state does not refer to it, and it is not on keepForks. ' +
+        'One row per fork with the reason for every KEEP. Dry run only: this tool never deletes anything. Deleting is done by the user in a terminal ' +
+        '(oss-autopilot fork-prune --apply --expect <setDigest>). Writes only the cached prunable count the daily digest shows.',
+      inputSchema: z.object({}),
+      annotations: { readOnlyHint: false, destructiveHint: false },
+    },
+    wrapTool(() => runForkPrune({ apply: false })),
   );
 
   // 5d. strategy — On-demand contribution strategy snapshot (#1243 step 4).

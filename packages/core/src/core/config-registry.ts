@@ -31,7 +31,7 @@ export type SettableVia = 'setup' | 'config' | 'both' | 'auto';
  *     (a value set by the user skips the foreign-checkout check) or rewrites.
  *   - `command`: a value a later workflow runs as a command.
  *   - `safeguard`: a list that stops the tool from acting (the AI-policy ban
- *     list); removing an entry lifts a ban.
+ *     list, the forks fork-prune keeps); removing an entry lifts that protection.
  */
 export type ConfigTrust = 'preference' | 'path' | 'command' | 'safeguard';
 
@@ -198,6 +198,13 @@ export const CONFIG_KEY_REGISTRY: readonly ConfigKeyDef[] = [
   {
     key: 'aiPolicyBlocklist',
     description: 'Repos (owner/repo) with anti-AI contribution policies to block from discovery.',
+    settableVia: 'setup',
+    valueHint: 'comma-separated list of owner/repo',
+    trust: 'safeguard',
+  },
+  {
+    key: 'keepForks',
+    description: 'Forks (owner/repo, or their parent) that fork-prune never deletes (whole-list replace).',
     settableVia: 'setup',
     valueHint: 'comma-separated list of owner/repo',
     trust: 'safeguard',

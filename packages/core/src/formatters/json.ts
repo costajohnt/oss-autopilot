@@ -914,6 +914,37 @@ export const PrPreflightOutputSchema = z.object({
   checks: z.array(PrPreflightCheckSchema),
 });
 
+const ForkOwnBranchSchema = z.object({ name: z.string(), prStates: z.array(z.string()) });
+const ForkStringsSchema = z.array(z.string());
+
+const ForkRowSchema = z.object({
+  repo: z.string(),
+  parent: z.string().nullable(),
+  verdict: z.enum(['PRUNE', 'KEEP']),
+  branchCount: z.number().int().nonnegative(),
+  openPRsToFork: z.number().int().nonnegative(),
+  hasOpenPRFromFork: z.boolean(),
+  ownBranches: z.array(ForkOwnBranchSchema),
+  reasons: ForkStringsSchema,
+});
+
+const ForkSkipSchema = z.object({ repo: z.string(), reasons: ForkStringsSchema });
+
+/** `fork-prune` (#1912): one row per fork, the set digest, and on apply what was deleted or skipped. */
+export const ForkPruneOutputSchema = z.object({
+  mode: z.enum(['dry-run', 'apply']),
+  login: z.string(),
+  forks: z.array(ForkRowSchema),
+  prunable: z.number().int().nonnegative(),
+  kept: z.number().int().nonnegative(),
+  setDigest: z.string(),
+  applyCommand: z.string().optional(),
+  requests: z.number().int().nonnegative(),
+  deleted: ForkStringsSchema.optional(),
+  skipped: z.array(ForkSkipSchema).optional(),
+  error: z.string().optional(),
+});
+
 const PolicyBanSchema = z.object({ repo: z.string(), reviewedByUser: z.boolean() });
 
 export const SearchOutputSchema = z.object({

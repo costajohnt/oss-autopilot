@@ -68,6 +68,7 @@ export { runWorkClaim, runWorkFinish, runWorkRelease, runWorkList } from './work
 export { runComments } from './comments.js';
 /** Post a comment to a GitHub issue or PR. */
 export { runPost } from './comments.js';
+export { runForkPrune } from './fork-prune.js';
 /** Post a claim comment on a GitHub issue. */
 export { runClaim, DEFAULT_CLAIM_MESSAGE } from './comments.js';
 
