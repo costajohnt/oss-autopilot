@@ -323,7 +323,7 @@ Options:
 On "Yes, push" / "Yes, force-push with lease":
 - Run the push. For force-push, use `--force-with-lease` (never `--force`) so a concurrent remote update aborts the push instead of silently overwriting it.
 - **If the push fails,** report the specific error and offer retry/cancel. Do not proceed to sub-step 7.
-- **After confirming the push succeeded, proceed to sub-step 7 (Post Response Comment)**
+- **After confirming the push succeeded,** start the background CI watch for this PR as in "After Each Action" (`commands/oss.md`), without waiting for it, then **proceed to sub-step 7 (Post Response Comment)**
 
 On "Not yet":
 - Leave the commit in place locally. Inform the user: "Commit made on `{branch}`. Push with `git push` when ready." Do NOT proceed to sub-step 7 (no push means nothing to respond to on the PR yet).
