@@ -599,35 +599,124 @@ export function checkCommitRules(facts: PreflightFacts): PreflightCheck {
 }
 
 /**
- * A title opening with a work-in-progress marker: `WIP` as a word (`WIP:`, `WIP -`, `wip(scope):`), `[WIP]`,
- * `(WIP)`, `[Draft]`, `Draft:` or a construction sign. Only these: a prefix a repo's own template asks for is left alone.
+ * A title opening with a work-in-progress marker. Only these: a prefix a repo's own template asks for is left
+ * alone, and a word that merely starts with "wip" (`wip-tracker:`, `WIP.js`, `Wipeout`) is not one.
  */
-const WIP_TITLE = /^\s*(?:\u{1F6A7}|wip\b|[[(]\s*(?:wip|draft)\s*[\])]|draft\s*:)/iu;
-/** Lines a PR template brings rather than a description of the change, tested on the trimmed line. */
-const TEMPLATE_LINES: readonly RegExp[] = [
-  /^#{1,6}(?:\s|$)/,
-  /^>?\s*(?:[-*+]|\d{1,9}[.)])\s+\[[ x]\]/i,
-  // A bold pseudo-heading, optionally followed by a parenthetical: `**What kind of change is this?** (pick one)`.
-  /^(?:\*\*[^*\n]+\*\*|__[^_\n]+__)(?: ?\([^)\n]*\))?$/,
+const WIP_MARKERS: readonly RegExp[] = [
+  /^\u{1F6A7}/u,
+  // `[WIP]`, `(WIP)`, `[Draft]`, `(Draft)`.
+  /^[[(]\s*(?:wip|draft)\s*[\])]/i,
+  /^draft\s*:/i,
+  // `WIP:`, `WIP!:`, `WIP - x` (hyphen, en dash or em dash), `wip(scope):`, a lone `WIP`.
+  /^wip(?:!?\s*:|\s+[-\u{2013}\u{2014}]\s|\(|\s*$)/iu,
 ];
-const SETEXT_UNDERLINE = /^(?:=+|-+)$/;
-const FENCE = /^(?:`{3}|~{3})/;
+/** Bare `WIP` then a word: a marker unless that word makes WIP the subject. A heuristic, kept in this one list. */
+const BARE_WIP = /^wip\s+([a-z]+)/i;
+// Nouns after which "WIP" is the topic (`WIP limit for kanban columns`), not a work-in-progress flag.
+const WIP_SUBJECT_NOUNS: ReadonlySet<string> = new Set([
+  'limit',
+  'limits',
+  'label',
+  'labels',
+  'indicator',
+  'status',
+  'state',
+  'count',
+  'counter',
+  'badge',
+  'board',
+  'column',
+  'columns',
+  'tracker',
+  'tracking',
+  'policy',
+  'queue',
+]);
+
+/** The title opens with a work-in-progress marker (#1910, #2087). */
+export function hasWipMarker(title: string): boolean {
+  const trimmed = title.trim();
+  if (WIP_MARKERS.some((marker) => marker.test(trimmed))) return true;
+  const next = BARE_WIP.exec(trimmed)?.[1].toLowerCase();
+  return next !== undefined && !WIP_SUBJECT_NOUNS.has(next);
+}
+
+/** Lines a PR template brings rather than a description of the change, tested on the trimmed line. */
+const HEADING_LINE = /^#{1,6}(?:\s|$)/;
+const CHECKLIST_LINE = /^>?\s*(?:[-*+]|\d{1,9}[.)])\s+\[[ x]\]/i;
+// A bold pseudo-heading, optionally followed by a parenthetical: `**What kind of change is this?** (pick one)`.
+const BOLD_PSEUDO_HEADING = /^(?:\*\*[^*\n]+\*\*|__[^_\n]+__)(?: ?\([^)\n]*\))?$/;
+/** An empty bullet left from a template. */
+const LONE_BULLET = /^[-*+]$/;
+/** A bold line that ends a sentence with `.` or `!` is a description written in bold, not a prompt. */
+const BOLD_SENTENCE = /[.!](?:\*\*|__)$/;
+/** A short label ending in a colon, bold or not: `Description:`, `**Description**:`, `**Description:**`. */
+const LABEL_LINE = /^(?:\*\*|__)?\p{L}[\p{L}\p{N} '&/-]{0,40}(?:\*\*|__)?:(?:\*\*|__)?$/u;
+// `=` of any length, or two or more `-`: a lone `-` is an empty bullet, not an underline.
+const SETEXT_UNDERLINE = /^(?:=+|-{2,})$/;
+/** A heading text line ends without sentence punctuation; a sentence above `---` is a sentence and a rule. */
+const SENTENCE_END = /[.!?]$/;
+const FENCE_MARKER = /^(?:`{3,}|~{3,})/;
 /** Images, links and HTML tags: their alt text, link text, URLs and attributes are not prose. */
 const IMAGE_OR_LINK = /!?\[[^[\]\n]*\]\([^()\n]*\)/g;
-const HTML_TAG = /<[^<>\n]*>/g;
+// A tag starts with a letter right after `<` or `</`, so `a < b and c > d` is prose.
+const HTML_TAG = /<\/?[a-z][\w-]*(?:\s[^<>\n]*)?>/gi;
 
 function isTemplateLine(line: string, next: string | undefined, templateLines: ReadonlySet<string>): boolean {
   if (templateLines.has(line) || SETEXT_UNDERLINE.test(line)) return true;
   // The text line of a setext heading (`Description` over `---`).
-  if (line !== '' && next !== undefined && SETEXT_UNDERLINE.test(next)) return true;
-  return TEMPLATE_LINES.some((pattern) => pattern.test(line));
+  if (next !== undefined && line !== '' && !SENTENCE_END.test(line) && SETEXT_UNDERLINE.test(next)) return true;
+  if (HEADING_LINE.test(line) || CHECKLIST_LINE.test(line)) return true;
+  // Only the pseudo-heading rule exempts a bold sentence: a bold checklist item or heading is still template.
+  return BOLD_PSEUDO_HEADING.test(line) && !BOLD_SENTENCE.test(line);
+}
+
+interface Fence {
+  marker: string;
+  /** Nothing after the marker: only such a line can close a fence. */
+  isBare: boolean;
+}
+
+/** The fence a line opens or closes, or null. A backtick run with a backtick after it is an inline span, not a fence. */
+function fenceOf(line: string): Fence | null {
+  const marker = FENCE_MARKER.exec(line)?.[0];
+  if (marker === undefined) return null;
+  const info = line.slice(marker.length);
+  if (marker.startsWith('`') && info.includes('`')) return null;
+  return { marker, isBare: info.trim() === '' };
+}
+
+type OpenFence = { index: number; marker: string } | undefined;
+
+/** The open fence after `fence` at `index`; a close marks every line from the opener to here in `fenced`. */
+function advanceFence(open: OpenFence, fence: Fence, index: number, fenced: Set<number>): OpenFence {
+  if (open === undefined) return { index, marker: fence.marker };
+  const isCloser = fence.isBare && fence.marker[0] === open.marker[0] && fence.marker.length >= open.marker.length;
+  if (!isCloser) return open;
+  for (let at = open.index; at <= index; at++) fenced.add(at);
+  return undefined;
+}
+
+/**
+ * Indexes of lines inside closed fences, fence lines included. A fence closes
+ * on the same character with at least the same length and nothing after it;
+ * one that never closes is text, so it cannot hide what follows.
+ */
+function fencedLines(lines: readonly string[]): Set<number> {
+  const fenced = new Set<number>();
+  let open: OpenFence;
+  for (const [index, line] of lines.entries()) {
+    const fence = fenceOf(line);
+    if (fence) open = advanceFence(open, fence, index, fenced);
+  }
+  return fenced;
 }
 
 /**
  * The body without what a template brings: HTML comments first (a comment's
  * closer may sit on a template line), then fenced code, lines that appear in
- * the repo's template, headings, checklists and bold pseudo-headings, then
- * images, links and tags.
+ * the repo's template, headings, checklists, bold pseudo-headings and labels
+ * over empty sections, then images, links and tags.
  */
 function bodyProse(body: string, template: string | null): string {
   const templateLines = new Set((template ?? '').split('\n').map((line) => line.trim()));
@@ -636,16 +725,35 @@ function bodyProse(body: string, template: string | null): string {
     .replaceAll(HTML_COMMENT, ' ')
     .split('\n')
     .map((line) => line.trim());
-  const kept: string[] = [];
-  let isInFence = false;
-  for (const [index, line] of lines.entries()) {
-    if (FENCE.test(line)) {
-      isInFence = !isInFence;
-      continue;
-    }
-    if (!isInFence && !isTemplateLine(line, lines[index + 1], templateLines)) kept.push(line);
-  }
+  const fenced = fencedLines(lines);
+  const dropped = lines.map(
+    (line, index) => fenced.has(index) || isTemplateLine(line, lines[index + 1], templateLines),
+  );
+  const emptyLabels = emptyLabelLines(lines, dropped);
+  const kept = lines.filter((_, index) => !dropped[index] && !emptyLabels[index]);
   return kept.join('\n').replaceAll(IMAGE_OR_LINK, ' ').replaceAll(HTML_TAG, ' ');
+}
+
+/**
+ * Label lines (`Description:`) with nothing after them up to the next heading
+ * but blank lines, dropped lines, empty bullets and other labels: placeholders.
+ * A label followed by prose is kept, so its section's letters all count. One
+ * pass from the end, so a body of many labels stays linear.
+ */
+function emptyLabelLines(lines: readonly string[], dropped: readonly boolean[]): boolean[] {
+  const empty: boolean[] = Array.from({ length: lines.length }, () => false);
+  let hasProseAhead = false;
+  for (let at = lines.length - 1; at >= 0; at -= 1) {
+    const line = lines[at];
+    const isLabel = LABEL_LINE.test(line);
+    empty[at] = isLabel && !hasProseAhead;
+    if (HEADING_LINE.test(line)) {
+      hasProseAhead = false;
+    } else {
+      hasProseAhead ||= line !== '' && !dropped[at] && !isLabel && !LONE_BULLET.test(line);
+    }
+  }
+  return empty;
 }
 
 /**
@@ -669,7 +777,7 @@ export function checkPrDescription(facts: PreflightFacts): PreflightCheck {
       'empty description: the body has no prose beyond the template headings, comments and checklist; say what changed and why',
     );
   }
-  if (prTitle !== null && !facts.isDraft && WIP_TITLE.test(prTitle)) {
+  if (prTitle !== null && !facts.isDraft && hasWipMarker(prTitle)) {
     problems.push(
       'WIP title: the title starts with a work-in-progress marker and the PR is not a draft; drop the marker or open a draft',
     );

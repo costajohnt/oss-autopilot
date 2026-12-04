@@ -588,6 +588,51 @@ describe('checkPrDescription (#1910)', () => {
     expect(checkPrDescription({ ...READY, prTitle }).status).toBe('pass');
   });
 
+  it.each([
+    ['a sentence directly above a thematic break', 'The parser now returns an empty list.\n---\n## Checklist'],
+    ['a real bullet above an empty one', '## Changes\n- Fixed the parser crash on input\n-'],
+    ['one bold sentence', '**Fixes the null check in the parser.**'],
+    ['prose after a fence that never closes', 'Intro\n```\nThe parser now returns an empty list for blank input.'],
+    [
+      'prose after a line that opens with an inline triple-backtick span',
+      '```parse()``` now returns early.\nThe parser no longer throws on blank input.',
+    ],
+    ['prose between a literal < and >', 'a < the parser now returns early on blank input > b'],
+    ['a label followed by prose', 'Description:\nThe parser now returns an empty list for blank input.'],
+  ])('passes %s (#2087)', (_name, prBody) => {
+    expect(checkPrDescription({ ...READY, prBody }).status).toBe('pass');
+  });
+
+  it.each([
+    ['a plain label over an empty section', 'Description:\n\n## Testing\n- [ ] Unit tests'],
+    ['a bold label with the colon outside', '**Description**:\n\n**Screenshots**:\n'],
+    ['a bold label with the colon inside', '**Description:**\n\n## Testing\n'],
+    ['a label over an empty bullet', 'Description:\n-'],
+    [
+      'bold checklist items that end in sentence punctuation',
+      '## Checklist\n- [ ] **I have read the contributing guide.**\n- [ ] **I have added tests!**',
+    ],
+    ['a heading in bold that ends in a period', '## **Description.**'],
+  ])('denies %s with no template given (#2087)', (_name, prBody) => {
+    const result = checkPrDescription({ ...READY, prBody });
+    expect(result.status).toBe('fail');
+    expect(result.summary).toMatch(/^empty description:/);
+  });
+
+  it('handles a body of 20,000 labels in linear time', () => {
+    const prBody = 'A:\n'.repeat(20_000);
+    const start = performance.now();
+    expect(checkPrDescription({ ...READY, prBody }).status).toBe('fail');
+    // Quadratic look-ahead took over 20 s here; one reverse pass takes milliseconds.
+    expect(performance.now() - start).toBeLessThan(1000);
+  });
+
+  it('still denies a code-only body in a tilde fence', () => {
+    expect(
+      checkPrDescription({ ...READY, prBody: '~~~ts\nconst parser = createParser({ strict: true });\n~~~' }).status,
+    ).toBe('fail');
+  });
+
   it('names both conditions when both fire', () => {
     const { summary } = checkPrDescription({ ...READY, prTitle: 'WIP: x', prBody: TEMPLATE });
     expect(summary).toContain('empty description');
