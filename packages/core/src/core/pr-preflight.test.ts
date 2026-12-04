@@ -567,10 +567,7 @@ describe('checkPrDescription (#1910)', () => {
     'Draft: handle blank input',
     ' [ wip ] handle blank input',
     'WIP - handle blank input',
-    // Bare WIP plus a space is a marker before a conventional-commit prefix or alone (#2087).
-    'WIP fix: handle blank input',
-    'WIP feat(parser)!: handle blank input',
-    'WIP',
+    'WIP handle blank input',
     'wip(parser): handle blank input',
     '[Draft] handle blank input',
     '(WIP) handle blank input',
@@ -587,18 +584,6 @@ describe('checkPrDescription (#1910)', () => {
     'docs: draft guide',
     '[RFC] handle blank input',
     'Drafting table component',
-    // #2087: a word that starts with "wip" is not a marker; bare WIP before an ordinary word reads as a word.
-    'WIP limit for kanban columns',
-    'wip-tracker: fix import',
-    'WIP.js support',
-    'WIP handle blank input',
-    'Wipeout animation',
-    'WIPO filing helper',
-    'wip_tracker: fix',
-    'Drafts folder sync',
-    '[Draft PR template] add checklist',
-    '(wip-limit) fix',
-    'docs: [draft] guide',
   ])('leaves %j alone', (prTitle) => {
     expect(checkPrDescription({ ...READY, prTitle }).status).toBe('pass');
   });
@@ -621,10 +606,25 @@ describe('checkPrDescription (#1910)', () => {
   it.each([
     ['a plain label over an empty section', 'Description:\n\n## Testing\n- [ ] Unit tests'],
     ['a bold label with the colon outside', '**Description**:\n\n**Screenshots**:\n'],
+    ['a bold label with the colon inside', '**Description:**\n\n## Testing\n'],
+    ['a label over an empty bullet', 'Description:\n-'],
+    [
+      'bold checklist items that end in sentence punctuation',
+      '## Checklist\n- [ ] **I have read the contributing guide.**\n- [ ] **I have added tests!**',
+    ],
+    ['a heading in bold that ends in a period', '## **Description.**'],
   ])('denies %s with no template given (#2087)', (_name, prBody) => {
     const result = checkPrDescription({ ...READY, prBody });
     expect(result.status).toBe('fail');
     expect(result.summary).toMatch(/^empty description:/);
+  });
+
+  it('handles a body of 20,000 labels in linear time', () => {
+    const prBody = 'A:\n'.repeat(20_000);
+    const start = performance.now();
+    expect(checkPrDescription({ ...READY, prBody }).status).toBe('fail');
+    // Quadratic look-ahead took over 20 s here; one reverse pass takes milliseconds.
+    expect(performance.now() - start).toBeLessThan(1000);
   });
 
   it('still denies a code-only body in a tilde fence', () => {

@@ -600,34 +600,54 @@ export function checkCommitRules(facts: PreflightFacts): PreflightCheck {
 
 /**
  * A title opening with a work-in-progress marker. Only these: a prefix a repo's own template asks for is left
- * alone, and a word that merely starts with "wip" (`WIP limit for kanban columns`, `wip-tracker:`, `WIP.js`)
- * is not one. Bare `WIP` followed by a space is a marker only before a conventional-commit prefix
- * (`WIP fix: x`) or with nothing after it; otherwise it reads as a word.
+ * alone, and a word that merely starts with "wip" (`wip-tracker:`, `WIP.js`, `Wipeout`) is not one.
  */
 const WIP_MARKERS: readonly RegExp[] = [
   /^\u{1F6A7}/u,
   // `[WIP]`, `(WIP)`, `[Draft]`, `(Draft)`.
   /^[[(]\s*(?:wip|draft)\s*[\])]/i,
   /^draft\s*:/i,
-  // `WIP:`, `WIP - x`, `wip(scope):`, a lone `WIP`.
-  /^wip(?:\s*:|\s+-\s|\(|\s*$)/i,
-  // `WIP fix: x`, `WIP feat(parser)!: x`.
-  /^wip\s+[a-z]+(?:\([^)\n]*\))?!?:/i,
+  // `WIP:`, `WIP!:`, `WIP - x` (hyphen, en dash or em dash), `wip(scope):`, a lone `WIP`.
+  /^wip(?:!?\s*:|\s+[-\u{2013}\u{2014}]\s|\(|\s*$)/iu,
 ];
+/** Bare `WIP` then a word: a marker unless that word makes WIP the subject. A heuristic, kept in this one list. */
+const BARE_WIP = /^wip\s+([a-z]+)/i;
+// Nouns after which "WIP" is the topic (`WIP limit for kanban columns`), not a work-in-progress flag.
+const WIP_SUBJECT_NOUNS: ReadonlySet<string> = new Set([
+  'limit',
+  'limits',
+  'label',
+  'labels',
+  'indicator',
+  'status',
+  'state',
+  'count',
+  'counter',
+  'badge',
+  'board',
+  'column',
+  'columns',
+  'tracker',
+  'tracking',
+  'policy',
+  'queue',
+]);
 
-function hasWipMarker(title: string): boolean {
+/** The title opens with a work-in-progress marker (#1910, #2087). */
+export function hasWipMarker(title: string): boolean {
   const trimmed = title.trim();
-  return WIP_MARKERS.some((marker) => marker.test(trimmed));
+  if (WIP_MARKERS.some((marker) => marker.test(trimmed))) return true;
+  const next = BARE_WIP.exec(trimmed)?.[1].toLowerCase();
+  return next !== undefined && !WIP_SUBJECT_NOUNS.has(next);
 }
 
-const HEADING_LINE = /^#{1,6}(?:\s|$)/;
 /** Lines a PR template brings rather than a description of the change, tested on the trimmed line. */
-const TEMPLATE_LINES: readonly RegExp[] = [
-  HEADING_LINE,
-  /^>?\s*(?:[-*+]|\d{1,9}[.)])\s+\[[ x]\]/i,
-  // A bold pseudo-heading, optionally followed by a parenthetical: `**What kind of change is this?** (pick one)`.
-  /^(?:\*\*[^*\n]+\*\*|__[^_\n]+__)(?: ?\([^)\n]*\))?$/,
-];
+const HEADING_LINE = /^#{1,6}(?:\s|$)/;
+const CHECKLIST_LINE = /^>?\s*(?:[-*+]|\d{1,9}[.)])\s+\[[ x]\]/i;
+// A bold pseudo-heading, optionally followed by a parenthetical: `**What kind of change is this?** (pick one)`.
+const BOLD_PSEUDO_HEADING = /^(?:\*\*[^*\n]+\*\*|__[^_\n]+__)(?: ?\([^)\n]*\))?$/;
+/** An empty bullet left from a template. */
+const LONE_BULLET = /^[-*+]$/;
 /** A bold line that ends a sentence with `.` or `!` is a description written in bold, not a prompt. */
 const BOLD_SENTENCE = /[.!](?:\*\*|__)$/;
 /** A short label ending in a colon, bold or not: `Description:`, `**Description**:`, `**Description:**`. */
@@ -646,8 +666,9 @@ function isTemplateLine(line: string, next: string | undefined, templateLines: R
   if (templateLines.has(line) || SETEXT_UNDERLINE.test(line)) return true;
   // The text line of a setext heading (`Description` over `---`).
   if (next !== undefined && line !== '' && !SENTENCE_END.test(line) && SETEXT_UNDERLINE.test(next)) return true;
-  if (BOLD_SENTENCE.test(line)) return false;
-  return TEMPLATE_LINES.some((pattern) => pattern.test(line));
+  if (HEADING_LINE.test(line) || CHECKLIST_LINE.test(line)) return true;
+  // Only the pseudo-heading rule exempts a bold sentence: a bold checklist item or heading is still template.
+  return BOLD_PSEUDO_HEADING.test(line) && !BOLD_SENTENCE.test(line);
 }
 
 interface Fence {
@@ -708,22 +729,31 @@ function bodyProse(body: string, template: string | null): string {
   const dropped = lines.map(
     (line, index) => fenced.has(index) || isTemplateLine(line, lines[index + 1], templateLines),
   );
-  const kept = lines.filter((_, index) => !dropped[index] && !isEmptyLabel(lines, dropped, index));
+  const emptyLabels = emptyLabelLines(lines, dropped);
+  const kept = lines.filter((_, index) => !dropped[index] && !emptyLabels[index]);
   return kept.join('\n').replaceAll(IMAGE_OR_LINK, ' ').replaceAll(HTML_TAG, ' ');
 }
 
 /**
- * A label line (`Description:`) with nothing after it up to the next heading
- * but blank lines, dropped lines and other labels: a placeholder. A label
- * followed by prose is kept, so its section's letters all count.
+ * Label lines (`Description:`) with nothing after them up to the next heading
+ * but blank lines, dropped lines, empty bullets and other labels: placeholders.
+ * A label followed by prose is kept, so its section's letters all count. One
+ * pass from the end, so a body of many labels stays linear.
  */
-function isEmptyLabel(lines: readonly string[], dropped: readonly boolean[], index: number): boolean {
-  if (!LABEL_LINE.test(lines[index])) return false;
-  for (let at = index + 1; at < lines.length; at++) {
-    if (HEADING_LINE.test(lines[at])) return true;
-    if (lines[at] !== '' && !dropped[at] && !LABEL_LINE.test(lines[at])) return false;
+function emptyLabelLines(lines: readonly string[], dropped: readonly boolean[]): boolean[] {
+  const empty: boolean[] = Array.from({ length: lines.length }, () => false);
+  let hasProseAhead = false;
+  for (let at = lines.length - 1; at >= 0; at -= 1) {
+    const line = lines[at];
+    const isLabel = LABEL_LINE.test(line);
+    empty[at] = isLabel && !hasProseAhead;
+    if (HEADING_LINE.test(line)) {
+      hasProseAhead = false;
+    } else {
+      hasProseAhead ||= line !== '' && !dropped[at] && !isLabel && !LONE_BULLET.test(line);
+    }
   }
-  return true;
+  return empty;
 }
 
 /**
