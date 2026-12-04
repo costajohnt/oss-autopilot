@@ -2138,6 +2138,15 @@ describe('config command', () => {
     expect(consoleLogSpy).toHaveBeenCalledWith('Set maxActivePRs to: 7');
   });
 
+  it("prints setup's warnings after the set confirmation (#1913)", async () => {
+    mockRunConfig.mockResolvedValue({ key: 'preferredOrgs', value: 'a', warnings: ['"o/r" looks like a repo path.'] });
+
+    await buildProgram('config').parseAsync(['node', 'cli', 'config', 'preferredOrgs', 'a,o/r']);
+
+    expect(consoleLogSpy).toHaveBeenCalledWith('Set preferredOrgs to: a');
+    expect(consoleWarnSpy).toHaveBeenCalledWith('"o/r" looks like a repo path.');
+  });
+
   it('--json routes through outputJsonValidated', async () => {
     const data = { config: {} };
     mockRunConfig.mockResolvedValue(data);
