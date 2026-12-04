@@ -43,10 +43,17 @@ const IS_NIGHTLY = process.env.OSS_AUTOPILOT_NIGHTLY === '1';
  */
 const SEED_USERNAME = 'costajohnt';
 
-// The token-gated `daily` run does live GitHub I/O (multi-phase fetch); 30s is
-// too tight once a transient backoff is in play. 120s gives a single retry
-// room without failing the test (#1452).
-const EXEC_TIMEOUT_MS = 120_000;
+// The token-gated `daily` run does live GitHub I/O for every open PR of
+// SEED_USERNAME, so its time grows with that account (#1998). Measured
+// 2026-12: 89-114s on the nightly runner (whole file), 107s on a homelab
+// worker; two nights died at the old 120s budget. 240s is about twice the
+// slowest run.
+const EXEC_TIMEOUT_MS = 240_000;
+/** `init <username>` makes no network call that grows with the account. */
+const SEED_TIMEOUT_MS = 30_000;
+// Strictly greater than the two execs it awaits, so an exec that hit its own
+// deadline returns its (error) result instead of surfacing as "Hook timed out".
+const HOOK_TIMEOUT_MS = SEED_TIMEOUT_MS + EXEC_TIMEOUT_MS + 30_000;
 
 /**
  * Seed a githubUsername into the test HOME so `daily --json` reaches its
@@ -55,7 +62,7 @@ const EXEC_TIMEOUT_MS = 120_000;
  */
 async function seedUsername(): Promise<void> {
   await execFileAsync('node', [BUNDLE_PATH, 'init', SEED_USERNAME, '--json'], {
-    timeout: EXEC_TIMEOUT_MS,
+    timeout: SEED_TIMEOUT_MS,
     env: { ...process.env, HOME: TEST_HOME },
     cwd: TEST_HOME,
   });
@@ -179,11 +186,17 @@ describe.skipIf(!BUNDLE_EXISTS)('daily --json E2E', () => {
 
     beforeAll(async () => {
       await seedUsername();
+      const start = Date.now();
       // --debug so the transport test below can read how PRs were enriched.
       const { json, stderr } = await runDaily(undefined, ['--debug']);
       sharedJson = json;
       sharedStderr = stderr;
-    }, EXEC_TIMEOUT_MS);
+      // Logged every night so the budget above can be checked against the trend.
+      console.log(
+        `[E2E] live daily run took ${Math.round((Date.now() - start) / 1000)}s ` +
+          `(budget ${EXEC_TIMEOUT_MS / 1000}s) for ${readPRTransportEvidence(stderr).prCount ?? '?'} PRs`,
+      );
+    }, HOOK_TIMEOUT_MS);
 
     it('should output valid JSON', () => {
       expect(sharedJson, 'CLI should return parseable JSON output').not.toBeNull();
