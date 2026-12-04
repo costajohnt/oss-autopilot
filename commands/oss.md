@@ -353,6 +353,14 @@ When the user selects any issue found through search and starts implementing, se
 
 **Dispatching an implementation is an action (#1856).** When `work-through-issues.md` Step 6 dispatches an implementation to a worktree or a remote worker, it records a `work claim` and returns here in the same turn; do not wait for the run. Treat it as a Tier 2 action with no refresh needed, and return to the **Action Menu**, whose header shows the run. A run that finishes while the session is elsewhere surfaces through the menu's `work list` refresh as "Collect finished implementations".
 
+**A push to a PR starts a background CI watch (#1907).** Right after `gh pr create` (ready or draft) or any push to a PR branch (a fix, a Tier 1 rebase, also when an agent did the push), start one watch on that PR with the Bash tool's `run_in_background: true`, so its exit is the event:
+
+```bash
+gh pr checks <n> --repo <owner/repo> --watch --interval 60
+```
+
+Keep `--interval 60` or longer: the default 3 s interval can exhaust the REST quota. Do not wait for it: finish the current step and return to the **Action Menu** in the same turn, and never end a turn on "waiting for CI". When the watch exits, report one line: all checks green, or the names of the failing checks; on failure, offer the CI fix flow for that PR from whatever menu state the session is in. "Ready means CI green" still holds for claiming a PR is done: until its watch reports green, call the PR "open, CI running", never ready or done. Only interactive sessions start watches: headless and overnight runs never push.
+
 1. **If ANY Tier 1 actions were taken** (rebases, force pushes), regardless of whether Tier 2 actions also occurred:
    - Re-run the daily check to refresh state
    - Return to **Action Menu** with updated action choices
@@ -406,7 +414,7 @@ When user selects "Done for now":
    - Commits listed otherwise (the agent is still running, so this session's end stops it, or it stopped without reporting the branch ready) → the run is partial. Do not mark it finished (`finished` means the agent declared the branch ready). Leave the claim `running` and record it in the summary as `agent stopped, may be incomplete`; the next session's "Collecting a Finished Implementation" entry offers it as a `running` claim with commits from another session and says so when collecting. The claim keeps its running TTL (24 h by default), so say when it expires.
    - No commits (or the worktree is gone) → ask: "Release the claim (drop the run)" / "Leave it running" (keep the claim; note it in the summary so the user knows a run is still open). Never release a claim held by another session here.
 
-   Finally, list every implementation still `running` or `finished` in the summary below so the user knows what is still in flight.
+   Finally, list every implementation still `running` or `finished` in the summary below so the user knows what is still in flight, and every PR whose background CI watch has not exited (the watch stops with the session, so the user checks it with `gh pr checks <n> --repo <owner/repo>`).
 
 1. **Refresh once before closing (#1852).** Skip this step if it already ran this session (a second "Done for now" always closes), or if the last digest's `generatedAt` is less than 5 minutes before now (`date -u`). Otherwise re-run the daily check and list the PRs in `openPRs` whose `lastMaintainerComment.createdAt` is newer than the `generatedAt` of the previous digest shown to the user. (any non-bot commenter other than the user, so label them "new comments", not "maintainer comments"). If there are any, show them and return to the **Action Menu**; the user can handle them (via "Other: #N" when a PR has no menu item) or pick "Done for now" again to close.
 2. Print the summary:
@@ -420,6 +428,7 @@ Today's session:
 - Capacity: [hasCapacity ? "Ready for new work" : "X critical issues remaining"]
 - [List any actions taken: "Rebased 4 PRs", "Posted response to repo#123"]
 - [Still in flight, if any: "1 implementation running: owner/repo#N (worktree /path); collect it with /oss", or "owner/repo#N: agent stopped, may be incomplete (3 commits in /path); offered for collection until {expiresAt}"]
+- [CI still running, if any: "owner/repo#N: CI watch still running (14 min); check with `gh pr checks N --repo owner/repo`"]
 
 Your PRs are tracked. Run /oss anytime to check again.
 ```

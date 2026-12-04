@@ -642,6 +642,8 @@ If created as ready:
 If created as draft:
 > "Draft PR #{prNumber} created: {prUrl}. Run `/oss` later to mark it ready."
 
+**Start the background CI watch** for the new PR, ready or draft, as in "After Each Action" (`commands/oss.md`). Do not wait for it: continue with Steps 9 and 10.
+
 **Release the implementation claim (#1856).** The issue now has a linked PR, which keeps search and vet away from it on its own:
 
 ```bash
@@ -721,8 +723,10 @@ Example invocation:
 ```bash
 <prefix> list-mark-done https://github.com/suitenumerique/meet/issues/804 \
   --pr-url https://github.com/suitenumerique/meet/pull/42 \
-  --pr-status "CI passing" --json
+  --pr-status "CI running" --json
 ```
+
+`<brief-status>` is the CI watch's result when it has already exited (`CI passing`, `CI failing`), else `CI running`.
 
 The command reads the configured issue list path itself. Do not pass `--list-path` with a stored path: a path pasted into shell text runs any `$(...)` it contains.
 
@@ -765,3 +769,6 @@ Reset session state: `isNewContribution = false`, clear `issueContext`, `prNumbe
 - "Pick another" → Read `${CLAUDE_PLUGIN_ROOT}/workflows/work-through-issues.md` — "Handle Pick Issue From List" section
 - "Search GitHub" → Return to the core router (`commands/oss.md`) — "Handle Find New Issues"
 - "Done for now" → Return to the core router (`commands/oss.md`) — "Session End"
+- Step 10 skipped (the issue was not from the list) → Return to the core router (`commands/oss.md`) — "After Each Action", then the **Action Menu**
+
+Route in the same turn either way: the Step 8 CI watch reports when it exits and never holds this routing.

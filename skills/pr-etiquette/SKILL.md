@@ -56,7 +56,7 @@ A PR is NEVER "ready" until all of these pass:
 3. **Code review**: Run review agents (pr-review-toolkit or pre-commit-reviewer)
 4. **Resolve and re-run**: Fix each finding, remove what it flags, or (Recommended only) reject it with a stated reason; re-run checks
 5. **Convergence**: Repeat until zero Critical/Recommended findings
-6. **Push and verify CI**: Push and confirm CI passes remotely
+6. **Push and verify CI**: Push, watch CI in the background (`gh pr checks <n> --repo <owner/repo> --watch --interval 60` with `run_in_background: true`) and keep working; confirm it passed remotely before step 7
 7. **Only then** declare the PR ready for maintainer review
 
 The tool should NEVER say "PR is ready", "work is complete", or "changes are done" without having run through this complete loop. This applies to:
