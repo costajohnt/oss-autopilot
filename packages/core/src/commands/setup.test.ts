@@ -270,6 +270,7 @@ describe('runSetup', () => {
     const result = (await runSetup({ set: ['avoidRepos=not-a-repo'] })) as SetupSetOutput;
 
     expect(result.warnings).toEqual(expect.arrayContaining([expect.stringContaining('All entries were invalid')]));
+    expect(result.settings).not.toHaveProperty('avoidRepos');
     expect(mockUpdateConfig).not.toHaveBeenCalledWith(expect.objectContaining({ avoidRepos: expect.anything() }));
   });
 
@@ -404,6 +405,7 @@ describe('runSetup', () => {
     const result = await runSetup({ set: ['aiPolicyBlocklist=not-a-repo'] });
 
     expect(result).toHaveProperty('warnings');
+    expect(result).not.toHaveProperty('settings.aiPolicyBlocklist');
     if ('warnings' in result && result.warnings) {
       // eslint-disable-next-line vitest/no-conditional-expect -- type guard: the assertion above already pins this branch
       expect(result.warnings).toEqual(expect.arrayContaining([expect.stringContaining('All entries were invalid')]));

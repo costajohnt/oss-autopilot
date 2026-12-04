@@ -336,7 +336,7 @@ export async function runSetup(options: SetupOptions): Promise<SetupOutput> {
             }
             if (parsed.stored === undefined) {
               warnings.push('Warning: All entries were invalid. Blocklist not updated.');
-              results[key] = '(all entries invalid)';
+              // No results entry: nothing was stored (#1887).
               break;
             }
             stateManager.updateConfig({ aiPolicyBlocklist: valid });
@@ -365,7 +365,7 @@ export async function runSetup(options: SetupOptions): Promise<SetupOutput> {
             }
             if (valid.length === 0 && entries.length > 0) {
               warnings.push('Warning: All entries were invalid. avoidRepos not updated.');
-              results[key] = '(all entries invalid)';
+              // No results entry: nothing was stored (#1887).
               break;
             }
             const dedupedRepos = [...new Set(valid)];

@@ -1188,6 +1188,8 @@ const ConfigSetOutputSchema = z.object({
   success: z.literal(true),
   key: z.string(),
   value: z.string(),
+  // Setup's warnings when a setup-scoped key is set through config (#1913).
+  warnings: z.array(z.string()).optional(),
   // Post-mutation Gist checkpoint failure (#1440). Optional: absent on clean runs.
   gistSyncWarning: z.string().optional(),
 });
