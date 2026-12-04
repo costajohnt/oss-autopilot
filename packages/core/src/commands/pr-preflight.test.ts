@@ -856,6 +856,6 @@ describe('printPrPreflight', () => {
     const lines = log.mock.calls.map((call) => String(call[0]));
     expect(lines[0]).toBe('\nPR preflight: FAIL  (detached HEAD) -> up/proj:main');
     expect(lines).toContain('  [fail] head-branch: detached HEAD: check out a feature branch before opening a PR');
-    expect(lines).toHaveLength(11);
+    expect(lines).toHaveLength(12);
   });
 });
