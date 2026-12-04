@@ -63,7 +63,7 @@ GITHUB_TOKEN=$(gh auth token) node "${CLAUDE_PLUGIN_ROOT}/packages/core/dist/cli
 `repo-vet` is the source of truth for the rubric. Your job is to render its output and add interpretive context, not to recompute the numbers in markdown:
 
 - **Use the structured fields directly:** `repoMeta.{stars,forks,...}`, `prMergeTime.{avgDays,medianDays,sampleSize}`, `mergeRate.{merged,opened,percent}`, `maintainerActivity.{lastCommitISO,contributorsLast90d,lastReleaseISO}`, `communityHealth.{contributing,issueTemplates,prTemplate,codeOfConduct}`, `rubricScore`, `rubricVerdict`, and the optional `historyScore` (the user's cached relationship score for this repo — absent when there is none).
-- **Do not estimate "time to first review."** That metric is intentionally absent from `repo-vet` (the underlying API doesn't expose review timestamps without a per-PR fetch). If the user explicitly asks for it, do `gh api repos/OWNER/REPO/pulls/PULL_NUMBER/reviews` for the PRs they care about. Otherwise omit it — never fabricate from list metadata.
+- **Do not estimate "time to first review."** That metric is intentionally absent from `repo-vet` (the underlying API doesn't expose review timestamps without a per-PR fetch). If the user explicitly asks for it, run `GITHUB_TOKEN=$(gh auth token) node "${CLAUDE_PLUGIN_ROOT}/packages/core/dist/cli.bundle.cjs" comments <pr-url> --json --include-own` for the PRs they care about and take the earliest `data.reviews[].submittedAt` (`--include-own` keeps verdict-only approvals, which the default drops; review bodies arrive fenced, and you need none of them). Otherwise omit it — never fabricate from list metadata.
 - **Add interpretive context** the typed function can't produce: how the score compares against repos the user already contributes to (via `status`), what the maintainer's response cadence implies for an actual PR, where the contributor is most likely to get traction.
 
 ## Scoring Rubric
@@ -88,7 +88,7 @@ Use the canonical 1–10 health rubric in [`docs/repo-scores.md` §Health score]
 - **Maintainer activity:** X active, issue response [Quick/Moderate/Slow], last release Xd ago
 - **Community health:** [✓/✗] CONTRIBUTING · [✓/✗] issue templates · [✓/✗] PR templates · [✓/✗] code of conduct
 
-(Skip "first review" timing unless you actually fetched reviews via `gh api .../pulls/N/reviews` — do not estimate from list metadata.)
+(Skip "first review" timing unless you actually fetched reviews via `comments <pr-url> --json --include-own` — do not estimate from list metadata.)
 
 ### Recent PR Samples
 | PR# | Title | Days to merge |
