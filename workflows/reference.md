@@ -171,6 +171,7 @@ The draft protocol, "Before drafting a comment" and "Approval to post" live in [
 <prefix> work claim <url> --kind <implementation|pr> --session <name> [--branch <b>] [--worktree <path>] [--run-id <id>] [--ttl <hours>] [--takeover] --json
 <prefix> work finish <issue-url> --session <name> --json      # branch ready to collect; refused if another session holds it; claim: null = not recorded
 <prefix> work release <url> --json                            # drop one claim
+<prefix> work release <url> --pr <pr-url> --json             # after gh pr create: also record the PR for the pacing caps
 <prefix> work release --session <name> [--kind pr] --json     # drop a session's claims (Session End)
 <prefix> work list --json                                     # live claims (Gist mode: refreshed first, throttled; warnings[] when the refresh failed and the list may be stale)
 
@@ -191,7 +192,7 @@ The draft protocol, "Before drafting a comment" and "Approval to post" live in [
 <prefix> fork-prune --json
 
 # Gate before a PR is opened, run in the clone or worktree (or with --dir): upstream drift, base and
-# head branch, working tree, competing work on the issue, repo cap, repo contribution policy. The verdict is pass | warn | fail
+# head branch, working tree, competing work on the issue, repo cap, pacing caps, repo contribution policy. The verdict is pass | warn | fail
 # (exit 1 on fail); each checks[] entry has id, status (pass | warn | fail | skipped), summary, details.
 # Reads only; --fetch refreshes <remote>/<base> first. No token, or --local: network checks come back
 # skipped. Exit 1 with success: true is a fail verdict; success: false means the gate did not run.
@@ -200,6 +201,8 @@ The draft protocol, "Before drafting a comment" and "Approval to post" live in [
 # --template-file: the repo's PR template; body lines copied from it do not count as a description. The match is
 # whole-line, so a placeholder edited by one character counts as prose.
 # pr-description comes back skipped without --title-file and --body-file: the gate did not run.
+# pacing fails with "deferred:" at a maxNewPrsPerDay / maxNewForksPerDay cap. The fork cap is a soft limit: it counts a repo's
+# first known PR as a new fork and gates only a PR from a clone with no fork remote of the user's.
 # pr-language fails when the staged title or body (scored apart) is mostly in a non-Latin script the repo's docs do
 # not use (#1909). The title drops its Conventional Commits prefix and fails only when over two thirds of its letters
 # are foreign, so `Add 微信支付 support` passes. --allow-script-mismatch makes it a warning.

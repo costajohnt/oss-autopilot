@@ -89,6 +89,8 @@ describe('getKeyTrust (#2035, #2036)', () => {
       ]),
     );
     expect(tiers).toEqual({
+      maxNewPrsPerDay: 'safeguard',
+      maxNewForksPerDay: 'safeguard',
       aiPolicyBlocklist: 'safeguard',
       keepForks: 'safeguard',
       issueListPath: 'path',

@@ -94,6 +94,8 @@ Suggested commit message:
 Next step: git push -u origin <branch> && gh pr create --base main --head <branch> ...
 ```
 
+A PR opened by hand this way counts toward a pacing cap (`maxNewPrsPerDay`) only after the next `daily` run sees it.
+
 ```
 ## ❌ Not ready
 

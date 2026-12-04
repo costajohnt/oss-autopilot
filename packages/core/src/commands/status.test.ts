@@ -10,6 +10,7 @@ vi.mock('../core/index.js', () => ({
 
 import { getStateManager } from '../core/index.js';
 import { runStatus } from './status.js';
+import { isoAt } from '../core/pacing.js';
 
 const mockGetStateManager = vi.mocked(getStateManager);
 
@@ -88,6 +89,30 @@ describe('runStatus', () => {
 
       expect(result.offline).toBeUndefined();
       expect(result.lastUpdated).toBeUndefined();
+    });
+  });
+
+  describe('pacing caps (#1911)', () => {
+    it('shows the count against a set cap', async () => {
+      const createdAt = isoAt(Date.now() - 60 * 60 * 1000);
+      mockGetStateManager.mockReturnValue({
+        getStats: vi.fn().mockReturnValue(mockStats),
+        getState: vi.fn().mockReturnValue({
+          lastRunAt: '2026-01-15T10:00:00Z',
+          config: { githubUsername: 'me', maxNewPrsPerDay: 5 },
+          lastDigest: { openPRs: [{ url: 'https://github.com/o/r/pull/1', createdAt }] },
+        }),
+        getStateStaleness: vi.fn().mockReturnValue(null),
+      } as any);
+
+      const result = await runStatus({});
+
+      expect(result.pacing).toEqual({ prs: { cap: 5, count: 1, atCap: false, freesAt: null }, countedAt: null });
+    });
+
+    it('adds nothing when no cap is set', async () => {
+      const result = await runStatus({});
+      expect(result).not.toHaveProperty('pacing');
     });
   });
 

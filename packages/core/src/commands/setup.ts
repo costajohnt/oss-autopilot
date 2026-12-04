@@ -5,6 +5,7 @@
 
 import {
   getStateManager,
+  type StateManager,
   DEFAULT_CONFIG,
   formatUnknownKeyError,
   getSetupKeys,
@@ -13,7 +14,14 @@ import {
 import { ValidationError, assertAttended } from '../core/errors.js';
 import { MACHINE_PATH_KEYS, assertSafeMachinePath, setMachinePath, setMachineScanPaths } from '../core/local-config.js';
 import { validateGitHubUsername } from './validation.js';
-import { PROJECT_CATEGORIES, type ProjectCategory, ISSUE_SCOPES, type IssueScope, DIFF_TOOLS } from '../core/types.js';
+import {
+  PROJECT_CATEGORIES,
+  type AgentConfig,
+  type ProjectCategory,
+  ISSUE_SCOPES,
+  type IssueScope,
+  DIFF_TOOLS,
+} from '../core/types.js';
 
 const MODULE = 'setup';
 
@@ -100,11 +108,14 @@ const MACHINE_LOCAL_KEYS: ReadonlySet<string> = new Set([...MACHINE_PATH_KEYS, '
  * an unattended run shrinking aiPolicyBlocklist (#2036), before any pair is
  * applied.
  */
-function prevalidateSettings(settings: string[], current: Record<SafeguardList, readonly string[]>): void {
+function prevalidateSettings(settings: string[], config: Readonly<AgentConfig>): void {
   const knownKeys = new Set(getSetupKeys());
   // Each safeguard pair is checked against the list the pairs before it
   // leave, so a repeated key cannot shrink the list in two steps.
-  const lists = { ...current };
+  const lists: Record<SafeguardList, readonly string[]> = {
+    aiPolicyBlocklist: config.aiPolicyBlocklist ?? [],
+    keepForks: config.keepForks ?? [],
+  };
   for (const setting of settings) {
     const [key] = setting.split('=', 1);
     if (!knownKeys.has(key)) {
@@ -117,6 +128,9 @@ function prevalidateSettings(settings: string[], current: Record<SafeguardList, 
       const parsed = parseBlocklist(setting.slice(key.length + 1));
       assertBlocklistKept(key, lists[key], parsed);
       lists[key] = parsed.stored ?? lists[key];
+    }
+    if (isPacingKey(key)) {
+      assertPacingKept(key, config[key], parsePacingCap(setting.slice(key.length + 1), key));
     }
   }
 }
@@ -203,6 +217,39 @@ function applySafeguardList(
   results[key] = parsed.valid.length > 0 ? parsed.valid.join(', ') : '(empty)';
 }
 
+const PACING_KEYS = ['maxNewPrsPerDay', 'maxNewForksPerDay'] as const;
+type PacingKey = (typeof PACING_KEYS)[number];
+
+function isPacingKey(key: string): key is PacingKey {
+  return (PACING_KEYS as readonly string[]).includes(key);
+}
+
+/** A pacing cap value: empty or 0 clears it (undefined), else a positive integer. */
+function parsePacingCap(value: string, key: string): number | undefined {
+  return value === '' ? undefined : parseNonNegativeInt(value, key) || undefined;
+}
+
+/**
+ * Refuse, during an unattended run, raising or clearing a pacing cap that is
+ * set (#1911): the cap limits how many PRs and forks the tool opens, so only
+ * the user lifts it, as with the AI-policy ban list (#2036). Lowering or
+ * setting a first cap is allowed.
+ */
+function assertPacingKept(key: PacingKey, current: number | undefined, next: number | undefined): void {
+  if (current && (next === undefined || next > current)) {
+    assertAttended(`raise or clear ${key}`);
+  }
+}
+
+/** Set or clear a pacing cap; returns what was stored, for the output. */
+function applyPacingCap(stateManager: StateManager, key: PacingKey, value: string): string {
+  const cap = parsePacingCap(value, key);
+  // Again here: a Gist conflict re-applies on a refreshed config.
+  assertPacingKept(key, stateManager.getState().config[key], cap);
+  stateManager.updateConfig({ [key]: cap });
+  return cap === undefined ? '(no cap)' : String(cap);
+}
+
 /** True when every `key=value` names a path kept in this machine's local file. */
 function isMachineLocalOnly(settings: string[]): boolean {
   return settings.every((setting) => MACHINE_LOCAL_KEYS.has(setting.split('=', 1)[0]));
@@ -240,10 +287,7 @@ export async function runSetup(options: SetupOptions): Promise<SetupOutput> {
     // mid-loop would leave earlier successful updates applied in memory (a real
     // issue for long-running consumers like the MCP server and dashboard that
     // share the StateManager singleton across requests).
-    prevalidateSettings(options.set, {
-      aiPolicyBlocklist: config.aiPolicyBlocklist ?? [],
-      keepForks: config.keepForks ?? [],
-    });
+    prevalidateSettings(options.set, config);
 
     // Named so the Gist conflict path can re-apply the same settings on a
     // refreshed baseline (maybeCheckpoint below).
@@ -255,6 +299,10 @@ export async function runSetup(options: SetupOptions): Promise<SetupOutput> {
 
         if (isSafeguardList(key)) {
           applySafeguardList(stateManager, key, value, results, warnings);
+          continue;
+        }
+        if (isPacingKey(key)) {
+          results[key] = applyPacingCap(stateManager, key, value);
           continue;
         }
         switch (key) {

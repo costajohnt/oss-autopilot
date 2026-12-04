@@ -3,7 +3,8 @@
  * is opened. Gathers facts from the local clone (read-only commands) and from
  * GitHub (read-only API), then runs the pure checks in core/pr-preflight.ts:
  * upstream drift, base branch, head branch, working tree, competing work on
- * the issue, the per-repo open-PR cap, the repo policy and its commit rules.
+ * the issue, the per-repo open-PR cap, the pacing caps, the repo policy and
+ * its commit rules.
  *
  * It only reads, so it runs in unattended mode. Without a GitHub token, or
  * with `--local`, the local checks still run and the network checks come back
@@ -37,6 +38,7 @@ import { git, parseRemoteOwner, parseRemotesOutput, resolvePushRemote, type GitR
 import type { RepoCapStatus } from '../core/repo-cap.js';
 import { runRepoCap } from './repo-cap.js';
 import { effectivePolicy } from '../core/repo-policy.js';
+import { getPacingStatus } from '../core/pacing.js';
 import { isFirstInRepo } from '../core/pick-snapshot.js';
 import { BRANCH_NAME_PATTERN, ISSUE_URL_PATTERN, validateGitHubUrl, validateUrl } from './validation.js';
 import { readDraft } from './draft.js';
@@ -425,6 +427,7 @@ export async function runPrPreflight(options: PrPreflightOptions): Promise<PrPre
     base,
     localDefault,
     ...policy,
+    pacing: getPacingStatus(sm.getState()),
     prBody,
     prTitle,
     prTemplate,

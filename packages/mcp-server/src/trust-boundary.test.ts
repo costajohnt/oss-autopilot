@@ -238,6 +238,8 @@ describe('path settings a shell would interpret (#1934)', () => {
 describe('paths and the AI-policy ban list are terminal-only (#2035, #2036)', () => {
   const CLONE_LIST = '/abs/clone/issues.md';
   const REFUSED = [
+    'maxNewPrsPerDay',
+    'maxNewForksPerDay',
     'aiPolicyBlocklist',
     'keepForks',
     'issueListPath',
@@ -259,7 +261,14 @@ describe('paths and the AI-policy ban list are terminal-only (#2035, #2036)', ()
       properties?: { key?: { enum?: string[] } };
     };
     const keys = schema.properties?.key?.enum ?? [];
-    for (const key of ['aiPolicyBlocklist', 'issueListPath', 'skippedIssuesPath', 'localRepoScanPaths']) {
+    for (const key of [
+      'aiPolicyBlocklist',
+      'maxNewPrsPerDay',
+      'maxNewForksPerDay',
+      'issueListPath',
+      'skippedIssuesPath',
+      'localRepoScanPaths',
+    ]) {
       expect(keys).not.toContain(key);
     }
     expect(keys).toEqual(expect.arrayContaining(['languages', 'diffTool', 'username']));

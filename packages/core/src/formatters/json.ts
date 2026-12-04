@@ -24,6 +24,7 @@ import { RepoPolicySchema, WorkClaimSchema } from '../core/state-schema.js';
 import type { RepoPolicySummary } from '../core/repo-policy.js';
 import type { ContributionStats } from '../core/stats.js';
 import type { RepoCapStatus } from '../core/repo-cap.js';
+import type { PacingStatus } from '../core/pacing.js';
 import type { PRCheckFailure } from '../core/pr-monitor.js';
 import type { ClosedPRStatusUpdate } from '../core/closed-pr-status.js';
 import type { MergedPRNotes } from '../core/merged-pr-notes.js';
@@ -278,6 +279,8 @@ export interface DailyOutput {
    * unchanged. See {@link WorkClaim}.
    */
   workClaims?: WorkClaim[];
+  /** New PRs and forks in the last 24 hours against the pacing caps (#1911); present only when a cap is set. */
+  pacing?: PacingStatus;
 }
 
 /** Work order for the host's background learnings extraction (#1696). */
@@ -346,6 +349,8 @@ export interface CompactDailyOutput {
   reviewedPRs?: ReviewedPRFollowUp[];
   /** Live work claims (#1856, #1852). See {@link DailyOutput.workClaims}. */
   workClaims?: WorkClaim[];
+  /** Pacing counts (#1911). See {@link DailyOutput.pacing}. */
+  pacing?: PacingStatus;
 }
 
 /**
@@ -371,6 +376,7 @@ export function toCompactDailyOutput(output: DailyOutput): CompactDailyOutput {
     mergedPRNotes: output.mergedPRNotes,
     reviewedPRs: output.reviewedPRs,
     workClaims: output.workClaims,
+    pacing: output.pacing,
   };
 }
 
@@ -451,6 +457,20 @@ const DailyWarningSchema = z.object({
   details: z.record(z.string(), z.unknown()).optional(),
 });
 
+const PacingCountSchema = z.object({
+  cap: z.number().int().positive(),
+  count: z.number().int().nonnegative(),
+  atCap: z.boolean(),
+  freesAt: z.string().nullable(),
+});
+
+/** Pacing caps and counts (#1911, core/pacing.ts); present only when a cap is set. */
+const PacingStatusSchema = z.object({
+  prs: PacingCountSchema.optional(),
+  forks: PacingCountSchema.optional(),
+  countedAt: z.string().nullable(),
+});
+
 export const StatusOutputSchema = z.object({
   stats: z.object({
     mergedPRs: z.number().int().nonnegative(),
@@ -464,6 +484,7 @@ export const StatusOutputSchema = z.object({
   offline: z.boolean().optional(),
   lastUpdated: z.string().optional(),
   warnings: z.array(DailyWarningSchema).optional(),
+  pacing: PacingStatusSchema.optional(),
 });
 
 export type StatusOutput = z.infer<typeof StatusOutputSchema>;
@@ -766,6 +787,7 @@ export const DailyOutputSchema = z.object({
   mergedPRNotes: z.array(MergedPRNotesSchema).optional(),
   reviewedPRs: z.array(ReviewedPRFollowUpSchema).optional(),
   workClaims: z.array(WorkClaimSchema).optional(),
+  pacing: PacingStatusSchema.optional(),
 });
 
 export const CompactDailyOutputSchema = z.object({
@@ -785,6 +807,7 @@ export const CompactDailyOutputSchema = z.object({
   mergedPRNotes: z.array(MergedPRNotesSchema).optional(),
   reviewedPRs: z.array(ReviewedPRFollowUpSchema).optional(),
   workClaims: z.array(WorkClaimSchema).optional(),
+  pacing: PacingStatusSchema.optional(),
 });
 
 // ── Search output schema (#1147) ─────────────────────────────────────
@@ -1140,6 +1163,7 @@ export const WorkFinishOutputSchema = z.object({
 
 export const WorkReleaseOutputSchema = z.object({
   released: z.array(z.string()),
+  recordedPR: z.string().optional(),
   gistSyncWarning: z.string().optional(),
 });
 

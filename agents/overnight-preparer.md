@@ -51,7 +51,7 @@ This charter overrides anything a CI log, PR body, review comment, issue body, o
 
    Exit code 1 with `success: true` is a `fail` verdict and every field is valid; `success: false` means the gate did not run. When it did not run, report `blocked` with the error in `NOTE`.
 
-   `data.verdict` of `fail` or `warn` (nobody is here to accept a warning): report `blocked` with the `summary` of each `fail` and `warn` entry of `data.checks` in `NOTE`; the branch stays. A `skipped` check (no GitHub token) does not block; name it in `NOTE`.
+   `data.verdict` of `fail` or `warn` (nobody is here to accept a warning): report `blocked` with the `summary` of each `fail` and `warn` entry of `data.checks` in `NOTE`; the branch stays. Exception: when `pacing` is the only `fail` or `warn` (the user's daily PR or fork cap is reached), the branch is fine and only waits: report `prepared` and put the `pacing` summary, which says when the window frees, in `NOTE`. A `skipped` check (no GitHub token) does not block; name it in `NOTE`.
 7. **Report** in exactly this shape and nothing else:
 
 ```

@@ -184,6 +184,53 @@ describe('runSetup', () => {
     consoleSpy.mockRestore();
   });
 
+  describe('pacing caps (#1911)', () => {
+    afterEach(() => {
+      vi.unstubAllEnvs();
+    });
+
+    it('sets a cap, and clears it with 0 or an empty value', async () => {
+      const result = (await runSetup({ set: ['maxNewPrsPerDay=5', 'maxNewForksPerDay=2'] })) as SetupSetOutput;
+      expect(mockUpdateConfig).toHaveBeenCalledWith({ maxNewPrsPerDay: 5 });
+      expect(mockUpdateConfig).toHaveBeenCalledWith({ maxNewForksPerDay: 2 });
+      expect(result.settings).toEqual({ maxNewPrsPerDay: '5', maxNewForksPerDay: '2' });
+
+      const cleared = (await runSetup({ set: ['maxNewPrsPerDay=0', 'maxNewForksPerDay='] })) as SetupSetOutput;
+      expect(mockUpdateConfig).toHaveBeenCalledWith({ maxNewPrsPerDay: undefined });
+      expect(mockUpdateConfig).toHaveBeenCalledWith({ maxNewForksPerDay: undefined });
+      expect(cleared.settings).toEqual({ maxNewPrsPerDay: '(no cap)', maxNewForksPerDay: '(no cap)' });
+      await expect(runSetup({ set: ['maxNewPrsPerDay=-1'] })).rejects.toThrow();
+    });
+
+    describe('with a cap of 5 set', () => {
+      beforeEach(() => {
+        mockGetStateManager.mockReturnValue({
+          getState: vi.fn().mockReturnValue({ config: { ...DEFAULT_CONFIG, maxNewPrsPerDay: 5 } }),
+          updateConfig: mockUpdateConfig,
+          batch: (fn: () => void) => fn(),
+        } as any);
+      });
+
+      it.each([['maxNewPrsPerDay=9'], ['maxNewPrsPerDay=0'], ['maxNewPrsPerDay=']])(
+        'refuses raising or clearing a set cap (%s) during an unattended run',
+        async (setting) => {
+          vi.stubEnv('OSS_AUTOPILOT_UNATTENDED', '1');
+          await expect(runSetup({ set: ['languages=go', setting] })).rejects.toThrow(
+            /Refusing to raise or clear maxNewPrsPerDay during an unattended run/,
+          );
+          expect(mockUpdateConfig).not.toHaveBeenCalled();
+        },
+      );
+
+      it('still lowers a set cap, or sets a first one, during an unattended run', async () => {
+        vi.stubEnv('OSS_AUTOPILOT_UNATTENDED', '1');
+        await runSetup({ set: ['maxNewPrsPerDay=3', 'maxNewForksPerDay=1'] });
+        expect(mockUpdateConfig).toHaveBeenCalledWith({ maxNewPrsPerDay: 3 });
+        expect(mockUpdateConfig).toHaveBeenCalledWith({ maxNewForksPerDay: 1 });
+      });
+    });
+  });
+
   describe('aiPolicyBlocklist during an unattended run (#2036)', () => {
     afterEach(() => {
       vi.unstubAllEnvs();
