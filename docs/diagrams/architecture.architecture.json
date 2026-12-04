@@ -12,16 +12,28 @@
       "type": "frontend",
       "label": "Claude Code Plugin",
       "sublabel": "9 commands, 9 agents",
-      "pos": [40, 110],
-      "size": [150, 60]
+      "pos": [
+        40,
+        110
+      ],
+      "size": [
+        150,
+        60
+      ]
     },
     {
       "id": "mcp",
       "type": "frontend",
       "label": "MCP Server",
       "sublabel": "@oss-autopilot/mcp",
-      "pos": [40, 250],
-      "size": [150, 60],
+      "pos": [
+        40,
+        250
+      ],
+      "size": [
+        150,
+        60
+      ],
       "tag": "38 tools"
     },
     {
@@ -29,16 +41,28 @@
       "type": "frontend",
       "label": "Dashboard",
       "sublabel": "Preact SPA",
-      "pos": [40, 390],
-      "size": [150, 60]
+      "pos": [
+        40,
+        390
+      ],
+      "size": [
+        150,
+        60
+      ]
     },
     {
       "id": "core",
       "type": "backend",
       "label": "Core + CLI",
       "sublabel": "@oss-autopilot/core",
-      "pos": [340, 250],
-      "size": [150, 60],
+      "pos": [
+        340,
+        250
+      ],
+      "size": [
+        150,
+        60
+      ],
       "tag": "--json contract"
     },
     {
@@ -46,16 +70,28 @@
       "type": "backend",
       "label": "oss-scout",
       "sublabel": "issue search + vetting",
-      "pos": [340, 110],
-      "size": [150, 60]
+      "pos": [
+        340,
+        110
+      ],
+      "size": [
+        150,
+        60
+      ]
     },
     {
       "id": "state",
       "type": "database",
       "label": "~/.oss-autopilot",
       "sublabel": "state.json, cache, reports",
-      "pos": [340, 390],
-      "size": [150, 60],
+      "pos": [
+        340,
+        390
+      ],
+      "size": [
+        150,
+        60
+      ],
       "tag": "0600 perms"
     },
     {
@@ -63,15 +99,28 @@
       "type": "external",
       "label": "GitHub API",
       "sublabel": "Search, PRs, checks",
-      "pos": [640, 250],
-      "size": [140, 60]
+      "pos": [
+        640,
+        250
+      ],
+      "size": [
+        140,
+        60
+      ]
     }
   ],
   "boundaries": [
     {
       "kind": "region",
       "label": "Your machine",
-      "wraps": ["plugin", "mcp", "dash", "core", "scout", "state"]
+      "wraps": [
+        "plugin",
+        "mcp",
+        "dash",
+        "core",
+        "scout",
+        "state"
+      ]
     }
   ],
   "connections": [
@@ -82,7 +131,10 @@
       "fromSide": "right",
       "toSide": "left",
       "route": "orthogonal-h",
-      "labelAt": [262, 130]
+      "labelAt": [
+        262,
+        130
+      ]
     },
     {
       "from": "mcp",
@@ -96,7 +148,10 @@
       "fromSide": "right",
       "toSide": "left",
       "route": "orthogonal-h",
-      "labelAt": [270, 430]
+      "labelAt": [
+        270,
+        430
+      ]
     },
     {
       "from": "core",
@@ -105,7 +160,10 @@
       "variant": "dashed",
       "fromSide": "top",
       "toSide": "bottom",
-      "labelAt": [450, 210]
+      "labelAt": [
+        450,
+        210
+      ]
     },
     {
       "from": "core",
@@ -113,7 +171,10 @@
       "label": "Zod-validated",
       "fromSide": "bottom",
       "toSide": "top",
-      "labelAt": [473, 350]
+      "labelAt": [
+        473,
+        350
+      ]
     },
     {
       "from": "core",
