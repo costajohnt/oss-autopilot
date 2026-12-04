@@ -13,6 +13,7 @@ import type { Command } from 'commander';
 import { errorMessage, resolveErrorCode } from './core/errors.js';
 import { outputJson, outputJsonError, outputJsonValidated } from './formatters/json.js';
 import type { ZodType } from 'zod';
+import { pacingLines } from './core/pacing.js';
 
 /** Options commander parses for `search`; typed so reads are not `any`. */
 interface SearchCliOptions {
@@ -264,6 +265,8 @@ export const commands: CLICommandDef[] = [
               console.log(`Closed PRs: ${data.stats.closedPRs}`);
               console.log(`Merge Rate: ${data.stats.mergeRate}`);
               console.log(`Needs Response: ${data.stats.needsResponse}`);
+              const pacing = pacingLines(data.pacing ?? null);
+              for (const line of pacing) console.log(`Pacing: ${line}`);
               if (data.offline) {
                 console.log(`\nLast Updated: ${data.lastUpdated || 'Never'}`);
                 console.log('(Status reads from local state — no GitHub API calls)');

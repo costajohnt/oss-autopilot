@@ -177,7 +177,7 @@ The draft protocol, "Before drafting a comment" and "Approval to post" live in [
 <prefix> repo-cap <owner/repo> --json
 
 # Gate before a PR is opened, run in the clone or worktree (or with --dir): upstream drift, base and
-# head branch, working tree, competing work on the issue, repo cap, repo contribution policy. The verdict is pass | warn | fail
+# head branch, working tree, competing work on the issue, repo cap, pacing caps, repo contribution policy. The verdict is pass | warn | fail
 # (exit 1 on fail); each checks[] entry has id, status (pass | warn | fail | skipped), summary, details.
 # Reads only; --fetch refreshes <remote>/<base> first. No token, or --local: network checks come back
 # skipped. Exit 1 with success: true is a fail verdict; success: false means the gate did not run.

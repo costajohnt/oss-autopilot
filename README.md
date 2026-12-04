@@ -239,6 +239,8 @@ oss-autopilot config maxActivePRs 5      # set one value
 | `maxActivePRs` | 10 | Open-PR count at which the tool suggests finishing before starting more |
 | `maxOpenPRsColdRepo` | 1 | While none of your PRs in a repo have merged, search leaves the repo out once you have this many open PRs there, and the PR workflow warns before pushing another (0 = off) |
 | `maxOpenPRsPerRepo` | 0 (off) | Same cap for every repo, including ones where your PRs have merged |
+| `maxNewPrsPerDay` | (unset) | Optional cap on new PRs to repos you don't own in any rolling 24 hours. The `pr-preflight` gate defers a new PR past it and says when the window frees; the branch stays local. Counted from local state as of the last `daily` run. Unset or 0 = no cap. Only the terminal can set it (not the MCP server), and an unattended run can't raise or clear it |
+| `maxNewForksPerDay` | (unset) | Same for new forks: a first PR into a repo counts as one, and the gate defers a PR that needs a new fork past the cap. Unset or 0 = no cap |
 | `maxConcurrentImplementations` | 2 | How many implementations may run in the background at once, across sessions and machines (0 = off). Two never share a checkout |
 | `dormantDays` | 30 | Days without activity before a PR is marked dormant |
 | `minStars` | 50 | Minimum repo stars to count in stats and charts |

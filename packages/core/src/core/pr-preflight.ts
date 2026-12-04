@@ -10,6 +10,7 @@
 
 import { hasDescription } from './compliance-score.js';
 import type { IssueAvailabilityVerdict, IssueVerification } from './issue-verification.js';
+import type { PacingCount, PacingStatus } from './pacing.js';
 import type { RepoCapStatus } from './repo-cap.js';
 import { banNote, fencePolicyText, quote, summarizePolicy, type RepoPolicy } from './repo-policy.js';
 import { wrapUntrustedContent } from './untrusted-content.js';
@@ -78,6 +79,8 @@ export interface PreflightFacts {
   github: PreflightGitHubFacts | null;
   issue: IssueVerification | null;
   cap: RepoCapStatus | null;
+  /** The pacing caps that are set, counted from local state (#1911); null when neither is set. */
+  pacing: PacingStatus | null;
   /** The repo's contribution policy (`effectivePolicy`: stored record plus the blocklist); null when none is recorded. */
   policy: RepoPolicy | null;
   /** The user has no merged PR in the repo. */
@@ -308,6 +311,61 @@ export function checkRepoCap(facts: PreflightFacts): PreflightCheck {
   if (cap.reason) return check(id, 'warn', cap.reason, details);
   const limit = cap.cap > 0 ? `of ${cap.cap} allowed` : '(no cap set)';
   return check(id, 'pass', `${cap.openPRCount} open PR(s) in ${cap.repo} ${limit}`, details);
+}
+
+function pacingFull(c: PacingCount, what: string, key: string): string {
+  return `${c.count} new ${what} in the last 24 hours, at the cap of ${c.cap} (${key}); the window frees at ${c.freesAt}`;
+}
+
+/** The caps this PR would go past: the PR cap, and the fork cap when it needs a new fork. */
+function pacingReached(pacing: PacingStatus, isForkNeeded: boolean): string[] {
+  const reached: string[] = [];
+  if (pacing.prs?.atCap) reached.push(pacingFull(pacing.prs, 'PRs', 'maxNewPrsPerDay'));
+  if (isForkNeeded && pacing.forks?.atCap) reached.push(pacingFull(pacing.forks, 'forks', 'maxNewForksPerDay'));
+  return reached;
+}
+
+function pacingCounts(pacing: PacingStatus): string {
+  const counts: string[] = [];
+  if (pacing.prs) counts.push(`${pacing.prs.count}/${pacing.prs.cap} new PRs`);
+  if (pacing.forks) counts.push(`${pacing.forks.count}/${pacing.forks.cap} new forks`);
+  return `${counts.join(', ')} in the last 24 hours`;
+}
+
+/** Why the pacing check has nothing to judge, or null when it does. */
+function pacingSkip(facts: PreflightFacts): PreflightCheck | null {
+  const id = 'pacing';
+  if (!facts.pacing) return check(id, 'pass', 'no pacing cap set');
+  if (!facts.issueUrl) return check(id, 'skipped', 'no issue given (the pacing caps gate a new PR)');
+  const owner = facts.repo?.split('/', 1)[0];
+  if (owner && facts.login && isOwnRepo(owner, facts.login)) {
+    return check(id, 'pass', 'PRs to your own repos do not count against the pacing caps');
+  }
+  return null;
+}
+
+/**
+ * The optional pacing caps (#1911). Runs only for an issue, like `repo-cap`:
+ * it gates a new PR, never a push to an existing one. The fork cap applies
+ * when the PR needs a new fork: no remote of the user's and no push access.
+ * A `fail` here defers the PR: the branch stays local and nothing is lost.
+ */
+export function checkPacing(facts: PreflightFacts): PreflightCheck {
+  const skip = pacingSkip(facts);
+  if (skip || !facts.pacing) return skip ?? check('pacing', 'pass', 'no pacing cap set');
+  const { pacing } = facts;
+  const isForkNeeded = facts.pushRemote === null && facts.github?.canPush !== true;
+  const details = { ...pacing, needsFork: isForkNeeded };
+  const reached = pacingReached(pacing, isForkNeeded);
+  if (reached.length > 0) {
+    return check(
+      'pacing',
+      'fail',
+      `deferred: ${reached.join('; ')}. Keep the branch and open the PR after that`,
+      details,
+    );
+  }
+  return check('pacing', 'pass', pacingCounts(pacing), details);
 }
 
 /** Each rule the policy states that this PR has not met, as the action that meets it. */
@@ -675,6 +733,7 @@ export const PREFLIGHT_CHECKS: ReadonlyArray<(facts: PreflightFacts) => Prefligh
   checkWorkingTree,
   checkCompetingWork,
   checkRepoCap,
+  checkPacing,
   checkRepoPolicy,
   checkCommitRules,
   checkPrDescription,

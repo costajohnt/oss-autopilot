@@ -40,6 +40,7 @@ import { PrPreflightOutputSchema } from '../formatters/json.js';
 import { git } from './overnight-push-prep.js';
 import { printPrPreflight, runPrPreflight, type PrPreflightOutput } from './pr-preflight.js';
 import { runDraftPath } from './draft.js';
+import { isoAt } from '../core/pacing.js';
 
 const IDENTITY = ['-c', 'user.name=t', '-c', 'user.email=t@example.com', '-c', 'commit.gpgsign=false'];
 const ISSUE_URL = 'https://github.com/up/proj/issues/7';
@@ -171,6 +172,7 @@ describe('runPrPreflight: a ready branch', () => {
       ['working-tree', 'pass'],
       ['competing-work', 'pass'],
       ['repo-cap', 'pass'],
+      ['pacing', 'pass'],
       ['repo-policy', 'pass'],
       ['commit-rules', 'skipped'],
       ['pr-description', 'skipped'],
@@ -427,6 +429,22 @@ describe('runPrPreflight: competing work and repo cap', () => {
     expect(data.verdict).toBe('warn');
     expect(summaryOf(data, 'repo-cap')).toContain('at the cap of 2');
   });
+
+  it('defers a new PR at the pacing cap, counted from state (#1911)', async () => {
+    const createdAt = isoAt(Date.now() - 60 * 60 * 1000);
+    mocks.getState.mockReturnValue({
+      config: { githubUsername: 'me', excludeRepos: [], maxNewPrsPerDay: 1 },
+      repoScores: {},
+      mergedPRs: [{ url: 'https://github.com/up/proj/pull/1' }],
+      lastDigest: { openPRs: [{ url: 'https://github.com/other/repo/pull/3', createdAt }] },
+    });
+
+    const data = await runPrPreflight({ dir: ctx.clone, issue: ISSUE_URL, fetch: false, local: false });
+
+    expect(data.verdict).toBe('fail');
+    expect(statusOf(data, 'pacing')).toBe('fail');
+    expect(summaryOf(data, 'pacing')).toContain('1 new PRs in the last 24 hours, at the cap of 1 (maxNewPrsPerDay)');
+  });
 });
 
 describe('runPrPreflight: without GitHub', () => {
@@ -443,6 +461,7 @@ describe('runPrPreflight: without GitHub', () => {
       ['working-tree', 'pass'],
       ['competing-work', 'skipped'],
       ['repo-cap', 'skipped'],
+      ['pacing', 'pass'],
       ['repo-policy', 'pass'],
       ['commit-rules', 'skipped'],
       ['pr-description', 'skipped'],
@@ -793,6 +812,6 @@ describe('printPrPreflight', () => {
     const lines = log.mock.calls.map((call) => String(call[0]));
     expect(lines[0]).toBe('\nPR preflight: FAIL  (detached HEAD) -> up/proj:main');
     expect(lines).toContain('  [fail] head-branch: detached HEAD: check out a feature branch before opening a PR');
-    expect(lines).toHaveLength(10);
+    expect(lines).toHaveLength(11);
   });
 });

@@ -7,7 +7,8 @@
  * server instead:
  *
  *   1. Settings above the `preference` trust tier (a command a later workflow
- *      runs, a path read as the user's own file, the AI-policy ban list)
+ *      runs, a path read as the user's own file, the AI-policy ban list, the
+ *      pacing caps)
  *      cannot be written through MCP. A person types them into the CLI.
  *   2. A tool that writes to GitHub under the user's identity asks the user
  *      through the host (MCP elicitation) before it runs.
@@ -28,7 +29,8 @@ import type { ConfigTrust } from '@oss-autopilot/core';
 const REFUSAL_REASON: Readonly<Record<Exclude<ConfigTrust, 'preference'>, string>> = {
   command: 'its value decides which command a later review runs',
   path: 'the tool treats the files it names as ones the user chose, without checking whose checkout they are in',
-  safeguard: 'it is the AI-policy ban list, and removing an entry lifts a ban',
+  safeguard:
+    'it limits what the tool may do (the AI-policy ban list, the pacing caps), and changing it can lift that limit',
 };
 
 /** The config keys the MCP `config` tool accepts: every given key whose trust tier is `preference`. */
@@ -43,7 +45,7 @@ export function mcpSettableKeys(keys: readonly string[]): string[] {
  * A `command` value written by an injected tool call turns a config write into
  * command execution on every machine that shares the synced state. A `path`
  * written that way makes a file from a cloned repository the user's own issue
- * list. A `safeguard` write can empty the AI-policy ban list.
+ * list. A `safeguard` write can empty the AI-policy ban list or lift a pacing cap.
  */
 export function assertMcpSettable(key: string, value: string | undefined): void {
   const trust = getKeyTrust(key, value);

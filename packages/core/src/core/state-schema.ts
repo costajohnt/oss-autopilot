@@ -308,6 +308,15 @@ export const AgentConfigSchema = z
      * one-implementation-per-worktree rule still applies.
      */
     maxConcurrentImplementations: z.number().int().min(0).default(2),
+    /**
+     * Optional pacing caps (#1911, core/pacing.ts): new PRs to repos the user
+     * does not own, and new forks, per rolling 24 hours. Unset (or 0) means
+     * no cap. Optional with no default, so a state without them parses
+     * unchanged; the config schema is passthrough, so an older client that
+     * does not know them keeps them on save.
+     */
+    maxNewPrsPerDay: z.number().int().min(0).optional(),
+    maxNewForksPerDay: z.number().int().min(0).optional(),
     dormantThresholdDays: z.number().default(30),
     approachingDormantDays: z.number().default(25),
     maxIssueAgeDays: z.number().default(90),
