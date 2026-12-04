@@ -10,7 +10,13 @@
 
 import { hasDescription } from './compliance-score.js';
 import type { IssueAvailabilityVerdict, IssueVerification } from './issue-verification.js';
-import { DEFAULT_REPO_SCRIPTS, describeMismatch, scriptMismatch, type RepoScripts } from './prose-script.js';
+import {
+  DEFAULT_REPO_SCRIPTS,
+  describeMismatch,
+  scriptMismatch,
+  titleMismatch,
+  type RepoScripts,
+} from './prose-script.js';
 import type { RepoCapStatus } from './repo-cap.js';
 import { banNote, fencePolicyText, quote, summarizePolicy, type RepoPolicy } from './repo-policy.js';
 import { wrapUntrustedContent } from './untrusted-content.js';
@@ -692,7 +698,9 @@ export function checkPrLanguage(facts: PreflightFacts): PreflightCheck {
   ];
   const problems = parts
     .map(([part, text]) => {
-      const mismatch = text === null ? null : scriptMismatch(text, repoScripts.scripts);
+      if (text === null) return '';
+      const mismatch =
+        part === 'title' ? titleMismatch(text, repoScripts.scripts) : scriptMismatch(text, repoScripts.scripts);
       return mismatch ? `${part}: ${describeMismatch(repo, repoScripts, mismatch)}` : '';
     })
     .filter((problem) => problem !== '');

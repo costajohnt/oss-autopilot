@@ -902,23 +902,38 @@ describe('runClaim edge arms (#2003)', () => {
   });
 });
 
+// eslint-disable-next-line unicorn/prefer-uint8array-base64 -- Uint8Array#toBase64 is not in Node 22, which CI runs
+const encode = (text: string) => Buffer.from(text).toString('base64');
+
 describe('the repo-language gate on post and claim (#1909)', () => {
   const ENGLISH_README =
     '# Parser\n\nA small parser for configuration files. It reads YAML and TOML and reports errors with line numbers.\n';
+  const ZH_DOCS = '# 解析器\n\n一个用于配置文件的小型解析器。它读取配置并在出错时报告行号。欢迎提交问题和合并请求。\n';
   const CHINESE = '感谢维护者的耐心审查。我已经按照建议修改了解析器，现在空输入会返回一个空列表。';
 
-  function octokitFor(repo: string, readme = ENGLISH_README) {
+  function octokitFor(repo: string, readme = ENGLISH_README, contributing = '') {
     const createComment = vi
       .fn()
       .mockResolvedValue({ data: { html_url: `https://github.com/owner/${repo}/issues/10#c1` } });
     const octokit = {
       repos: {
         getReadme: vi.fn().mockResolvedValue({
-          // eslint-disable-next-line unicorn/prefer-uint8array-base64 -- Uint8Array#toBase64 is not in Node 22, which CI runs
-          data: { content: Buffer.from(readme).toString('base64') },
+          data: { content: encode(readme) },
           headers: {},
         }),
-        getContent: vi.fn().mockRejectedValue(Object.assign(new Error('Not Found'), { status: 404 })),
+        getCommunityProfileMetrics: vi.fn().mockResolvedValue({
+          data: {
+            files: {
+              contributing: contributing
+                ? { url: `https://api.github.com/repos/owner/${repo}/contents/.github/CONTRIBUTING.md` }
+                : null,
+            },
+          },
+          headers: {},
+        }),
+        getContent: contributing
+          ? vi.fn().mockResolvedValue({ data: { content: encode(contributing) }, headers: {} })
+          : vi.fn().mockRejectedValue(Object.assign(new Error('Not Found'), { status: 404 })),
       },
       issues: { createComment, get: vi.fn().mockResolvedValue({ data: { title: 'Fix it', labels: [] } }) },
     };
@@ -958,16 +973,34 @@ describe('the repo-language gate on post and claim (#1909)', () => {
 
   it('claim posts the default English message into a repo whose docs are Chinese only', async () => {
     mockParseGitHubUrl.mockReturnValue({ owner: 'owner', repo: 'zh-claim', number: 10, type: 'issues' });
-    const createComment = octokitFor(
-      'zh-claim',
-      '# 解析器\n\n一个用于配置文件的小型解析器。它读取配置并在出错时报告行号。欢迎提交问题和合并请求。\n',
-    );
+    const createComment = octokitFor('zh-claim', ZH_DOCS);
     mockGetStateManager.mockReturnValue({ addIssue: vi.fn() } as never);
 
     const result = await runClaim({ issueUrl: TEST_ISSUE_URL });
 
     expect(createComment).toHaveBeenCalledWith(expect.objectContaining({ body: DEFAULT_CLAIM_MESSAGE }));
     expect(result.scriptMismatchWarning).toBeUndefined();
+  });
+
+  it('post lets CONTRIBUTING decide when the README says too little: a Chinese comment passes', async () => {
+    mockParseGitHubUrl.mockReturnValue({ owner: 'owner', repo: 'zh-contrib', number: 42, type: 'pull' });
+    const createComment = octokitFor('zh-contrib', '# x\n', ZH_DOCS);
+
+    const result = await runPost({ url: TEST_PR_URL, message: CHINESE });
+
+    expect(createComment).toHaveBeenCalledTimes(1);
+    expect(result.scriptMismatchWarning).toBeUndefined();
+  });
+
+  it('claim with --allow-script-mismatch posts once and carries the mismatch as a warning', async () => {
+    mockParseGitHubUrl.mockReturnValue({ owner: 'owner', repo: 'en-claim-allow', number: 10, type: 'issues' });
+    const createComment = octokitFor('en-claim-allow');
+    mockGetStateManager.mockReturnValue({ addIssue: vi.fn() } as never);
+
+    const result = await runClaim({ issueUrl: TEST_ISSUE_URL, message: CHINESE, allowScriptMismatch: true });
+
+    expect(createComment).toHaveBeenCalledTimes(1);
+    expect(result.scriptMismatchWarning).toMatch(/^language mismatch: owner\/en-claim-allow writes in Latin script/);
   });
 
   it('claim refuses a Chinese claim message to an English repo before any GitHub write', async () => {

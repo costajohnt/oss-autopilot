@@ -709,6 +709,16 @@ describe('checkPrLanguage (#1909)', () => {
     expect(result.summary).not.toContain('body:');
   });
 
+  it('passes an English title that names a Chinese product', () => {
+    const result = checkPrLanguage({
+      ...READY,
+      prTitle: 'Add 微信支付 support',
+      prBody: 'Adds the payment option.',
+      repoScripts: ENGLISH,
+    });
+    expect(result.status).toBe('pass');
+  });
+
   it('warns instead of failing with --allow-script-mismatch', () => {
     const result = checkPrLanguage({ ...READY, prBody: CHINESE_BODY, repoScripts: ENGLISH, allowScriptMismatch: true });
     expect(result.status).toBe('warn');

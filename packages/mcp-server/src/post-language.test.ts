@@ -92,6 +92,19 @@ describe('MCP post and the repo-language gate (#1909)', () => {
     expect(commentPosts).toEqual([]);
   });
 
+  it('claim ignores a smuggled allowScriptMismatch too', async () => {
+    const client = await connect();
+    const message = '我想处理这个问题，请把它分配给我。我已经找到了解析器崩溃的原因。';
+    const result = await client.callTool({
+      name: 'claim',
+      arguments: { message, issueUrl: ISSUE, allowScriptMismatch: true },
+    });
+
+    expect(result.isError).toBe(true);
+    expect(text(result)).toContain('language mismatch');
+    expect(commentPosts).toEqual([]);
+  });
+
   it('sends an English comment to the same repo', async () => {
     const message = 'Thanks for the review, the parser now returns an empty list.';
     const client = await connect();

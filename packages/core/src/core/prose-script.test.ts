@@ -1,7 +1,14 @@
 import { describe, expect, it, vi } from 'vitest';
 import type { Octokit } from '@octokit/rest';
 import { DEFAULT_CLAIM_MESSAGE } from '../commands/comments.js';
-import { describeMismatch, docScripts, proseLines, readRepoScripts, scriptMismatch } from './prose-script.js';
+import {
+  describeMismatch,
+  docScripts,
+  proseLines,
+  readRepoScripts,
+  scriptMismatch,
+  titleMismatch,
+} from './prose-script.js';
 
 // eslint-disable-next-line unicorn/prefer-uint8array-base64 -- Uint8Array#toBase64 is not in Node 22, which CI runs
 const base64 = (text: string) => Buffer.from(text).toString('base64');
@@ -108,6 +115,43 @@ describe('scriptMismatch', () => {
   });
 });
 
+describe('titleMismatch', () => {
+  it.each([
+    'Add 微信支付 support',
+    'Support 微信支付',
+    'Fix 繁體中文 typo',
+    'feat(i18n): add 简体中文 and 繁體中文 locales',
+    'Rename 设置 to 偏好设置',
+    'Add 简体中文',
+    'fix: handle 中文 filenames',
+    'docs: translate README to 简体中文',
+    'feat: support Кириллица in slugs',
+    'fix: crash on عربى input',
+    'Update 日本語 locale strings',
+    'feat: add 繁體中文 translation',
+    'i18n: add 한국어 locale',
+    'docs: add Русский README',
+    'Add WeChat Pay (微信支付) support',
+    'Add 日本語 docs',
+    'Add Українська locale',
+  ])('passes the English title %j for an English repo', (title) => {
+    expect(titleMismatch(title, ['Latin'])).toBeNull();
+  });
+
+  it.each([
+    'fix: 修复空输入时解析器崩溃',
+    '修复解析器崩溃',
+    'fix(parser): 修复空输入崩溃',
+    'feat: 新增配置项',
+    'fix: исправить разбор',
+    '파서 충돌 수정',
+    // Only a non-Latin name after the prefix: refused, the title says nothing in English.
+    'feat: 微信支付',
+  ])('refuses the title %j for an English repo', (title) => {
+    expect(titleMismatch(title, ['Latin'])).not.toBeNull();
+  });
+});
+
 describe('describeMismatch', () => {
   it('names the scripts, points quoted logs to a fence or blockquote, and names the CLI override', () => {
     const text = 'I get this error when running the build:\n错误：无法找到模块，请检查配置文件路径\nAny idea?';
@@ -115,8 +159,10 @@ describe('describeMismatch', () => {
     const message = mismatch && describeMismatch('o/r', { scripts: ['Latin'], isDefault: false }, mismatch);
     expect(message).toContain('o/r writes in Latin script');
     expect(message).toContain('is in Han/Kana script');
-    expect(message).toContain('code fence or a > blockquote');
-    expect(message).toContain('--allow-script-mismatch');
+    expect(message).toContain('a ``` code fence or a > blockquote');
+    expect(message).toContain(
+      "Only if the user confirms the repo's language was misjudged, they can post from the terminal with --allow-script-mismatch.",
+    );
     expect(message).toContain('错误：无法找到模块');
   });
 });

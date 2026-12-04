@@ -46,6 +46,12 @@ export const MIN_REPO_PROSE_WEIGHT = 40;
 export const MISMATCH_SHARE = 0.5;
 /** Less foreign-script prose than this never blocks, so a short reply with one foreign word passes. */
 export const MIN_FOREIGN_WEIGHT = 12;
+/** Titles count every letter as 1: a short English title naming a CJK product (`Add 微信支付 support`) stays English. */
+export const MIN_TITLE_FOREIGN_LETTERS = 4;
+/** A title is refused only when more than two thirds of its letters are foreign, so a name beside two English words passes. */
+export const TITLE_MISMATCH_SHARE = 2 / 3;
+/** A leading Conventional Commits prefix (`fix(scope)!: `) is boilerplate, not the language the title is written in. */
+const CONVENTIONAL_PREFIX = /^\s*\w+(?:\([^)\n]*\))?!?:\s*/;
 const MAX_EXCERPT_CHARS = 200;
 
 const QUOTE_LINE = /^\s*>/;
@@ -85,16 +91,20 @@ function lineProse(line: string): string {
     .trim();
 }
 
-function scriptOf(char: string): (typeof SCRIPTS)[number] | undefined {
+type ScriptEntry = (typeof SCRIPTS)[number];
+
+function scriptOf(char: string): ScriptEntry | undefined {
   return SCRIPTS.find((entry) => entry.pattern.test(char));
 }
 
+const byScriptWeight = (entry: ScriptEntry) => entry.weight;
+
 /** Weighted letter count per script. Letters of scripts not listed (and digits, punctuation) are ignored. */
-function scriptWeights(lines: readonly string[]): Map<ProseScript, number> {
+function scriptWeights(lines: readonly string[], weigh = byScriptWeight): Map<ProseScript, number> {
   const weights = new Map<ProseScript, number>();
   for (const char of lines.join(' ')) {
     const entry = scriptOf(char);
-    if (entry) weights.set(entry.script, (weights.get(entry.script) ?? 0) + entry.weight);
+    if (entry) weights.set(entry.script, (weights.get(entry.script) ?? 0) + weigh(entry));
   }
   return weights;
 }
@@ -124,13 +134,31 @@ export interface ScriptMismatch {
   excerpt: string;
 }
 
+interface MismatchRule {
+  weigh: (entry: ScriptEntry) => number;
+  minForeign: number;
+  share: number;
+}
+
+const BODY_RULE: MismatchRule = { weigh: byScriptWeight, minForeign: MIN_FOREIGN_WEIGHT, share: MISMATCH_SHARE };
+const TITLE_RULE: MismatchRule = { weigh: () => 1, minForeign: MIN_TITLE_FOREIGN_LETTERS, share: TITLE_MISMATCH_SHARE };
+
 /**
  * Null when `text` is written in the `accepted` scripts, in Latin script, or
  * is too short to tell; else what does not match.
  */
 export function scriptMismatch(text: string, accepted: readonly ProseScript[]): ScriptMismatch | null {
+  return mismatchUnder(text, accepted, BODY_RULE);
+}
+
+/** {@link scriptMismatch} for a PR title: prefix dropped, every letter weighs 1, a stricter share. */
+export function titleMismatch(title: string, accepted: readonly ProseScript[]): ScriptMismatch | null {
+  return mismatchUnder(title.replace(CONVENTIONAL_PREFIX, ''), accepted, TITLE_RULE);
+}
+
+function mismatchUnder(text: string, accepted: readonly ProseScript[], rule: MismatchRule): ScriptMismatch | null {
   const lines = proseLines(text);
-  const weights = scriptWeights(lines);
+  const weights = scriptWeights(lines, rule.weigh);
   const foreignScripts = SCRIPTS.map((entry) => entry.script).filter(
     // Latin is never foreign: English is welcome everywhere, so only a non-Latin majority is refused.
     (script) => script !== 'Latin' && !accepted.includes(script) && weights.has(script),
@@ -138,7 +166,7 @@ export function scriptMismatch(text: string, accepted: readonly ProseScript[]): 
   let foreignWeight = 0;
   for (const script of foreignScripts) foreignWeight += weights.get(script) ?? 0;
   const share = foreignWeight / (total(weights) || 1);
-  if (foreignWeight < MIN_FOREIGN_WEIGHT || share <= MISMATCH_SHARE) return null;
+  if (foreignWeight < rule.minForeign || share <= rule.share) return null;
   const isForeign = (char: string) => {
     const script = scriptOf(char)?.script;
     return script !== undefined && foreignScripts.includes(script);
@@ -166,8 +194,8 @@ export function describeMismatch(repo: string, repoScripts: RepoScripts, mismatc
   return (
     `language mismatch: ${repo} writes in ${repoScripts.scripts.join(' and ')} script${assumed}, ` +
     `but ${percent}% of this text's prose is in ${mismatch.foreign.join(' and ')} script; ` +
-    `rewrite it in the repo's language. Quoted log or error text in another script can go in a code fence or a > blockquote, which this check ignores. ` +
-    `If the repo's language was misjudged, post from the terminal with --allow-script-mismatch. ` +
+    `rewrite it in the repo's language. Quoted log or error text in another script can go in a \`\`\` code fence or a > blockquote, which this check ignores. ` +
+    `Only if the user confirms the repo's language was misjudged, they can post from the terminal with --allow-script-mismatch. ` +
     `Offending text: ${JSON.stringify(mismatch.excerpt)}`
   );
 }
