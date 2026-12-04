@@ -1637,7 +1637,10 @@ export class StateManager {
    */
   recordNewPR(url: string, nowMs = Date.now()): boolean {
     const key = url.toLowerCase();
-    const kept = (this.state.recentNewPRs ?? []).filter((e) => Date.parse(e.openedAt) > nowMs - PACING_WINDOW_MS);
+    // A stamp from a host whose clock runs ahead is stored as now, so it ages out like the others.
+    const kept = (this.state.recentNewPRs ?? [])
+      .map((e) => (Date.parse(e.openedAt) > nowMs ? { ...e, openedAt: isoAt(nowMs) } : e))
+      .filter((e) => Date.parse(e.openedAt) > nowMs - PACING_WINDOW_MS);
     const isNew = kept.every((e) => e.url.toLowerCase() !== key);
     this.state.recentNewPRs = isNew ? [...kept, { url, openedAt: isoAt(nowMs) }] : kept;
     this.autoSave();

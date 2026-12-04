@@ -96,7 +96,7 @@ export const CONFIG_KEY_REGISTRY: readonly ConfigKeyDef[] = [
   {
     key: 'maxNewPrsPerDay',
     description:
-      'Optional cap on new PRs to repos you do not own per rolling 24 hours; pr-preflight defers a new PR past it. Unset or 0 = no cap. Counted from local state: PRs recorded when the tool opened them plus those the last daily run saw.',
+      'Optional cap on new PRs to repos you do not own per rolling 24 hours; pr-preflight defers a new PR for an issue past it (one without an issue URL is counted, not deferred). Unset or 0 = no cap. Counted from local state: PRs recorded when the tool opened them plus those the last daily run saw.',
     settableVia: 'setup',
     valueHint: 'non-negative integer (0 or empty = no cap)',
     trust: 'safeguard',

@@ -1,10 +1,14 @@
 /**
- * CI gate (#1911): every `gh pr create` a prompt file runs is followed, later
- * in the same file, by `work release ... --pr`, which records the new PR so
- * the pacing caps count it before the next `daily` run.
+ * CI gate (#1911): every `gh pr create` a prompt file runs is followed, in
+ * the same section (before the next markdown heading), by `work release ...
+ * --pr`, which records the new PR so the pacing caps count it before the next
+ * `daily` run. Creates in one section are alternatives (ready or draft) and
+ * share the recording call after them; a create in another section needs its
+ * own.
  *
  * Limit: a text scan. It sees a command line that starts with
- * `gh pr create` (as in a fenced block), not one built in a variable.
+ * `gh pr create` (as in a fenced block). It does not see `gh pr new`, an API
+ * call that opens a PR, or a command built in a variable.
  */
 import { describe, it, expect } from 'vitest';
 import * as fs from 'node:fs';
@@ -15,6 +19,7 @@ const PROMPT_DIRS = ['commands', 'workflows', 'agents', 'skills'];
 
 const PR_CREATE = /^\s*gh pr create\b/;
 const RECORD = /\bwork release\b[^\n]*--pr\b/;
+const HEADING = /^#{1,6} /;
 
 function listMarkdown(dir: string): string[] {
   return fs
@@ -26,7 +31,13 @@ function listMarkdown(dir: string): string[] {
 /** The `gh pr create` command lines in `text` with no recording call after them. */
 function unrecordedCreates(text: string): string[] {
   const lines = text.split('\n');
-  return lines.filter((line, i) => PR_CREATE.test(line) && lines.slice(i + 1).every((later) => !RECORD.test(later)));
+  return lines.filter((line, i) => {
+    if (!PR_CREATE.test(line)) return false;
+    const rest = lines.slice(i + 1);
+    const sectionEnd = rest.findIndex((later) => HEADING.test(later));
+    const section = sectionEnd === -1 ? rest : rest.slice(0, sectionEnd);
+    return section.every((later) => !RECORD.test(later));
+  });
 }
 
 const PROMPT_FILES = PROMPT_DIRS.flatMap((dir) => listMarkdown(dir));
@@ -50,6 +61,9 @@ describe('a PR the prompt layer opens is recorded for the pacing caps (#1911)', 
     expect(unrecordedCreates(old)).toHaveLength(1);
     const fixed = 'node cli.bundle.cjs work release "<issue-url>" --pr "<pr-url>" --json';
     expect(unrecordedCreates(`${old}\n${fixed}`)).toEqual([]);
+    // A second create in an earlier section is not covered by the record in a later one.
+    const twoSections = `### 5. Other\ngh pr create --fill\n### 6. Create\n${old}\n${fixed}`;
+    expect(unrecordedCreates(twoSections)).toEqual(['gh pr create --fill']);
   });
 
   it('every prompt file that runs gh pr create records the PR afterwards', () => {

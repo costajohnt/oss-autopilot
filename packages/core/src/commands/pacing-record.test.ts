@@ -8,7 +8,7 @@ import * as fs from 'node:fs';
 import * as os from 'node:os';
 import path from 'node:path';
 
-import { getStateManager, resetStateManager } from '../core/state.js';
+import { StateManager, getStateManager, resetStateManager } from '../core/state.js';
 import { AgentStateSchema } from '../core/state-schema.js';
 import { createFreshState } from '../core/state-persistence.js';
 import { PACING_WINDOW_MS, getPacingStatus, isoAt } from '../core/pacing.js';
@@ -98,7 +98,37 @@ describe('work release --pr (#1911)', () => {
   });
 });
 
+describe('records stamped by a host whose clock runs ahead', () => {
+  it('counts a record 5 minutes in the future now', () => {
+    const sm = new StateManager(true);
+    sm.updateConfig({ githubUsername: 'me', maxNewPrsPerDay: 5 });
+    (sm.getState() as { recentNewPRs?: unknown }).recentNewPRs = [
+      { url: prUrl('ahead'), openedAt: isoAt(NOW + 5 * 60 * 1000) },
+    ];
+
+    expect(getPacingStatus(sm.getState(), NOW)?.prs?.count).toBe(1);
+  });
+
+  it('prunes a record stamped a year ahead once 24 hours have passed after it was clamped', () => {
+    const sm = new StateManager(true);
+    (sm.getState() as { recentNewPRs?: unknown }).recentNewPRs = [
+      { url: prUrl('future'), openedAt: isoAt(NOW + 365 * 24 * HOUR) },
+    ];
+
+    sm.recordNewPR(prUrl('a'), NOW);
+    expect(sm.getState().recentNewPRs).toContainEqual({ url: prUrl('future'), openedAt: isoAt(NOW) });
+    sm.recordNewPR(prUrl('b'), NOW + 24 * HOUR + 1);
+    expect(sm.getState().recentNewPRs?.map((e) => e.url)).toEqual([prUrl('b')]);
+  });
+});
+
 describe('recentNewPRs in the state schema', () => {
+  it.each([null, 'x', {}, 42, [null, 5, { url: 1 }]])('reads %j as no records', (value) => {
+    const parsed = AgentStateSchema.parse({ ...createFreshState(), recentNewPRs: value });
+
+    expect(parsed.recentNewPRs ?? []).toEqual([]);
+  });
+
   it('drops an unreadable entry instead of rejecting the state', () => {
     const parsed = AgentStateSchema.parse({
       ...createFreshState(),

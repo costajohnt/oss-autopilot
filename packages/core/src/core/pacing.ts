@@ -84,10 +84,14 @@ function knownPRs(state: Readonly<AgentState>, login: string): Map<string, Opene
   return byUrl;
 }
 
-/** Open times inside the window ending at `nowMs`; a PR opened exactly 24 hours ago is out. */
+/**
+ * Open times inside the window ending at `nowMs`; a PR opened exactly 24 hours ago is out.
+ * A time in the future (another host's clock runs ahead) counts as now: the PR exists.
+ */
 function inWindow(times: number[], nowMs: number): number[] {
+  const clamped = times.map((t) => Math.min(t, nowMs));
   // eslint-disable-next-line unicorn/no-array-sort -- sorts the fresh array filter() returns; toSorted needs lib es2023, which core does not target
-  return times.filter((t) => t > nowMs - PACING_WINDOW_MS && t <= nowMs).sort((a, b) => a - b);
+  return clamped.filter((t) => t > nowMs - PACING_WINDOW_MS).sort((a, b) => a - b);
 }
 
 /** New forks: the earliest known PR of each repo. A PR without an open time is older than any dated one. */

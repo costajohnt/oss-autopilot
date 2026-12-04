@@ -837,13 +837,16 @@ export const RecentNewPRSchema = z.object({ url: z.string(), openedAt: z.string(
  * Dropping only lowers a pacing count.
  */
 const RecentNewPRListSchema = z
-  .array(z.unknown())
+  .unknown()
   .optional()
+  // Not a list at all (null, a string, an object) reads as no records, never as a corrupt state.
   .transform((entries) =>
-    entries?.flatMap((entry) => {
-      const parsed = RecentNewPRSchema.safeParse(entry);
-      return parsed.success ? [parsed.data] : [];
-    }),
+    Array.isArray(entries)
+      ? entries.flatMap((entry) => {
+          const parsed = RecentNewPRSchema.safeParse(entry);
+          return parsed.success ? [parsed.data] : [];
+        })
+      : undefined,
   );
 
 /** How many entries of `raw.workClaims` the lenient parse dropped as malformed (#1856); 0 when none or no list. */
