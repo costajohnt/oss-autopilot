@@ -1171,6 +1171,19 @@ describe('status command', () => {
     expect(consoleLogSpy).not.toHaveBeenCalled();
   });
 
+  it('renders a pacing line per set cap, and none without (#1911)', async () => {
+    const pacing = { prs: { cap: 5, count: 5, atCap: true, freesAt: '2026-07-24T10:00:00.000Z' }, countedAt: null };
+    mockRunStatus.mockResolvedValue({ ...statusData, pacing });
+
+    await buildProgram('status').parseAsync(['node', 'cli', 'status']);
+
+    expect(logged()).toContain('Pacing: 5/5 new PRs in the last 24h, at the cap until 2026-07-24T10:00:00.000Z');
+    consoleLogSpy.mockClear();
+    mockRunStatus.mockResolvedValue(statusData);
+    await buildProgram('status').parseAsync(['node', 'cli', 'status']);
+    expect(logged()).not.toContain('Pacing');
+  });
+
   it('renders stats and lastRunAt in display mode', async () => {
     mockRunStatus.mockResolvedValue(statusData);
     const program = buildProgram('status');

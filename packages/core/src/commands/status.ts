@@ -6,6 +6,7 @@
 import { getStateManager } from '../core/index.js';
 import type { StatusOutput } from '../formatters/json.js';
 import { buildStalenessWarning } from '../formatters/json.js';
+import { getPacingStatus } from '../core/pacing.js';
 
 interface StatusOptions {
   offline?: boolean;
@@ -39,6 +40,9 @@ export async function runStatus(options: StatusOptions): Promise<StatusOutput> {
     output.offline = true;
     output.lastUpdated = lastUpdated;
   }
+  // Only when a pacing cap is set (#1911).
+  const pacing = getPacingStatus(state);
+  if (pacing) output.pacing = pacing;
 
   // Surface Gist staleness as a structured warning so cron / dashboard
   // consumers don't need to scrape stderr (#1193).

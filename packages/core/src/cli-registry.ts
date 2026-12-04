@@ -13,6 +13,7 @@ import type { Command } from 'commander';
 import { errorMessage, resolveErrorCode } from './core/errors.js';
 import { outputJson, outputJsonError, outputJsonValidated } from './formatters/json.js';
 import type { ZodType } from 'zod';
+import { pacingLines } from './core/pacing.js';
 
 /** Options commander parses for `search`; typed so reads are not `any`. */
 interface SearchCliOptions {
@@ -265,6 +266,8 @@ export const commands: CLICommandDef[] = [
               console.log(`Closed PRs: ${data.stats.closedPRs}`);
               console.log(`Merge Rate: ${data.stats.mergeRate}`);
               console.log(`Needs Response: ${data.stats.needsResponse}`);
+              const pacing = pacingLines(data.pacing ?? null);
+              for (const line of pacing) console.log(`Pacing: ${line}`);
               if (data.offline) {
                 console.log(`\nLast Updated: ${data.lastUpdated || 'Never'}`);
                 console.log('(Status reads from local state — no GitHub API calls)');
@@ -1765,30 +1768,38 @@ export const commands: CLICommandDef[] = [
         .description('Drop the claim on a URL, or every claim a session holds (--session, optionally --kind)')
         .option('--session <name>', 'Release every claim this session holds')
         .option('--kind <kind>', 'With --session: only claims of this kind (implementation or pr)')
+        .option('--pr <url>', 'Record a PR just opened, for the pacing caps (maxNewPrsPerDay, maxNewForksPerDay)')
         .option('--json', 'Output as JSON')
-        .action(async (url: string | undefined, options: { session?: string; kind?: string; json?: boolean }) => {
-          const { WorkReleaseOutputSchema } = await import('./formatters/json.js');
-          const { runWorkRelease } = await import('./commands/work.js');
-          await executeAction(
-            options,
-            () =>
-              runWorkRelease({
-                url,
-                session: options.session,
-                kind: options.kind as 'implementation' | 'pr' | undefined,
-              }),
-            (data) => {
-              const lines = data.released.map((u) => '  ' + u).join('\n');
-              console.log(
-                data.released.length === 0
-                  ? 'No live claims matched; nothing released.'
-                  : `Released ${data.released.length} claim(s):\n${lines}`,
-              );
-              if (data.gistSyncWarning) console.log(`Warning: ${data.gistSyncWarning}`);
-            },
-            WorkReleaseOutputSchema,
-          );
-        });
+        .action(
+          async (
+            url: string | undefined,
+            options: { session?: string; kind?: string; pr?: string; json?: boolean },
+          ) => {
+            const { WorkReleaseOutputSchema } = await import('./formatters/json.js');
+            const { runWorkRelease } = await import('./commands/work.js');
+            await executeAction(
+              options,
+              () =>
+                runWorkRelease({
+                  url,
+                  session: options.session,
+                  kind: options.kind as 'implementation' | 'pr' | undefined,
+                  pr: options.pr,
+                }),
+              (data) => {
+                if (data.recordedPR) console.log(`Recorded new PR ${data.recordedPR} for the pacing caps.`);
+                const lines = data.released.map((u) => '  ' + u).join('\n');
+                console.log(
+                  data.released.length === 0
+                    ? 'No live claims matched; nothing released.'
+                    : `Released ${data.released.length} claim(s):\n${lines}`,
+                );
+                if (data.gistSyncWarning) console.log(`Warning: ${data.gistSyncWarning}`);
+              },
+              WorkReleaseOutputSchema,
+            );
+          },
+        );
 
       group
         .command('list')

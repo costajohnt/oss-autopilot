@@ -16,6 +16,7 @@
  */
 
 import { formatRelativeTime } from '../core/dates.js';
+import { pacingLines, type PacingStatus } from '../core/pacing.js';
 import type {
   CapacityAssessment,
   CommentedIssue,
@@ -81,6 +82,7 @@ export function formatSummary(
   digest: DailyDigest,
   capacity: CapacityAssessment,
   issueResponses: CommentedIssueWithResponse[] = [],
+  pacing: PacingStatus | null = null,
 ): string {
   const lines: string[] = [];
 
@@ -168,6 +170,7 @@ export function formatSummary(
       ? `${capacity.activePRCount}/${capacity.maxActivePRs} PRs`
       : `${capacity.activePRCount} PRs, no limit`;
   lines.push(`**Capacity:** ${capacityIcon} ${capacityLabel} (${countLabel}${shelvedNote})`);
+  for (const line of pacingLines(pacing)) lines.push(`**Pacing:** ${line}`);
 
   return lines.join('\n');
 }

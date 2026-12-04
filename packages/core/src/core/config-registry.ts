@@ -30,8 +30,9 @@ export type SettableVia = 'setup' | 'config' | 'both' | 'auto';
  *   - `path`: a file or directory the tool then reads as the user's own input
  *     (a value set by the user skips the foreign-checkout check) or rewrites.
  *   - `command`: a value a later workflow runs as a command.
- *   - `safeguard`: a list that stops the tool from acting (the AI-policy ban
- *     list); removing an entry lifts a ban.
+ *   - `safeguard`: a setting that stops the tool from acting (the AI-policy
+ *     ban list, the pacing caps); removing a ban entry or raising or clearing
+ *     a cap lifts a limit.
  */
 export type ConfigTrust = 'preference' | 'path' | 'command' | 'safeguard';
 
@@ -91,6 +92,22 @@ export const CONFIG_KEY_REGISTRY: readonly ConfigKeyDef[] = [
     settableVia: 'setup',
     valueHint: 'non-negative integer (0 = no limit)',
     trust: 'preference',
+  },
+  {
+    key: 'maxNewPrsPerDay',
+    description:
+      'Optional cap on new PRs to repos you do not own per rolling 24 hours; pr-preflight defers a new PR for an issue past it (one without an issue URL is counted, not deferred). Unset or 0 = no cap. Counted from local state: PRs recorded when the tool opened them plus those the last daily run saw.',
+    settableVia: 'setup',
+    valueHint: 'non-negative integer (0 or empty = no cap)',
+    trust: 'safeguard',
+  },
+  {
+    key: 'maxNewForksPerDay',
+    description:
+      'Optional soft cap on new forks per rolling 24 hours: the first known PR into a repo counts as one new fork, and pr-preflight defers only a PR from a clone with no fork remote of yours. Unset or 0 = no cap.',
+    settableVia: 'setup',
+    valueHint: 'non-negative integer (0 or empty = no cap)',
+    trust: 'safeguard',
   },
   {
     key: 'dormantDays',

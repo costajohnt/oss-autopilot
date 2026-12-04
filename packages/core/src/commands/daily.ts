@@ -84,6 +84,7 @@ import {
   recordWarning,
 } from './daily-warnings.js';
 import { formatBriefSummary, formatSummary } from './daily-render.js';
+import { getPacingStatus, type PacingStatus } from '../core/pacing.js';
 import { fenceMergedPRNotes, runMergedPRNotesPhase } from './daily-merged-pr-notes.js';
 import { fetchRecentPRLists } from './daily-recent-prs.js';
 import { fenceReviewedPR, runReviewedPRsPhase } from './daily-reviewed-prs.js';
@@ -183,6 +184,8 @@ export interface DailyCheckResult {
    * {@link DailyOutput.workClaims}.
    */
   workClaims?: WorkClaim[];
+  /** Pacing counts (#1911); set only when a pacing cap is set. See {@link DailyOutput.pacing}. */
+  pacing?: PacingStatus;
 }
 
 // ---------------------------------------------------------------------------
@@ -792,7 +795,9 @@ function generateDigestOutput(
   const issueResponses = filteredCommentedIssues.filter(
     (i): i is CommentedIssueWithResponse => i.status === 'new_response',
   );
-  const summary = formatSummary(digest, capacity, issueResponses);
+  // Counted over this run's digest, which may not be saved to state yet (#1911).
+  const pacing = getPacingStatus({ ...stateManager.getState(), lastDigest: digest });
+  const summary = formatSummary(digest, capacity, issueResponses, pacing);
 
   // Auto-undismiss mutations are auto-saved by undismissIssue()
   const actionableIssues = collectActionableIssues(activePRs, previousLastDigestAt);
@@ -855,6 +860,7 @@ function generateDigestOutput(
     warnings,
     strategySummary,
     ...(workClaims.length > 0 && { workClaims }),
+    ...(pacing && { pacing }),
   };
 }
 
@@ -1132,6 +1138,7 @@ export function toDailyOutput(result: DailyCheckResult): DailyOutput {
     ...(result.mergedPRNotes && { mergedPRNotes: result.mergedPRNotes.map((entry) => fenceMergedPRNotes(entry)) }),
     ...(result.reviewedPRs && { reviewedPRs: result.reviewedPRs.map((entry) => fenceReviewedPR(entry)) }),
     ...(result.workClaims && { workClaims: result.workClaims }),
+    ...(result.pacing && { pacing: result.pacing }),
   };
 }
 

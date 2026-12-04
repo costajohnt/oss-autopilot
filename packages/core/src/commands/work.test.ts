@@ -407,7 +407,7 @@ describe('work claim / finish / release / list: hosts, sessions and foreign clai
     await expect(claimImpl(ISSUE_A, '/x', { ttlHours: 0 })).rejects.toThrow(/--ttl/);
     await expect(claimImpl(ISSUE_A, '/x', { ttlHours: 200 })).rejects.toThrow(/--ttl/);
     // Release needs a selector; finish's session is validated like claim's.
-    await expect(runWorkRelease({})).rejects.toThrow(/needs a URL or --session/);
+    await expect(runWorkRelease({})).rejects.toThrow(/needs a URL, --session <name> or --pr <url>/);
     await expect(runWorkFinish({ url: ISSUE_A, session: ' ' })).rejects.toThrow(/--session must not be empty/);
     // A remote run is a valid location and carries no host or machine id.
     const remote = await runWorkClaim({ url: ISSUE_A, kind: 'implementation', session: SESSION, runId: 'run-42' });

@@ -32,6 +32,7 @@ import {
   type WorkClaimKind,
 } from '../core/index.js';
 import { ValidationError } from '../core/errors.js';
+import { isOwnRepo } from '../core/urls.js';
 import { buildStalenessWarning, type DailyWarning } from '../formatters/json.js';
 import { ISSUE_URL_PATTERN, PR_URL_PATTERN, validateGitHubUrl, validateUrl } from './validation.js';
 
@@ -93,11 +94,15 @@ export interface WorkReleaseOptions {
   /** Release every claim this session holds (optionally only `kind`). */
   session?: string;
   kind?: WorkClaimKind;
+  /** A PR the session just opened, recorded for the pacing caps (#1911). */
+  pr?: string;
 }
 
 export interface WorkReleaseOutput {
   /** URLs of the live claims released, in stored order. */
   released: string[];
+  /** The `pr` recorded for the pacing caps; absent when none was given or it is to the user's own repo. */
+  recordedPR?: string;
   gistSyncWarning?: string;
 }
 
@@ -390,21 +395,40 @@ export async function runWorkRelease(options: WorkReleaseOptions): Promise<WorkR
   return releaseWork(getStateManager(), options);
 }
 
-/** {@link runWorkRelease} against an explicit manager. */
-export async function releaseWork(stateManager: StateManager, options: WorkReleaseOptions): Promise<WorkReleaseOutput> {
+/** The claims `work release` drops, or null when it only records a PR. */
+function releaseSelector(options: WorkReleaseOptions): { url?: string; session?: string; kind?: WorkClaimKind } | null {
   const session = validateField('session', options.session);
   const kind = options.kind === undefined ? undefined : validateKind(options.kind);
   if (options.url !== undefined) validateUrl(options.url);
-  if (session === undefined && options.url === undefined) {
-    throw new ValidationError('work release needs a URL or --session <name>');
-  }
-  const selector = { url: options.url, session, kind };
-  const released = stateManager.releaseWorkClaims(selector);
-  const gistSyncWarning =
-    released.length > 0
-      ? await maybeCheckpoint(stateManager, MODULE, () => stateManager.releaseWorkClaims(selector))
-      : null;
-  return { released, ...(gistSyncWarning && { gistSyncWarning }) };
+  if (session !== undefined || options.url !== undefined) return { url: options.url, session, kind };
+  if (options.pr === undefined) throw new ValidationError('work release needs a URL, --session <name> or --pr <url>');
+  return null;
+}
+
+/** {@link runWorkRelease} against an explicit manager. */
+export async function releaseWork(stateManager: StateManager, options: WorkReleaseOptions): Promise<WorkReleaseOutput> {
+  const selector = releaseSelector(options);
+  const recordedPR = externalPR(stateManager, options.pr);
+  const nowMs = Date.now();
+  const apply = (): string[] => {
+    if (recordedPR) stateManager.recordNewPR(recordedPR, nowMs);
+    return selector ? stateManager.releaseWorkClaims(selector) : [];
+  };
+  const released = apply();
+  // A conflict re-applies on the refreshed state, so another host's records are kept.
+  const isChanged = recordedPR !== undefined || released.length > 0;
+  const gistSyncWarning = isChanged ? await maybeCheckpoint(stateManager, MODULE, apply) : null;
+  return { released, ...(recordedPR && { recordedPR }), ...(gistSyncWarning && { gistSyncWarning }) };
+}
+
+/** The `--pr` URL to record, validated; undefined when none was given or it is to the user's own repo (never counted). */
+function externalPR(stateManager: StateManager, pr: string | undefined): string | undefined {
+  if (pr === undefined) return undefined;
+  validateUrl(pr);
+  validateGitHubUrl(pr, PR_URL_PATTERN, 'PR');
+  const login = stateManager.getState().config.githubUsername;
+  const owner = pr.split('/', 4)[3];
+  return login && isOwnRepo(owner, login) ? undefined : pr;
 }
 
 /**
