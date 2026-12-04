@@ -599,35 +599,103 @@ export function checkCommitRules(facts: PreflightFacts): PreflightCheck {
 }
 
 /**
- * A title opening with a work-in-progress marker: `WIP` as a word (`WIP:`, `WIP -`, `wip(scope):`), `[WIP]`,
- * `(WIP)`, `[Draft]`, `Draft:` or a construction sign. Only these: a prefix a repo's own template asks for is left alone.
+ * A title opening with a work-in-progress marker. Only these: a prefix a repo's own template asks for is left
+ * alone, and a word that merely starts with "wip" (`WIP limit for kanban columns`, `wip-tracker:`, `WIP.js`)
+ * is not one. Bare `WIP` followed by a space is a marker only before a conventional-commit prefix
+ * (`WIP fix: x`) or with nothing after it; otherwise it reads as a word.
  */
-const WIP_TITLE = /^\s*(?:\u{1F6A7}|wip\b|[[(]\s*(?:wip|draft)\s*[\])]|draft\s*:)/iu;
+const WIP_MARKERS: readonly RegExp[] = [
+  /^\u{1F6A7}/u,
+  // `[WIP]`, `(WIP)`, `[Draft]`, `(Draft)`.
+  /^[[(]\s*(?:wip|draft)\s*[\])]/i,
+  /^draft\s*:/i,
+  // `WIP:`, `WIP - x`, `wip(scope):`, a lone `WIP`.
+  /^wip(?:\s*:|\s+-\s|\(|\s*$)/i,
+  // `WIP fix: x`, `WIP feat(parser)!: x`.
+  /^wip\s+[a-z]+(?:\([^)\n]*\))?!?:/i,
+];
+
+function hasWipMarker(title: string): boolean {
+  const trimmed = title.trim();
+  return WIP_MARKERS.some((marker) => marker.test(trimmed));
+}
+
+const HEADING_LINE = /^#{1,6}(?:\s|$)/;
 /** Lines a PR template brings rather than a description of the change, tested on the trimmed line. */
 const TEMPLATE_LINES: readonly RegExp[] = [
-  /^#{1,6}(?:\s|$)/,
+  HEADING_LINE,
   /^>?\s*(?:[-*+]|\d{1,9}[.)])\s+\[[ x]\]/i,
   // A bold pseudo-heading, optionally followed by a parenthetical: `**What kind of change is this?** (pick one)`.
   /^(?:\*\*[^*\n]+\*\*|__[^_\n]+__)(?: ?\([^)\n]*\))?$/,
 ];
-const SETEXT_UNDERLINE = /^(?:=+|-+)$/;
-const FENCE = /^(?:`{3}|~{3})/;
+/** A bold line that ends a sentence with `.` or `!` is a description written in bold, not a prompt. */
+const BOLD_SENTENCE = /[.!](?:\*\*|__)$/;
+/** A short label ending in a colon, bold or not: `Description:`, `**Description**:`, `**Description:**`. */
+const LABEL_LINE = /^(?:\*\*|__)?\p{L}[\p{L}\p{N} '&/-]{0,40}(?:\*\*|__)?:(?:\*\*|__)?$/u;
+// `=` of any length, or two or more `-`: a lone `-` is an empty bullet, not an underline.
+const SETEXT_UNDERLINE = /^(?:=+|-{2,})$/;
+/** A heading text line ends without sentence punctuation; a sentence above `---` is a sentence and a rule. */
+const SENTENCE_END = /[.!?]$/;
+const FENCE_MARKER = /^(?:`{3,}|~{3,})/;
 /** Images, links and HTML tags: their alt text, link text, URLs and attributes are not prose. */
 const IMAGE_OR_LINK = /!?\[[^[\]\n]*\]\([^()\n]*\)/g;
-const HTML_TAG = /<[^<>\n]*>/g;
+// A tag starts with a letter right after `<` or `</`, so `a < b and c > d` is prose.
+const HTML_TAG = /<\/?[a-z][\w-]*(?:\s[^<>\n]*)?>/gi;
 
 function isTemplateLine(line: string, next: string | undefined, templateLines: ReadonlySet<string>): boolean {
   if (templateLines.has(line) || SETEXT_UNDERLINE.test(line)) return true;
   // The text line of a setext heading (`Description` over `---`).
-  if (line !== '' && next !== undefined && SETEXT_UNDERLINE.test(next)) return true;
+  if (next !== undefined && line !== '' && !SENTENCE_END.test(line) && SETEXT_UNDERLINE.test(next)) return true;
+  if (BOLD_SENTENCE.test(line)) return false;
   return TEMPLATE_LINES.some((pattern) => pattern.test(line));
+}
+
+interface Fence {
+  marker: string;
+  /** Nothing after the marker: only such a line can close a fence. */
+  isBare: boolean;
+}
+
+/** The fence a line opens or closes, or null. A backtick run with a backtick after it is an inline span, not a fence. */
+function fenceOf(line: string): Fence | null {
+  const marker = FENCE_MARKER.exec(line)?.[0];
+  if (marker === undefined) return null;
+  const info = line.slice(marker.length);
+  if (marker.startsWith('`') && info.includes('`')) return null;
+  return { marker, isBare: info.trim() === '' };
+}
+
+type OpenFence = { index: number; marker: string } | undefined;
+
+/** The open fence after `fence` at `index`; a close marks every line from the opener to here in `fenced`. */
+function advanceFence(open: OpenFence, fence: Fence, index: number, fenced: Set<number>): OpenFence {
+  if (open === undefined) return { index, marker: fence.marker };
+  const isCloser = fence.isBare && fence.marker[0] === open.marker[0] && fence.marker.length >= open.marker.length;
+  if (!isCloser) return open;
+  for (let at = open.index; at <= index; at++) fenced.add(at);
+  return undefined;
+}
+
+/**
+ * Indexes of lines inside closed fences, fence lines included. A fence closes
+ * on the same character with at least the same length and nothing after it;
+ * one that never closes is text, so it cannot hide what follows.
+ */
+function fencedLines(lines: readonly string[]): Set<number> {
+  const fenced = new Set<number>();
+  let open: OpenFence;
+  for (const [index, line] of lines.entries()) {
+    const fence = fenceOf(line);
+    if (fence) open = advanceFence(open, fence, index, fenced);
+  }
+  return fenced;
 }
 
 /**
  * The body without what a template brings: HTML comments first (a comment's
  * closer may sit on a template line), then fenced code, lines that appear in
- * the repo's template, headings, checklists and bold pseudo-headings, then
- * images, links and tags.
+ * the repo's template, headings, checklists, bold pseudo-headings and labels
+ * over empty sections, then images, links and tags.
  */
 function bodyProse(body: string, template: string | null): string {
   const templateLines = new Set((template ?? '').split('\n').map((line) => line.trim()));
@@ -636,16 +704,26 @@ function bodyProse(body: string, template: string | null): string {
     .replaceAll(HTML_COMMENT, ' ')
     .split('\n')
     .map((line) => line.trim());
-  const kept: string[] = [];
-  let isInFence = false;
-  for (const [index, line] of lines.entries()) {
-    if (FENCE.test(line)) {
-      isInFence = !isInFence;
-      continue;
-    }
-    if (!isInFence && !isTemplateLine(line, lines[index + 1], templateLines)) kept.push(line);
-  }
+  const fenced = fencedLines(lines);
+  const dropped = lines.map(
+    (line, index) => fenced.has(index) || isTemplateLine(line, lines[index + 1], templateLines),
+  );
+  const kept = lines.filter((_, index) => !dropped[index] && !isEmptyLabel(lines, dropped, index));
   return kept.join('\n').replaceAll(IMAGE_OR_LINK, ' ').replaceAll(HTML_TAG, ' ');
+}
+
+/**
+ * A label line (`Description:`) with nothing after it up to the next heading
+ * but blank lines, dropped lines and other labels: a placeholder. A label
+ * followed by prose is kept, so its section's letters all count.
+ */
+function isEmptyLabel(lines: readonly string[], dropped: readonly boolean[], index: number): boolean {
+  if (!LABEL_LINE.test(lines[index])) return false;
+  for (let at = index + 1; at < lines.length; at++) {
+    if (HEADING_LINE.test(lines[at])) return true;
+    if (lines[at] !== '' && !dropped[at] && !LABEL_LINE.test(lines[at])) return false;
+  }
+  return true;
 }
 
 /**
@@ -669,7 +747,7 @@ export function checkPrDescription(facts: PreflightFacts): PreflightCheck {
       'empty description: the body has no prose beyond the template headings, comments and checklist; say what changed and why',
     );
   }
-  if (prTitle !== null && !facts.isDraft && WIP_TITLE.test(prTitle)) {
+  if (prTitle !== null && !facts.isDraft && hasWipMarker(prTitle)) {
     problems.push(
       'WIP title: the title starts with a work-in-progress marker and the PR is not a draft; drop the marker or open a draft',
     );
