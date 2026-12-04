@@ -9,6 +9,7 @@ import {
   checkDrift,
   checkHeadBranch,
   checkPrDescription,
+  checkPrLanguage,
   checkRepoCap,
   checkRepoPolicy,
   checkWorkingTree,
@@ -69,6 +70,7 @@ const READY: PreflightFacts = {
   prBody: null,
   prTitle: null,
   prTemplate: null,
+  repoScripts: null,
   isDraft: false,
   issueLabels: null,
   labelsError: null,
@@ -650,6 +652,58 @@ describe('checkPrDescription (#1910)', () => {
   });
 });
 
+describe('checkPrLanguage (#1909)', () => {
+  const ENGLISH = { scripts: ['Latin'] as const, isDefault: false };
+  const CHINESE = { scripts: ['Han/Kana'] as const, isDefault: false };
+  const CHINESE_BODY =
+    '## 描述\n\n修复了解析器在输入为空时崩溃的问题。现在空输入会返回一个空列表，并补充了对应的单元测试。\n\nFixes #7';
+
+  it('denies a Chinese PR body for an English repo and names the mismatch', () => {
+    const result = checkPrLanguage({
+      ...READY,
+      prTitle: 'fix: handle blank input',
+      prBody: CHINESE_BODY,
+      repoScripts: ENGLISH,
+    });
+    expect(result.status).toBe('fail');
+    expect(result.summary).toContain('language mismatch: up/proj writes in Latin script');
+    expect(result.summary).toContain('is in Han/Kana script');
+    expect(result.summary).toContain('修复了解析器');
+  });
+
+  it('passes an English body that quotes a non-English log line', () => {
+    const prBody = [
+      'The parser crashed on blank input. The upstream log printed:',
+      '',
+      '> 错误：输入为空，无法解析配置文件',
+      '',
+      '```',
+      'Ошибка: пустой ввод',
+      '```',
+      '',
+      'It now returns an empty list, and a unit test covers the case.',
+    ].join('\n');
+    expect(checkPrLanguage({ ...READY, prBody, repoScripts: ENGLISH }).status).toBe('pass');
+  });
+
+  it('passes a Chinese body for a Chinese repo', () => {
+    expect(checkPrLanguage({ ...READY, prBody: CHINESE_BODY, repoScripts: CHINESE }).status).toBe('pass');
+  });
+
+  it('says when it assumed English because the docs were not read', () => {
+    const result = checkPrLanguage({ ...READY, prBody: 'The parser now handles blank input.', repoScripts: null });
+    expect(result.status).toBe('pass');
+    expect(result.summary).toContain('assumed');
+    const denied = checkPrLanguage({ ...READY, prBody: CHINESE_BODY, repoScripts: null });
+    expect(denied.status).toBe('fail');
+    expect(denied.summary).toContain('assumed: its README and CONTRIBUTING could not be read');
+  });
+
+  it('is skipped when neither title nor body is staged', () => {
+    expect(checkPrLanguage(READY).status).toBe('skipped');
+  });
+});
+
 describe('runPreflightChecks', () => {
   it('runs every check in order with unique ids', () => {
     const { verdict, checks } = runPreflightChecks(READY);
@@ -664,6 +718,7 @@ describe('runPreflightChecks', () => {
       'repo-policy',
       'commit-rules',
       'pr-description',
+      'pr-language',
     ]);
     expect(checks).toHaveLength(PREFLIGHT_CHECKS.length);
   });
@@ -677,6 +732,7 @@ describe('runPreflightChecks', () => {
       'repo-cap',
       'commit-rules',
       'pr-description',
+      'pr-language',
     ]);
   });
 

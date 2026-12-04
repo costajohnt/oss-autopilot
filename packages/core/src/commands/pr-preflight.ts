@@ -40,6 +40,7 @@ import { effectivePolicy } from '../core/repo-policy.js';
 import { isFirstInRepo } from '../core/pick-snapshot.js';
 import { BRANCH_NAME_PATTERN, ISSUE_URL_PATTERN, validateGitHubUrl, validateUrl } from './validation.js';
 import { readDraft } from './draft.js';
+import { readRepoScripts, type RepoScripts } from '../core/prose-script.js';
 
 export interface PrPreflightOptions {
   /** Local clone or worktree; defaults to the current directory. */
@@ -158,7 +159,16 @@ async function fetchGitHubFacts(
 type TargetFacts = Pick<PreflightFacts, 'repo' | 'remote' | 'remoteRepo' | 'issueUrl'>;
 type NetworkFacts = Pick<
   PreflightFacts,
-  'networkSkip' | 'github' | 'issue' | 'cap' | 'githubError' | 'issueError' | 'capError' | 'issueLabels' | 'labelsError'
+  | 'networkSkip'
+  | 'github'
+  | 'issue'
+  | 'cap'
+  | 'githubError'
+  | 'issueError'
+  | 'capError'
+  | 'issueLabels'
+  | 'labelsError'
+  | 'repoScripts'
 >;
 
 function offline(networkSkip: string): NetworkFacts {
@@ -172,6 +182,7 @@ function offline(networkSkip: string): NetworkFacts {
     capError: null,
     issueLabels: null,
     labelsError: null,
+    repoScripts: null,
   };
 }
 
@@ -196,6 +207,17 @@ async function attempt<T>(read: () => Promise<T>): Promise<Attempt<T>> {
     if (err instanceof ValidationError) throw err;
     return { value: null, error: errorMessage(err).split('\n', 1)[0] };
   }
+}
+
+/** The repo's language, read only when there is staged text to compare it with (#1909). Never throws. */
+async function repoScriptsFor(
+  octokit: Octokit,
+  repo: string,
+  options: PrPreflightOptions,
+): Promise<RepoScripts | null> {
+  if (options.titleFile === undefined && options.bodyFile === undefined) return null;
+  const { owner, repo: name } = splitRepo(repo);
+  return readRepoScripts(octokit, owner, name);
 }
 
 async function gatherNetworkFacts(
@@ -230,6 +252,7 @@ async function gatherNetworkFacts(
     capError: cap.error,
     issueLabels: labels.value,
     labelsError: labels.error,
+    repoScripts: await repoScriptsFor(octokit, repo, options),
   };
 }
 

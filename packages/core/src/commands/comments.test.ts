@@ -901,3 +901,56 @@ describe('runClaim edge arms (#2003)', () => {
     });
   });
 });
+
+describe('the repo-language gate on post and claim (#1909)', () => {
+  const ENGLISH_README =
+    '# Parser\n\nA small parser for configuration files. It reads YAML and TOML and reports errors with line numbers.\n';
+  const CHINESE = '感谢维护者的耐心审查。我已经按照建议修改了解析器，现在空输入会返回一个空列表。';
+
+  function octokitFor(repo: string) {
+    const createComment = vi
+      .fn()
+      .mockResolvedValue({ data: { html_url: `https://github.com/owner/${repo}/issues/10#c1` } });
+    const octokit = {
+      repos: {
+        getReadme: vi.fn().mockResolvedValue({
+          // eslint-disable-next-line unicorn/prefer-uint8array-base64 -- Uint8Array#toBase64 is not in Node 22, which CI runs
+          data: { content: Buffer.from(ENGLISH_README).toString('base64') },
+          headers: {},
+        }),
+        getContent: vi.fn().mockRejectedValue(Object.assign(new Error('Not Found'), { status: 404 })),
+      },
+      issues: { createComment, get: vi.fn().mockResolvedValue({ data: { title: 'Fix it', labels: [] } }) },
+    };
+    mockRequireGitHubToken.mockReturnValue('ghp_test123');
+    mockGetOctokit.mockReturnValue(octokit as never);
+    return createComment;
+  }
+
+  it('post refuses a Chinese comment to an English repo before any GitHub write', async () => {
+    mockParseGitHubUrl.mockReturnValue({ owner: 'owner', repo: 'en-post', number: 42, type: 'pull' });
+    const createComment = octokitFor('en-post');
+
+    await expect(runPost({ url: TEST_PR_URL, message: CHINESE })).rejects.toThrow(
+      /language mismatch: owner\/en-post writes in Latin script, but \d+% of this text's prose is in Han\/Kana script/,
+    );
+    expect(createComment).not.toHaveBeenCalled();
+  });
+
+  it('post sends an English comment to the same repo', async () => {
+    mockParseGitHubUrl.mockReturnValue({ owner: 'owner', repo: 'en-post-ok', number: 42, type: 'pull' });
+    const createComment = octokitFor('en-post-ok');
+
+    await runPost({ url: TEST_PR_URL, message: 'Thanks for the review, the parser now returns an empty list.' });
+
+    expect(createComment).toHaveBeenCalledTimes(1);
+  });
+
+  it('claim refuses a Chinese claim message to an English repo before any GitHub write', async () => {
+    mockParseGitHubUrl.mockReturnValue({ owner: 'owner', repo: 'en-claim', number: 10, type: 'issues' });
+    const createComment = octokitFor('en-claim');
+
+    await expect(runClaim({ issueUrl: TEST_ISSUE_URL, message: CHINESE })).rejects.toThrow(/language mismatch/);
+    expect(createComment).not.toHaveBeenCalled();
+  });
+});

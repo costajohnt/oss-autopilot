@@ -143,6 +143,9 @@ The draft protocol, "Before drafting a comment" and "Approval to post" live in [
 
 # Post a comment to an issue or PR, from an approved draft file (see workflows/draft-files.md).
 # Never pass the message as a shell argument: backticks and $(...) in it would run as commands (#1930).
+# post and claim refuse, before writing, text whose prose is mostly in another script than the repo's README and
+# CONTRIBUTING (English when they cannot be read), naming the scripts and the lines (#1909). A script check: it
+# tells Chinese from English, not Spanish from English. Rewrite the draft in the repo's language; never translate silently.
 <prefix> post <url> --body-file "<draft-path>" --expect-sha256 <sha256> --json
 
 # Move a PR between states (attention/waiting set a status override until
@@ -185,6 +188,7 @@ The draft protocol, "Before drafting a comment" and "Approval to post" live in [
 # disclosure-required repo needs. --title-file: the staged title, which fails with a WIP marker unless --draft.
 # --template-file: the repo's PR template; body lines copied from it do not count as a description.
 # pr-description comes back skipped without --title-file and --body-file: the gate did not run.
+# pr-language fails when the staged title and body are mostly in another script than the repo's docs (#1909).
 <prefix> pr-preflight [issue-url-or-number] [--dir <path>] [--base <branch>] [--fetch] [--local] [--title-file "<draft-path>"] [--body-file "<draft-path>"] [--template-file "<draft-path>"] [--draft] --json
 
 # Compute the fresh repo health rubric (1–10 rubricScore + verdict) for owner/repo;

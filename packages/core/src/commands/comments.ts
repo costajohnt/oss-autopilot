@@ -7,6 +7,7 @@ import { getStateManager, getOctokit, parseGitHubUrl, requireGitHubToken, maybeC
 import { wrapUntrustedContent } from '../core/untrusted-content.js';
 import { ValidationError, assertAttended, isRateLimitOrAuthError } from '../core/errors.js';
 import { warn } from '../core/logger.js';
+import { assertRepoScript } from '../core/prose-script.js';
 
 const MODULE = 'comments';
 import { paginateAllDetailed } from '../core/pagination.js';
@@ -234,6 +235,7 @@ export async function runPost(options: PostOptions): Promise<PostOutput> {
 
   const { owner, repo, number } = parsed;
   const octokit = getOctokit(token);
+  await assertRepoScript(octokit, owner, repo, options.message);
 
   const { data: comment } = await octokit.issues.createComment({
     owner,
@@ -281,6 +283,7 @@ export async function runClaim(options: ClaimOptions): Promise<ClaimOutput> {
   const { owner, repo, number } = parsed;
 
   const octokit = getOctokit(token);
+  await assertRepoScript(octokit, owner, repo, message);
 
   // Fetch the real issue title + labels so the tracked entry has useful metadata
   // rather than a permanent "(claimed)" placeholder that never gets backfilled
