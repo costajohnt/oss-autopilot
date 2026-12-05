@@ -937,6 +937,18 @@ export const PrPreflightOutputSchema = z.object({
   checks: z.array(PrPreflightCheckSchema),
 });
 
+/** `pr-create` (#2085): the PR it opened and the preflight checks it passed. */
+export const PrCreateOutputSchema = z.object({
+  prUrl: z.string(),
+  number: z.number().int().positive(),
+  repo: z.string(),
+  base: z.string(),
+  head: z.string(),
+  draft: z.boolean(),
+  verdict: z.enum(['pass', 'warn']),
+  checks: z.array(PrPreflightCheckSchema),
+});
+
 const ForkOwnBranchSchema = z.object({ name: z.string(), prStates: z.array(z.string()) });
 const ForkStringsSchema = z.array(z.string());
 

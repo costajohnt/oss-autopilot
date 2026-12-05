@@ -24,6 +24,7 @@ const EXPECTED_TOOLS = [
   'comments',
   'post',
   'claim',
+  'pr-create',
   'config',
   'init',
   'setup',
@@ -78,6 +79,7 @@ const EXPECTED_ANNOTATIONS: Record<(typeof EXPECTED_TOOLS)[number], Record<strin
   comments: READ,
   post: GITHUB,
   claim: GITHUB,
+  'pr-create': GITHUB,
   config: { readOnlyHint: false, idempotentHint: true },
   init: LOCAL,
   setup: LOCAL,
@@ -145,8 +147,8 @@ describe('MCP tool registrations', () => {
     await client.close();
   });
 
-  it('registers exactly 38 tools', () => {
-    expect(tools).toHaveLength(38);
+  it('registers exactly 39 tools', () => {
+    expect(tools).toHaveLength(39);
   });
 
   it('exposes fork-prune as a dry run with no arguments, so nothing over MCP reaches --apply (#1912)', () => {
@@ -239,19 +241,19 @@ describe('MCP tool registrations', () => {
 
     it('only the GitHub writers are marked destructive and open-world', () => {
       const writers = tools.filter((t) => t.annotations?.destructiveHint && t.annotations.openWorldHint);
-      expect(new Set(writers.map((t) => t.name))).toEqual(new Set(['post', 'claim']));
+      expect(new Set(writers.map((t) => t.name))).toEqual(new Set(['post', 'claim', 'pr-create']));
     });
 
     // #1053 — tools that post public content under the user's identity must
     // carry destructiveHint: true so MCP clients flag them for confirmation,
     // and the description must warn the LLM that the action is irreversible.
-    it.each(['post', 'claim'])('destructive tool "%s" has destructiveHint: true', (name) => {
+    it.each(['post', 'claim', 'pr-create'])('destructive tool "%s" has destructiveHint: true', (name) => {
       const tool = tools.find((t) => t.name === name);
       expect(tool).toBeDefined();
       expect((tool!.annotations as Record<string, unknown>).destructiveHint).toBe(true);
     });
 
-    it.each(['post', 'claim'])('destructive tool "%s" description warns about irreversibility', (name) => {
+    it.each(['post', 'claim', 'pr-create'])('destructive tool "%s" description warns about irreversibility', (name) => {
       const tool = tools.find((t) => t.name === name);
       expect(tool!.description).toMatch(/irreversible/i);
     });

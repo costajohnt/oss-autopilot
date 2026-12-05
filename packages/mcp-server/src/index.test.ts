@@ -260,7 +260,7 @@ describe('MCP server stdio transport', { timeout: 30_000 }, () => {
   it('lists tools via stdio', async () => {
     client = await createStdioClient();
     const { tools } = await client.listTools();
-    expect(tools.length).toBe(38);
+    expect(tools.length).toBe(39);
     expect(tools.some((t) => t.name === 'daily')).toBe(true);
     expect(tools.some((t) => t.name === 'compliance-score')).toBe(true);
     expect(tools.some((t) => t.name === 'repo-vet')).toBe(true);
@@ -447,6 +447,7 @@ describe('approval gate over the HTTP transport (#2054)', { timeout: 30_000 }, (
   const WRITERS: Array<[name: string, args: Record<string, unknown>, cli: string]> = [
     ['post', { url: ISSUE, message: 'Thanks, fixed in the last push.' }, 'oss-autopilot post '],
     ['claim', { issueUrl: ISSUE }, 'oss-autopilot claim '],
+    ['pr-create', { dir: '/work/wt', head: 'me:fix', title: 'fix: x', body: 'Fixes #1.' }, 'oss-autopilot pr-create '],
     ['guidelines-store', { repo: 'owner/repo', content: 'be nice', reviewed: true }, 'oss-autopilot guidelines store '],
     ['guidelines-reset', { repo: 'owner/repo' }, 'oss-autopilot guidelines reset '],
   ];

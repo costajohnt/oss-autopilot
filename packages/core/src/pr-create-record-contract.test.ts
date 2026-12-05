@@ -1,5 +1,5 @@
 /**
- * CI gate (#1911): every `gh pr create` a prompt file runs is followed, in
+ * CI gate (#1911): every `pr-create` (#2085) a prompt file runs is followed, in
  * the same section (before the next markdown heading), by `work release ...
  * --pr`, which records the new PR so the pacing caps count it before the next
  * `daily` run. Creates in one section are alternatives (ready or draft) and
@@ -7,7 +7,7 @@
  * own.
  *
  * Limit: a text scan. It sees a command line that starts with
- * `gh pr create` (as in a fenced block). It does not see `gh pr new`, an API
+ * `node .../cli.bundle.cjs pr-create` or `gh pr create` (as in a fenced block). It does not see `gh pr new`, an API
  * call that opens a PR, or a command built in a variable.
  */
 import { describe, it, expect } from 'vitest';
@@ -17,7 +17,7 @@ import path from 'node:path';
 const REPO_ROOT = path.resolve(__dirname, '../../..');
 const PROMPT_DIRS = ['commands', 'workflows', 'agents', 'skills'];
 
-const PR_CREATE = /^\s*gh pr create\b/;
+const PR_CREATE = /^\s*(?:gh pr create|node \S*cli\.bundle\.cjs"? pr-create)\b/;
 const RECORD = /\bwork release\b[^\n]*--pr\b/;
 const HEADING = /^#{1,6} /;
 
@@ -66,7 +66,7 @@ describe('a PR the prompt layer opens is recorded for the pacing caps (#1911)', 
     expect(unrecordedCreates(twoSections)).toEqual(['gh pr create --fill']);
   });
 
-  it('every prompt file that runs gh pr create records the PR afterwards', () => {
+  it('every prompt file that creates a PR records it afterwards', () => {
     const missing = PROMPT_FILES.flatMap((file) =>
       unrecordedCreates(fs.readFileSync(path.join(REPO_ROOT, file), 'utf8')).map((line) => `${file}: ${line.trim()}`),
     );

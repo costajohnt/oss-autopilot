@@ -38,6 +38,19 @@ interface PrPreflightCliOptions {
   allowScriptMismatch?: boolean;
 }
 
+/** Options commander parses for `pr-create`. */
+interface PrCreateCliOptions {
+  json?: boolean;
+  dir?: string;
+  base?: string;
+  head: string;
+  titleFile: string;
+  bodyFile: string;
+  templateFile?: string;
+  draft?: boolean;
+  allowScriptMismatch?: boolean;
+}
+
 /** Options commander parses for `policy set`. */
 interface PolicySetCliOptions {
   json?: boolean;
@@ -1975,6 +1988,48 @@ export const commands: CLICommandDef[] = [
             return data;
           };
           await executeAction(options, run, printPrPreflight, PrPreflightOutputSchema);
+        });
+    },
+  },
+
+  // ── PR Create (#2085) ───────────────────────────────────────────────
+  {
+    name: 'pr-create',
+    register(program) {
+      program
+        .command('pr-create [issue]')
+        .description(
+          'Run the PR preflight checks on the staged title and body, then open the PR with exactly that title, body and draft value; nothing is created on a failed check',
+        )
+        .requiredOption('--head <head>', 'The PR head: <fork-owner>:<branch>, or <branch> in the same repo')
+        .requiredOption('--title-file <path>', 'Staged PR title (a file in the draft directory)')
+        .requiredOption('--body-file <path>', 'Staged PR body (a file in the draft directory)')
+        .option(
+          '--template-file <path>',
+          "The repo's PR template (a file in the draft directory); body lines copied from it are not a description",
+        )
+        .option('--dir <path>', 'Local clone or worktree with the head branch checked out (default: current directory)')
+        .option('--base <branch>', 'Branch the PR will target (default: the upstream default branch)')
+        .option('--draft', 'Open the PR as a draft, which may keep a WIP title')
+        .option('--allow-script-mismatch', ALLOW_SCRIPT_MISMATCH_HELP)
+        .option('--json', 'Output as JSON')
+        .action(async (issue: string | undefined, options: PrCreateCliOptions) => {
+          const { PrCreateOutputSchema } = await import('./formatters/json.js');
+          const { runPrCreate, printPrCreate } = await import('./commands/pr-create.js');
+          const { readDraft } = await import('./commands/draft.js');
+          const run = async () =>
+            runPrCreate({
+              issue,
+              dir: options.dir,
+              base: options.base,
+              head: options.head,
+              title: readDraft(options.titleFile).content,
+              body: readDraft(options.bodyFile).content,
+              template: options.templateFile === undefined ? undefined : readDraft(options.templateFile).content,
+              draft: options.draft === true,
+              allowScriptMismatch: options.allowScriptMismatch === true,
+            });
+          await executeAction(options, run, printPrCreate, PrCreateOutputSchema);
         });
     },
   },

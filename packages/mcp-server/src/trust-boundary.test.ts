@@ -13,20 +13,21 @@ import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import { Client, InMemoryTransport, StreamableHTTPClientTransport } from '@modelcontextprotocol/client';
 import { createMcpHandler, createRequestStateCodec } from '@modelcontextprotocol/server';
 
-const { mockRunPost, mockRunClaim, mockRunGuidelinesStore, mockRunGuidelinesReset, mockRunVetList } = vi.hoisted(
-  () => ({
+const { mockRunPost, mockRunClaim, mockRunPrCreate, mockRunGuidelinesStore, mockRunGuidelinesReset, mockRunVetList } =
+  vi.hoisted(() => ({
     mockRunPost: vi.fn(),
     mockRunClaim: vi.fn(),
+    mockRunPrCreate: vi.fn(),
     mockRunGuidelinesStore: vi.fn(),
     mockRunGuidelinesReset: vi.fn(),
     mockRunVetList: vi.fn(),
-  }),
-);
+  }));
 
 vi.mock('@oss-autopilot/core/commands', async (importOriginal) => ({
   ...(await importOriginal<typeof import('@oss-autopilot/core/commands')>()),
   runPost: mockRunPost,
   runClaim: mockRunClaim,
+  runPrCreate: mockRunPrCreate,
   runGuidelinesStore: mockRunGuidelinesStore,
   runGuidelinesReset: mockRunGuidelinesReset,
   runVetList: mockRunVetList,
@@ -94,6 +95,7 @@ const config = () => getStateManager().getState().config;
 beforeEach(() => {
   mockRunPost.mockReset().mockResolvedValue({ commentUrl: 'https://github.com/owner/repo/issues/1#c1', url: ISSUE });
   mockRunClaim.mockReset().mockResolvedValue({ commentUrl: 'https://github.com/owner/repo/issues/1#c2' });
+  mockRunPrCreate.mockReset().mockResolvedValue({ prUrl: 'https://github.com/owner/repo/pull/2', number: 2 });
   mockRunGuidelinesStore.mockReset().mockResolvedValue({ repo: 'owner/repo', byteSize: 7, stored: true });
   mockRunGuidelinesReset.mockReset().mockResolvedValue({ repo: 'owner/repo', deleted: true });
   mockRunVetList.mockReset().mockResolvedValue({ results: [], summary: {} });
@@ -374,6 +376,12 @@ describe('user approval before a GitHub write (#1936)', () => {
       shows: [ISSUE, "Hi! I'd like to work on this issue. Could you assign it to me?"],
       cli: 'oss-autopilot claim ',
     },
+    'pr-create': {
+      args: { dir: '/work/wt', head: 'me:fix', title: 'fix: handle empty input', body: 'Fixes #1.', draft: true },
+      run: mockRunPrCreate,
+      shows: ['me:fix', 'draft', 'fix: handle empty input', 'Fixes #1.'],
+      cli: 'oss-autopilot pr-create ',
+    },
     'guidelines-store': {
       args: { repo: 'owner/repo', content: 'be nice', reviewed: true },
       run: mockRunGuidelinesStore,
@@ -409,6 +417,7 @@ describe('user approval before a GitHub write (#1936)', () => {
   it.each([
     ['post', 'Send this under my GitHub account'],
     ['claim', 'Send this under my GitHub account'],
+    ['pr-create', 'Send this under my GitHub account'],
     ['guidelines-store', 'Store these guidelines for this repo'],
     ['guidelines-reset', 'Delete the stored guidelines for this repo'],
   ])('%s labels the checkbox with what it allows', async (name, label) => {

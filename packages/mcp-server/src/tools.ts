@@ -29,6 +29,7 @@ import {
   runPost,
   runClaim,
   DEFAULT_CLAIM_MESSAGE,
+  runPrCreate,
   runConfig,
   runInit,
   runSetup,
@@ -770,6 +771,40 @@ export function registerTools(server: McpServer): void {
         return `Claim ${args.issueUrl} by posting this comment under your GitHub account?\n\n${framed('comment', message)}`;
       },
       wrapTool(runClaim),
+    ),
+  );
+
+  // pr-create — Open a PR after the preflight checks (#2085: destructive; opens a PR under the user's identity)
+  server.registerTool(
+    'pr-create',
+    {
+      description:
+        "Open a pull request after running the PR preflight checks on this exact title and body. WARNING: opens a public PR under the authenticated user's identity. Irreversible (the PR can only be closed, not un-opened). Do not call without explicit user confirmation. Nothing is created when a check fails; the error names the failed checks. The server shows the user the title and body and creates the PR only after they approve; refused when the host cannot show that form, and in unattended runs.",
+      inputSchema: z.object({
+        dir: z.string().min(1).describe('Local clone or worktree with the head branch checked out'),
+        issue: z.string().optional().describe('Issue URL, or an issue number in the upstream repository'),
+        base: z.string().optional().describe('Branch the PR targets (default: the upstream default branch)'),
+        head: z.string().min(1).describe('The PR head: <fork-owner>:<branch>, or <branch> in the same repo'),
+        title: z.string().min(1).describe('The PR title'),
+        body: z.string().describe('The PR body'),
+        template: z
+          .string()
+          .optional()
+          .describe("The repo's PR template; body lines copied from it are not a description"),
+        draft: z.boolean().optional().describe('Open the PR as a draft, which may keep a WIP title'),
+      }),
+      annotations: { readOnlyHint: false, destructiveHint: true, openWorldHint: true },
+    },
+    requireApproval(
+      hostCapabilities,
+      'create a pull request',
+      'oss-autopilot pr-create --head <head> --title-file <path> --body-file <path> [--draft]',
+      (args: { head: string; title: string; body: string; draft?: boolean }) =>
+        `Open this ${args.draft === true ? 'draft ' : ''}pull request from ${args.head} under your GitHub account?\n\n` +
+        `${framed('title', args.title)}\n\n${framed('body', args.body)}`,
+      wrapTool((args: Omit<Parameters<typeof runPrCreate>[0], 'draft'> & { draft?: boolean }) =>
+        runPrCreate({ ...args, draft: args.draft === true }),
+      ),
     ),
   );
 

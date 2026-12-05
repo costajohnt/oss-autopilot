@@ -612,7 +612,7 @@ Options:
 3. "Not yet" — "Leave the pushed branch in place; I'll open the PR manually"
 ```
 
-**"Not yet":** Report: "Branch `{branchName}` is pushed to origin but no PR was created. Open one manually when ready via the GitHub UI or `gh pr create`." Return to the core router.
+**"Not yet":** Report: "Branch `{branchName}` is pushed to origin but no PR was created. Open one when ready by re-running `/oss`, which comes back to this step, or via the GitHub UI." Return to the core router.
 
 **Always include `--head`** to handle both fork-based and same-repo workflows. The `--head` flag is harmless for same-repo PRs and required for fork-based PRs:
 
@@ -621,22 +621,24 @@ forkOwner=$(gh repo view --json owner --jq '.owner.login')
 branch=$(git branch --show-current)
 ```
 
-**If `$forkOwner` is empty** (e.g., `gh` not authenticated, network error): fall back to parsing the remote URL: `forkOwner=$(git remote get-url origin | sed -n 's|.*github.com[:/]\([^/]*\)/.*|\1|p')`. If still empty, ask the user to provide their fork owner name manually. **If `$branch` is empty** (detached HEAD state, e.g., during a rebase or in CI): report "Cannot create a PR from a detached HEAD. Please check out a named branch first." Do NOT run `gh pr create` with an empty `$forkOwner` or `$branch`.
+**If `$forkOwner` is empty** (e.g., `gh` not authenticated, network error): fall back to parsing the remote URL: `forkOwner=$(git remote get-url origin | sed -n 's|.*github.com[:/]\([^/]*\)/.*|\1|p')`. If still empty, ask the user to provide their fork owner name manually. **If `$branch` is empty** (detached HEAD state, e.g., during a rebase or in CI): report "Cannot create a PR from a detached HEAD. Please check out a named branch first." Do NOT run `pr-create` with an empty `$forkOwner` or `$branch`.
+
+`pr-create` runs the preflight checks of "2. Preflight Gate" again on the staged files, with the title and body always checked, and creates the PR only when none fails, with exactly the title, body and draft value it checked. Never create the PR any other way. Leave out `--template-file "<pr-template-path>"` when the repo has no template, and the issue URL when there is no issue, as in step 2.
 
 **If user chose "Create as ready for review":**
 ```bash
-gh pr create --title "$(cat "<pr-title-path>")" --body-file "<pr-body-path>" --repo {upstream-repo} --head "$forkOwner:$branch"
+node "${CLAUDE_PLUGIN_ROOT}/packages/core/dist/cli.bundle.cjs" pr-create "{issueContext.url}" --head "$forkOwner:$branch" --title-file "<pr-title-path>" --body-file "<pr-body-path>" --template-file "<pr-template-path>" --json
 ```
 
 **If user chose "Create as draft":**
 ```bash
-gh pr create --draft --title "$(cat "<pr-title-path>")" --body-file "<pr-body-path>" --repo {upstream-repo} --head "$forkOwner:$branch"
+node "${CLAUDE_PLUGIN_ROOT}/packages/core/dist/cli.bundle.cjs" pr-create "{issueContext.url}" --draft --head "$forkOwner:$branch" --title-file "<pr-title-path>" --body-file "<pr-body-path>" --template-file "<pr-template-path>" --json
 ```
 
-**If `gh pr create` succeeds**, store in session context:
-- `prNumber` — the PR number returned
-- `prUrl` — the PR URL returned
-- `baseBranch` — the base branch name (from the PR creation output or `gh repo view --json defaultBranchRef`)
+**If `pr-create` succeeds**, store in session context:
+- `prNumber` — `data.number`
+- `prUrl` — `data.prUrl`
+- `baseBranch` — `data.base`
 
 If created as ready:
 > "PR #{prNumber} created and ready for review: {prUrl}"
@@ -658,8 +660,9 @@ An empty `released` list is fine (the claim had expired or this was a foreground
 
 **→ Proceed to Step 9 (compliance check) below**
 
-**If `gh pr create` fails:**
-- Report the specific error (include stderr output)
+**If `pr-create` fails** (`success: false`):
+- An error that starts with `Preflight failed` names each failed check: nothing was created. Handle each one as in "2. Preflight Gate", then come back here.
+- Otherwise report the specific error
 - Offer options:
   1. "Retry" — re-run the command
   2. "Try the other PR type" — switch between draft/ready. Only offer this if the error indicates draft PRs are not supported (e.g., GitHub Enterprise). For auth/network errors, this option won't help — omit it.

@@ -71,6 +71,8 @@ export { runPost } from './comments.js';
 export { runForkPrune } from './fork-prune.js';
 /** Post a claim comment on a GitHub issue. */
 export { runClaim, DEFAULT_CLAIM_MESSAGE } from './comments.js';
+/** Run the PR preflight checks on the staged title and body, then open the PR (#2085). */
+export { runPrCreate } from './pr-create.js';
 
 // ── Configuration & Setup ───────────────────────────────────────────────────
 

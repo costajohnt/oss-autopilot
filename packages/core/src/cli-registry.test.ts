@@ -58,6 +58,7 @@ vi.mock('./formatters/json.js', () => ({
   PRTemplateOutputSchema: { name: 'PRTemplateOutputSchema' },
   RepoCapStatusSchema: { name: 'RepoCapStatusSchema' },
   PrPreflightOutputSchema: { name: 'PrPreflightOutputSchema' },
+  PrCreateOutputSchema: { name: 'PrCreateOutputSchema' },
   ParseIssueListOutputSchema: { name: 'ParseIssueListOutputSchema' },
   CheckIntegrationOutputSchema: { name: 'CheckIntegrationOutputSchema' },
   DetectFormattersOutputSchema: { name: 'DetectFormattersOutputSchema' },
@@ -226,6 +227,9 @@ vi.mock('./commands/pr-preflight.js', () => ({
   runPrPreflight: mockRunPrPreflight,
   printPrPreflight: mockPrintPrPreflight,
 }));
+const mockRunPrCreate = vi.fn();
+const mockPrintPrCreate = vi.fn();
+vi.mock('./commands/pr-create.js', () => ({ runPrCreate: mockRunPrCreate, printPrCreate: mockPrintPrCreate }));
 const mockRunPRTemplate = vi.fn();
 vi.mock('./commands/pr-template.js', () => ({ runPRTemplate: mockRunPRTemplate }));
 
@@ -289,10 +293,12 @@ vi.mock('./commands/guidelines.js', () => ({
 }));
 
 const mockReadApprovedDraft = vi.fn();
+const mockReadDraft = vi.fn();
 const mockRunDraftPath = vi.fn();
 const mockRunDraftShow = vi.fn();
 vi.mock('./commands/draft.js', () => ({
   readApprovedDraft: mockReadApprovedDraft,
+  readDraft: mockReadDraft,
   runDraftPath: mockRunDraftPath,
   runDraftShow: mockRunDraftShow,
 }));
@@ -316,6 +322,7 @@ import {
   OvernightPushPrepOutputSchema,
   ParseIssueListOutputSchema,
   PRTemplateOutputSchema,
+  PrCreateOutputSchema,
   PrPreflightOutputSchema,
   RepoCapStatusSchema,
   RepoVetOutputSchema,
@@ -2565,6 +2572,71 @@ describe('repo-cap command', () => {
     mockRunRepoCap.mockResolvedValue(data);
     await buildProgram('repo-cap').parseAsync(['node', 'cli', 'repo-cap', 'o/r', '--json']);
     expect(mockOutputJsonValidated).toHaveBeenCalledWith(RepoCapStatusSchema, data);
+  });
+});
+
+describe('pr-create command (#2085)', () => {
+  const data = { prUrl: 'https://github.com/o/r/pull/9', number: 9, draft: true, checks: [] };
+  const files: Record<string, string> = {
+    'title.txt': '[WIP] fix: x\n',
+    'body.md': 'Fixes #7.\n',
+    'tpl.md': '## Summary\n',
+  };
+
+  it('reads the staged files and passes their text, --head and --draft to runPrCreate', async () => {
+    mockReadDraft.mockImplementation((file: string) => ({ content: files[file] }));
+    mockRunPrCreate.mockResolvedValue(data);
+    const issue = 'https://github.com/o/r/issues/7';
+
+    await buildProgram('pr-create').parseAsync([
+      'node',
+      'cli',
+      'pr-create',
+      issue,
+      '--head',
+      'me:fix',
+      '--title-file',
+      'title.txt',
+      '--body-file',
+      'body.md',
+      '--template-file',
+      'tpl.md',
+      '--draft',
+      '--json',
+    ]);
+
+    expect(mockRunPrCreate).toHaveBeenCalledWith({
+      issue,
+      dir: undefined,
+      base: undefined,
+      head: 'me:fix',
+      title: '[WIP] fix: x\n',
+      body: 'Fixes #7.\n',
+      template: '## Summary\n',
+      draft: true,
+      allowScriptMismatch: false,
+    });
+    expect(mockOutputJsonValidated).toHaveBeenCalledWith(PrCreateOutputSchema, data);
+  });
+
+  it('defaults draft to false and leaves the template out', async () => {
+    mockReadDraft.mockImplementation((file: string) => ({ content: files[file] }));
+    mockRunPrCreate.mockResolvedValue(data);
+
+    await buildProgram('pr-create').parseAsync([
+      'node',
+      'cli',
+      'pr-create',
+      '--head',
+      'fix',
+      '--title-file',
+      'title.txt',
+      '--body-file',
+      'body.md',
+    ]);
+
+    expect(mockRunPrCreate).toHaveBeenCalledWith(expect.objectContaining({ draft: false, template: undefined }));
+    expect(mockPrintPrCreate).toHaveBeenCalledWith(data);
   });
 });
 

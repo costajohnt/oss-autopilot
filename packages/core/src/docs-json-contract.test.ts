@@ -67,6 +67,7 @@ const SCHEMAS = new Map<string, ZodType>(
     'pr-template': json.PRTemplateOutputSchema,
     'repo-cap': json.RepoCapStatusSchema,
     'pr-preflight': json.PrPreflightOutputSchema,
+    'pr-create': json.PrCreateOutputSchema,
     'repo-vet': json.RepoVetOutputSchema,
     'policy get': json.PolicyGetOutputSchema,
     'policy set': json.PolicyGetOutputSchema,

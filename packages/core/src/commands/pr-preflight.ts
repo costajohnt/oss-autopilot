@@ -67,6 +67,12 @@ export interface PrPreflightOptions {
   draft?: boolean;
 }
 
+/** The options that are not staged files; the staged text comes separately. */
+export type PreflightRunOptions = Omit<PrPreflightOptions, 'bodyFile' | 'titleFile' | 'templateFile'>;
+
+/** The staged PR text the description and language checks read; null where none was given. */
+export type StagedPrText = Pick<PreflightFacts, 'prTitle' | 'prBody' | 'prTemplate'>;
+
 export interface PrPreflightOutput {
   verdict: PreflightVerdict;
   dir: string;
@@ -214,21 +220,18 @@ async function attempt<T>(read: () => Promise<T>): Promise<Attempt<T>> {
 }
 
 /** The repo's language, read only when there is staged text to compare it with (#1909). Never throws. */
-async function repoScriptsFor(
-  octokit: Octokit,
-  repo: string,
-  options: PrPreflightOptions,
-): Promise<RepoScripts | null> {
-  if (options.titleFile === undefined && options.bodyFile === undefined) return null;
+async function repoScriptsFor(octokit: Octokit, repo: string, staged: StagedPrText): Promise<RepoScripts | null> {
+  if (staged.prTitle === null && staged.prBody === null) return null;
   const { owner, repo: name } = splitRepo(repo);
   return readRepoScripts(octokit, owner, name);
 }
 
 async function gatherNetworkFacts(
   target: TargetFacts,
-  options: PrPreflightOptions,
+  options: PreflightRunOptions,
   login: string | null,
   shouldReadLabels: boolean,
+  staged: StagedPrText,
 ): Promise<NetworkFacts> {
   const { repo, issueUrl } = target;
   if (options.local) return offline('local mode (--local)');
@@ -256,7 +259,7 @@ async function gatherNetworkFacts(
     capError: cap.error,
     issueLabels: labels.value,
     labelsError: labels.error,
-    repoScripts: await repoScriptsFor(octokit, repo, options),
+    repoScripts: await repoScriptsFor(octokit, repo, staged),
   };
 }
 
@@ -402,13 +405,22 @@ function draftOrNull(file: string | undefined): string | null {
 
 /** Run every preflight check for the branch checked out in `options.dir`. */
 export async function runPrPreflight(options: PrPreflightOptions): Promise<PrPreflightOutput> {
+  // Read before anything else, so a bad path fails before any GitHub read.
+  return runPreflightOnText(options, {
+    prBody: draftOrNull(options.bodyFile),
+    prTitle: draftOrNull(options.titleFile),
+    prTemplate: draftOrNull(options.templateFile),
+  });
+}
+
+/** Run every preflight check against staged text already read; `pr-create` sends exactly the text it checked (#2085). */
+export async function runPreflightOnText(
+  options: PreflightRunOptions,
+  staged: StagedPrText,
+): Promise<PrPreflightOutput> {
   if (options.base !== undefined && !BRANCH_NAME_PATTERN.test(options.base)) {
     throw new ValidationError(`Invalid base branch name: ${options.base}`);
   }
-  // Read before anything else, so a bad path fails before any GitHub read.
-  const prBody = draftOrNull(options.bodyFile);
-  const prTitle = draftOrNull(options.titleFile);
-  const prTemplate = draftOrNull(options.templateFile);
   const dir = repoRoot(options.dir ?? process.cwd());
   const remotes = parseRemotesOutput(git(dir, ['remote', '-v']));
   const target = resolveTarget(remotes, options.issue);
@@ -416,7 +428,7 @@ export async function runPrPreflight(options: PrPreflightOptions): Promise<PrPre
   const login = sm.getState().config.githubUsername || null;
   const policy = policyFacts(sm.getState(), target.repo);
   const shouldReadLabels = policy.policy?.prGate === 'maintainer-label';
-  const network = await gatherNetworkFacts(target, options, login, shouldReadLabels);
+  const network = await gatherNetworkFacts(target, options, login, shouldReadLabels, staged);
   const localDefault = localDefaultBranch(dir, target.remote);
   const base = options.base ?? network.github?.defaultBranch ?? localDefault;
   const facts: PreflightFacts = {
@@ -428,9 +440,7 @@ export async function runPrPreflight(options: PrPreflightOptions): Promise<PrPre
     localDefault,
     ...policy,
     pacing: getPacingStatus(sm.getState()),
-    prBody,
-    prTitle,
-    prTemplate,
+    ...staged,
     isDraft: options.draft === true,
     allowScriptMismatch: options.allowScriptMismatch === true,
   };

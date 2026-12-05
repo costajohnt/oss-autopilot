@@ -42,6 +42,7 @@ vi.mock('@oss-autopilot/core/commands', () => ({
   runPost: vi.fn(),
   runClaim: vi.fn(),
   DEFAULT_CLAIM_MESSAGE: 'default claim text',
+  runPrCreate: vi.fn(),
   runConfig: vi.fn(),
   runInit: vi.fn(),
   runSetup: vi.fn(),
@@ -513,6 +514,7 @@ describe('every registered tool executes through wrapTool (smoke)', () => {
     ['comments', 'runComments', { prUrl: PR }],
     ['post', 'runPost', { url: ISSUE, message: 'hello' }],
     ['claim', 'runClaim', { issueUrl: ISSUE }],
+    ['pr-create', 'runPrCreate', { dir: '/work/wt', head: 'me:fix', title: 'fix: x', body: 'Fixes it.' }],
     ['config', 'runConfig', {}],
     ['init', 'runInit', { username: 'someone' }],
     ['setup', 'runSetup', {}],
@@ -581,6 +583,17 @@ describe('every registered tool executes through wrapTool (smoke)', () => {
     await client.callTool({ name: 'work-finish', arguments: { url: ISSUE, session: 'air/1' } });
     expect(finish).toHaveBeenCalledWith({ url: ISSUE, session: 'air/1' });
     finish.mockClear();
+  });
+
+  it('pr-create passes the approved title, body and head through, draft false unless set (#2085)', async () => {
+    const create = vi.mocked(commands.runPrCreate);
+    create.mockResolvedValue({} as never);
+    const args = { dir: '/work/wt', head: 'me:fix', title: 'fix: x', body: 'Fixes it.' };
+    await client.callTool({ name: 'pr-create', arguments: args });
+    expect(create).toHaveBeenLastCalledWith({ ...args, draft: false });
+    await client.callTool({ name: 'pr-create', arguments: { ...args, draft: true } });
+    expect(create).toHaveBeenLastCalledWith({ ...args, draft: true });
+    create.mockReset();
   });
 
   it.each(smoke)('%s: handler result comes back in the ok envelope', async (tool, handler, args) => {
