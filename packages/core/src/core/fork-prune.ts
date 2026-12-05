@@ -108,10 +108,14 @@ function isSameRepo(a: string | null, b: string): boolean {
   return a !== null && a.toLowerCase() === b.toLowerCase();
 }
 
+function isCommittedAfterFork(branch: ForkBranch, fork: ForkFacts): boolean {
+  return branch.tipCommittedAt !== null && Date.parse(branch.tipCommittedAt) > Date.parse(fork.createdAt);
+}
+
 /** One identity on the tip is the user's: their login, or no linked account on a commit made after the fork was created. */
 function isOwnIdentity(identityLogin: string | null, branch: ForkBranch, fork: ForkFacts, login: string): boolean {
   if (identityLogin !== null) return identityLogin.toLowerCase() === login.toLowerCase();
-  return branch.tipCommittedAt !== null && Date.parse(branch.tipCommittedAt) > Date.parse(fork.createdAt);
+  return isCommittedAfterFork(branch, fork);
 }
 
 /**
@@ -127,6 +131,22 @@ export function isOwnTip(branch: ForkBranch, fork: ForkFacts, login: string): bo
     isOwnIdentity(branch.tipAuthorLogin, branch, fork, login) ||
     isOwnIdentity(branch.tipCommitterLogin, branch, fork, login)
   );
+}
+
+/**
+ * The branch's PRs are read: the user's own tips, and any tip committed after
+ * the fork was created (someone else's PR merged into the fork in the web UI
+ * leaves a tip authored by them and committed by `web-flow`). Tips older than
+ * the fork are inherited and need no lookup.
+ */
+export function isPRLookupNeeded(branch: ForkBranch, fork: ForkFacts, login: string): boolean {
+  return isOwnTip(branch, fork, login) || isCommittedAfterFork(branch, fork);
+}
+
+/** A PR merged into the fork itself sits on this branch or its tip: work that may exist nowhere else. */
+function isMergedIntoFork(fork: ForkFacts, prs: BranchPRs | undefined): boolean {
+  if (prs === undefined) return false;
+  return [...prs.prs, ...prs.tipPRs].some((pr) => pr.state === 'MERGED' && isSameRepo(pr.baseRepo, fork.repo));
 }
 
 function isFinished(pr: PRFact): boolean {
@@ -164,14 +184,23 @@ function repoReasons(fork: ForkFacts): string[] {
 }
 
 /** Branches with an open PR (any account), and the user's branches whose work no PR finished. */
-function branchReasons(fork: ForkFacts, ownBranches: ReadonlyArray<{ branch: ForkBranch; prs?: BranchPRs }>): string[] {
+function branchReasons(
+  fork: ForkFacts,
+  ownBranches: ReadonlyArray<{ branch: ForkBranch; prs?: BranchPRs }>,
+  ctx: PruneContext,
+): string[] {
   const open = fork.branches
     .filter((branch) => branch.openPRs !== null && branch.openPRs > 0)
     .map((branch) => `branch ${branch.name} is the head of an open PR (any account)`);
   const unfinished = ownBranches
     .filter(({ branch, prs }) => !isBranchDone(branch, fork, prs))
     .map(({ branch }) => `branch ${branch.name} holds your commits that no PR finished`);
-  return [...open, ...unfinished];
+  // Someone else's tip: kept only when a PR was merged into the fork itself.
+  const mergedHere = fork.branches
+    .filter((branch) => !isOwnTip(branch, fork, ctx.login))
+    .filter((branch) => isMergedIntoFork(fork, ctx.branchPRs.get(branchKey(fork.repo, branch.name))))
+    .map((branch) => `branch ${branch.name} holds work merged into this fork`);
+  return [...open, ...unfinished, ...mergedHere];
 }
 
 /** The verdict for one fork under the five keep conditions. Pure. */
@@ -183,7 +212,7 @@ export function evaluateFork(fork: ForkFacts, ctx: PruneContext): ForkVerdict {
   const ownBranches = fork.branches
     .filter((branch) => isOwnTip(branch, fork, ctx.login))
     .map((branch) => ({ branch, prs: ctx.branchPRs.get(branchKey(fork.repo, branch.name)) }));
-  reasons.push(...branchReasons(fork, ownBranches));
+  reasons.push(...branchReasons(fork, ownBranches, ctx));
   if (isListed(ctx.referencedRepos, fork))
     reasons.push('local state refers to it (claimed issue, work claim or prepared branch)');
   if (isListed(ctx.keepForks, fork)) reasons.push('on keepForks');
@@ -391,14 +420,14 @@ function toPRFact(pr: PRNode): PRFact {
   return { state: pr.state, baseRepo: pr.baseRepository?.nameWithOwner ?? null, headOid: pr.headRefOid ?? null };
 }
 
-/** PR facts for the user's own branches of `forks`, in aliased batches; branch names travel as variables. */
+/** PR facts for the branches {@link isPRLookupNeeded} picks, in aliased batches; branch names travel as variables. */
 export async function fetchBranchPRs(
   gql: CountingGraphQL,
   forks: readonly ForkFacts[],
   login: string,
 ): Promise<Map<string, BranchPRs>> {
   const wanted = forks.flatMap((fork) =>
-    fork.branches.filter((branch) => isOwnTip(branch, fork, login)).map((branch) => ({ fork, branch })),
+    fork.branches.filter((branch) => isPRLookupNeeded(branch, fork, login)).map((branch) => ({ fork, branch })),
   );
   const result = new Map<string, BranchPRs>();
   for (let start = 0; start < wanted.length; start += BRANCHES_PER_QUERY) {
@@ -443,9 +472,16 @@ export async function withOpenPRCounts(gql: CountingGraphQL, fork: ForkFacts): P
     for (const ref of data.repository.refs.nodes) counts.set(ref.name, ref.associatedPullRequests.totalCount);
     after = data.repository.refs.pageInfo.hasNextPage ? data.repository.refs.pageInfo.endCursor : null;
   } while (after !== null);
+  // A branch created since the first listing was never evaluated: leave the whole fork unchecked, so it is kept.
+  const known = new Set(fork.branches.map((branch) => branch.name));
+  let hasNewBranch = false;
+  for (const name of counts.keys()) hasNewBranch ||= !known.has(name);
   return {
     ...fork,
-    branches: fork.branches.map((branch) => ({ ...branch, openPRs: counts.get(branch.name) ?? null })),
+    branches: fork.branches.map((branch) => ({
+      ...branch,
+      openPRs: hasNewBranch ? null : (counts.get(branch.name) ?? null),
+    })),
   };
 }
 

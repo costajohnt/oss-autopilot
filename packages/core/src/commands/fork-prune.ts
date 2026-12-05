@@ -27,6 +27,7 @@ import {
 import { getDataDir } from '../core/paths.js';
 import {
   CountingGraphQL,
+  UNCHECKED_OPEN_PRS,
   evaluateAll,
   fetchBranchPRs,
   fetchFork,
@@ -308,6 +309,8 @@ export function printForkPrune(data: ForkPruneOutput): void {
       'A branch whose pull request was closed without merging counts as finished: its commits then remain only in that pull request on the parent repository.',
     );
   }
+  const unchecked = data.forks.filter((fork) => fork.reasons.includes(UNCHECKED_OPEN_PRS)).length;
+  if (unchecked > 0) console.log(`${unchecked} fork(s) kept because their branches could not be checked for open PRs`);
   if (data.applyCommand) console.log(`To delete exactly these: ${data.applyCommand}`);
   // Each delete was printed as it happened (onDeleted); this is the count.
   if (data.deleted) console.log(`${data.deleted.length} fork(s) deleted`);

@@ -178,6 +178,22 @@ describe('fork-prune --apply (#1912)', () => {
     expect(octokit.repos.delete).not.toHaveBeenCalled();
   });
 
+  it('skips a fork whose branch gained an open PR by another account between the scan and its delete', async () => {
+    const w = world();
+    const reviewed = await digest(w);
+    let lookups = 0;
+    w.onQuery = (query, current) => {
+      if (!query.includes('associatedPullRequests(states: OPEN, first: 1)')) return;
+      lookups += 1;
+      const fix = current.forks.find((f) => f.repo === 'me/done')?.branches[0];
+      if (lookups === 2 && fix) fix.prs = [...(fix.prs ?? []), { state: 'OPEN' }];
+    };
+    const octokit = use(w);
+    const out = await runForkPrune({ apply: true, expect: reviewed });
+    expect(out.skipped).toEqual([{ repo: 'me/done', reasons: ['branch fix is the head of an open PR (any account)'] }]);
+    expect(octokit.repos.delete).not.toHaveBeenCalled();
+  });
+
   it('never deletes a repository that REST says is not a fork right before the delete', async () => {
     const w = world({ restOverride: { 'me/done': { fork: false, parent: false } } });
     const reviewed = await digest(w);

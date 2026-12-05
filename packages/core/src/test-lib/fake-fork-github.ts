@@ -37,6 +37,8 @@ export interface FakeFork {
   branches: FakeBranch[];
   /** Pages of branches after the first come back as a missing repository. */
   brokenRefs?: boolean;
+  /** The open-PR lookup comes back as a missing repository. */
+  brokenOpenPRLookup?: boolean;
 }
 
 export interface FakeWorld {
@@ -143,7 +145,7 @@ function branchPRs(world: FakeWorld, vars: Record<string, unknown>): Record<stri
 
 /** A page of branches with their count of open PRs, as the open-PR lookup reads them. */
 function openPRRefs(fork: FakeFork | undefined, after: unknown): unknown {
-  if (!fork) return { repository: null };
+  if (!fork || fork.brokenOpenPRLookup) return { repository: null };
   const { slice, pageInfo } = page(fork.branches, 25, after);
   const nodes = slice.map((b) => ({
     name: b.name,

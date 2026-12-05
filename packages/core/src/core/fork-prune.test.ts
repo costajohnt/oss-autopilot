@@ -150,6 +150,27 @@ describe('evaluateFork: the five keep conditions (#1912)', () => {
     expect(evaluateFork(FORK, { ...CTX, keepForks: new Set(['up/proj']) }).verdict).toBe('KEEP');
   });
 
+  it("keeps a fork where someone else's PR was merged into the fork itself (#1912 review)", () => {
+    const merged = branch('main', {
+      tipAuthorLogin: 'alice',
+      tipCommitterLogin: 'web-flow',
+      tipCommittedAt: '2026-03-01T00:00:00Z',
+    });
+    const fork = { ...FORK, branches: [merged] };
+    const intoFork = new Map([
+      ['me/proj#main', { prs: [], tipPRs: [{ state: 'MERGED', baseRepo: 'Me/Proj', headOid: null }] }],
+    ]);
+    expect(evaluateFork(fork, { ...CTX, branchPRs: intoFork }).reasons).toEqual([
+      'branch main holds work merged into this fork',
+    ]);
+    // The same tip with no PR merged into the fork: prunable as before.
+    expect(evaluateFork(fork, CTX).verdict).toBe('PRUNE');
+    const intoParent = new Map([
+      ['me/proj#main', { prs: [], tipPRs: [{ state: 'MERGED', baseRepo: 'up/proj', headOid: null }] }],
+    ]);
+    expect(evaluateFork(fork, { ...CTX, branchPRs: intoParent }).verdict).toBe('PRUNE');
+  });
+
   it('keeps a fork whose branches were not checked for open PRs yet', () => {
     const fork = { ...FORK, branches: [branch('main', { openPRs: null })] };
     expect(evaluateFork(fork, CTX).reasons).toEqual(['its branches were not checked for open PRs']);
@@ -188,6 +209,15 @@ function world(): FakeWorld {
       { repo: 'me/big', parent: 'up/big', branches: [...inherited, { name: 'my-fix', author: LOGIN }] },
       ...Array.from({ length: 30 }, (_, i) => ({ repo: `me/small-${i}`, parent: `up/small-${i}`, branches: [] })),
     ],
+  };
+}
+
+/** One fork with one inherited branch, plus `extra` on the fork. */
+function oneFork(extra: Partial<FakeWorld['forks'][number]>): FakeWorld {
+  return {
+    login: LOGIN,
+    openPRHeads: [],
+    forks: [{ repo: 'me/proj', parent: 'up/proj', branches: [{ name: 'main', author: 'maintainer' }], ...extra }],
   };
 }
 
@@ -263,6 +293,45 @@ describe('the GraphQL reads', () => {
     ]);
     // One fork page, one own-branch PR lookup, then 1 + 2 open-PR pages for the two forks nothing else kept.
     expect(gql.requests).toBe(5);
+  });
+
+  it('looks up PRs for a tip committed after the fork was created, never for an older inherited one', async () => {
+    const w: FakeWorld = {
+      login: LOGIN,
+      openPRHeads: [],
+      forks: [
+        {
+          repo: 'me/proj',
+          parent: 'up/proj',
+          branches: [
+            { name: 'old', author: 'maintainer', committedAt: '2025-06-01T00:00:00Z' },
+            { name: 'main', author: 'alice', committer: 'web-flow', committedAt: '2026-03-01T00:00:00Z' },
+          ],
+        },
+      ],
+    };
+    const octokit = fakeOctokit(w);
+    const gql = new CountingGraphQL(octokit.graphql as never);
+    const { forks } = await fetchForks(gql);
+    const prs = await fetchBranchPRs(gql, forks, LOGIN);
+    expect(prs.size).toBe(1);
+    expect(prs.has('me/proj#main')).toBe(true);
+    const lookup = octokit.graphql.mock.calls.find(([query]) => query.includes('qualifiedName'));
+    expect(lookup?.[1]).toEqual({ o0: 'me', n0: 'proj', r0: 'refs/heads/main' });
+  });
+
+  it('keeps a fork whose open-PR lookup finds no repository, or a branch created since the listing', async () => {
+    for (const w of [oneFork({ brokenOpenPRLookup: true }), oneFork({})]) {
+      w.onQuery = (query, current) => {
+        if (query.includes('associatedPullRequests(states: OPEN, first: 1)') && !current.forks[0].brokenOpenPRLookup) {
+          current.forks[0].branches.push({ name: 'new', author: 'other', prs: [{ state: 'OPEN' }] });
+        }
+      };
+      const gql = new CountingGraphQL(fakeOctokit(w).graphql as never);
+      const { forks } = await fetchForks(gql);
+      const [verdict] = await evaluateAll(gql, forks, CTX);
+      expect(verdict.reasons).toEqual(['its branches were not checked for open PRs']);
+    }
   });
 
   it('collects the head repositories of every open PR', async () => {
