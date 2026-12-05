@@ -5,6 +5,39 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [3.44.0](https://github.com/costajohnt/oss-autopilot/compare/core-v3.43.0...core-v3.44.0) (2026-12-05)
+
+
+### Features
+
+* add fork-prune to list and delete forks that back no open PR or unmerged work ([#2095](https://github.com/costajohnt/oss-autopilot/issues/2095)) ([e75af65](https://github.com/costajohnt/oss-autopilot/commit/e75af65087d98fdec08756e0c8558c2d3953477d)), closes [#1912](https://github.com/costajohnt/oss-autopilot/issues/1912)
+* optional daily pacing caps for new PRs and new forks ([#2091](https://github.com/costajohnt/oss-autopilot/issues/2091)) ([2310532](https://github.com/costajohnt/oss-autopilot/commit/23105321c00bc975f4d4f4f8b4098d003c776ee4)), closes [#1911](https://github.com/costajohnt/oss-autopilot/issues/1911)
+* **preflight:** block an empty template body or a WIP title before a PR opens ([#2084](https://github.com/costajohnt/oss-autopilot/issues/2084)) ([27a9d57](https://github.com/costajohnt/oss-autopilot/commit/27a9d57c2ae7e62c992bf6c260e90ca8c5793c31)), closes [#1910](https://github.com/costajohnt/oss-autopilot/issues/1910)
+* refuse posting prose in another script than the target repo's ([#2089](https://github.com/costajohnt/oss-autopilot/issues/2089)) ([a5788e2](https://github.com/costajohnt/oss-autopilot/commit/a5788e29f1092be3057b31fd233c09e9a83888d1)), closes [#1909](https://github.com/costajohnt/oss-autopilot/issues/1909)
+* surface stale worktrees in startup and the /oss summary ([#2067](https://github.com/costajohnt/oss-autopilot/issues/2067)) ([ea3ce7c](https://github.com/costajohnt/oss-autopilot/commit/ea3ce7ca9c0f80f065f635108456732b9f2d530b))
+
+
+### Bug Fixes
+
+* **agents:** fence PR review and bot-comment reads in pr-health-checker ([#2080](https://github.com/costajohnt/oss-autopilot/issues/2080)) ([30dd175](https://github.com/costajohnt/oss-autopilot/commit/30dd175afa271810d54c59a75a89927968a8b6d2)), closes [#2071](https://github.com/costajohnt/oss-autopilot/issues/2071)
+* bump the production-dependencies group across 1 directory with 3 updates ([#2017](https://github.com/costajohnt/oss-autopilot/issues/2017)) ([16379d6](https://github.com/costajohnt/oss-autopilot/commit/16379d67a7b77cf0b8c4d8fee12f88970221d7d9))
+* classify config keys by trust tier and refuse paths and the ban list over MCP ([#2059](https://github.com/costajohnt/oss-autopilot/issues/2059)) ([c4c1ef8](https://github.com/costajohnt/oss-autopilot/commit/c4c1ef8f2ec094dc6257a3742afbaedc532540e4))
+* cleanup refuses worktrees whose config runs filters, check-integration validates --base ([#2068](https://github.com/costajohnt/oss-autopilot/issues/2068)) ([a05c47c](https://github.com/costajohnt/oss-autopilot/commit/a05c47ca9ca480fc35299df66c08a369c69b5d4f))
+* **config:** apply setup-scoped keys through config instead of rejecting them ([#2086](https://github.com/costajohnt/oss-autopilot/issues/2086)) ([3eff1a6](https://github.com/costajohnt/oss-autopilot/commit/3eff1a6eab8ea9f5f6b1f8066184fc81ae43ef15)), closes [#1913](https://github.com/costajohnt/oss-autopilot/issues/1913) [#1887](https://github.com/costajohnt/oss-autopilot/issues/1887)
+* keep a PR shelved when the review behind its reason predates the shelve ([#2066](https://github.com/costajohnt/oss-autopilot/issues/2066)) ([6314b36](https://github.com/costajohnt/oss-autopilot/commit/6314b368c1f2516660d1c25428ac248d49194640)), closes [#2043](https://github.com/costajohnt/oss-autopilot/issues/2043)
+* keep CONTRIBUTING text out of vet output and read threads through fenced commands ([#2069](https://github.com/costajohnt/oss-autopilot/issues/2069)) ([46583e2](https://github.com/costajohnt/oss-autopilot/commit/46583e2dcd510eda7c86379d9d6b2bf1c63fa554))
+* keep needs_changes when the contributor only rebased after a change request ([#2063](https://github.com/costajohnt/oss-autopilot/issues/2063)) ([26fe01e](https://github.com/costajohnt/oss-autopilot/commit/26fe01e2c141922a038fd1458a6ac3d4967b8336)), closes [#2042](https://github.com/costajohnt/oss-autopilot/issues/2042)
+* label an approved PR pending_merge when the approval follows a fix commit ([#2064](https://github.com/costajohnt/oss-autopilot/issues/2064)) ([c795e1e](https://github.com/costajohnt/oss-autopilot/commit/c795e1e831477aae8897b628610657a6a06ecc23)), closes [#2044](https://github.com/costajohnt/oss-autopilot/issues/2044)
+* launch /oss-dashboard through the CLI and replace only older servers ([#2060](https://github.com/costajohnt/oss-autopilot/issues/2060)) ([781179c](https://github.com/costajohnt/oss-autopilot/commit/781179ccb7fc3709d2d139327abdee43ee0cbeb8))
+* let pr-preflight clear the disclosure and maintainer-label asks ([#2061](https://github.com/costajohnt/oss-autopilot/issues/2061)) ([6338b9f](https://github.com/costajohnt/oss-autopilot/commit/6338b9f67a0e0bac8dc8ef29a49bc1b82fc56ae8))
+* move the draft protocol to draft-files.md and stop writing under /tmp ([#2078](https://github.com/costajohnt/oss-autopilot/issues/2078)) ([85c3df6](https://github.com/costajohnt/oss-autopilot/commit/85c3df60f64cd95fb95e99110685b9f7c603fa96))
+* only re-evaluate a repo when its outcome counts change across the daily run ([#2062](https://github.com/costajohnt/oss-autopilot/issues/2062)) ([40c487e](https://github.com/costajohnt/oss-autopilot/commit/40c487ed13f37ea9bb945ac7911c85f2c17fcf16))
+* **preflight:** stop failing real descriptions and words that start with WIP ([#2093](https://github.com/costajohnt/oss-autopilot/issues/2093)) ([1706784](https://github.com/costajohnt/oss-autopilot/commit/17067842b7403d10d847183681f15d517700ba0d)), closes [#2087](https://github.com/costajohnt/oss-autopilot/issues/2087)
+* report guideline proposals from the CLI and stop re-extraction on a second machine ([#2065](https://github.com/costajohnt/oss-autopilot/issues/2065)) ([1bdb844](https://github.com/costajohnt/oss-autopilot/commit/1bdb8446b48c8708945833200405debc1fc33d10))
+* run the daily ledger phases in the dashboard refresh, evictions included ([#2058](https://github.com/costajohnt/oss-autopilot/issues/2058)) ([ca46d3a](https://github.com/costajohnt/oss-autopilot/commit/ca46d3a480932ea45eb5bd337557f88f9617b7ea))
+* share one closing-keyword grammar and one rejected-copy writer ([#2077](https://github.com/costajohnt/oss-autopilot/issues/2077)) ([88c8ce7](https://github.com/costajohnt/oss-autopilot/commit/88c8ce79251cc6d4a760433d3a0122f7d3dd04f6))
+* ship the MCP server inside the prebuilt plugin tree ([#2076](https://github.com/costajohnt/oss-autopilot/issues/2076)) ([c1c8bfc](https://github.com/costajohnt/oss-autopilot/commit/c1c8bfc77e7f8008e2bcf842ffe2adf475903531)), closes [#2037](https://github.com/costajohnt/oss-autopilot/issues/2037)
+
 ## [3.43.0](https://github.com/costajohnt/oss-autopilot/compare/core-v3.42.5...core-v3.43.0) (2026-11-20)
 
 
