@@ -2,27 +2,37 @@
  * Which of the user's forks can be deleted (#1912).
  *
  * A fork is prunable only when none of five keep conditions holds:
- *  1. an open PR anywhere has it as its head repository;
+ *  1. an open PR anywhere has it as its head repository: one of the user's
+ *     open PRs, or an open PR by any account on any of its branches;
  *  2. an open PR targets the fork itself;
- *  3. a branch tip is the user's own commit, and neither that branch has a
- *     merged or closed PR nor the tip commit was merged through a PR
- *     (PR state, not git ancestry: squash merges leave no ancestry);
+ *  3. a branch tip is the user's own commit (authored or committed) and the
+ *     work is not done: done means a merged or closed PR into another
+ *     repository whose head was exactly this tip, or the tip commit merged
+ *     through a PR into another repository (PR state, not Git ancestry:
+ *     squash merges leave no ancestry). A PR merged inside the fork, a
+ *     branch pushed to after its PR, or a reused branch name stays kept;
  *  4. local state references it (claimed issues, work claims, prepared
  *     overnight branches): matched on the fork or its parent;
  *  5. it, or its parent, is on `config.keepForks`.
  *
- * The dry run and `--apply` share {@link evaluateFork}, so what a dry run
- * lists is what apply would delete. Reads go through paginated GraphQL.
+ * A fork whose parent is gone, or whose branches could not all be read, is
+ * kept too. The dry run and `--apply` share {@link evaluateFork}, so what a
+ * dry run lists is what apply would delete. Reads go through paginated GraphQL.
  */
 
 import type { Octokit } from '@octokit/rest';
 
-/** One branch of a fork: who wrote its tip commit and when. */
+/** One branch of a fork: its tip commit, who wrote and committed it, and its open PRs. */
 export interface ForkBranch {
   name: string;
+  tipOid: string | null;
   /** GitHub login of the tip commit's author; null when the author email is not linked to an account. */
   tipAuthorLogin: string | null;
+  /** GitHub login of the tip commit's committer (a cherry-pick or `git am` keeps someone else as author). */
+  tipCommitterLogin: string | null;
   tipCommittedAt: string | null;
+  /** Open PRs by any account with this branch as head; null until read ({@link evaluateAll} reads it only where it decides the verdict). */
+  openPRs: number | null;
 }
 
 /** What GitHub says about one fork. */
@@ -38,14 +48,25 @@ export interface ForkFacts {
   branchCount: number;
   /** Every branch, all pages. */
   branches: ForkBranch[];
+  /** False when a page of branches could not be read: the list is partial and the fork is kept. */
+  hasAllBranches: boolean;
+}
+
+/** One PR as fork-prune reads it. */
+export interface PRFact {
+  state: string;
+  /** `owner/name` the PR targets; null when unknown. */
+  baseRepo: string | null;
+  /** The head commit the PR last had; null when unknown or not asked for. */
+  headOid: string | null;
 }
 
 /** PR facts for one of the user's own branches. */
 export interface BranchPRs {
-  /** States of the PRs whose head is this branch (OPEN, CLOSED, MERGED). */
-  prStates: string[];
-  /** The tip commit reached the parent through a merged PR (a squash or merge commit). */
-  isTipMerged: boolean;
+  /** PRs whose head is this branch name, at any commit. */
+  prs: PRFact[];
+  /** PRs the tip commit belongs to (a merged squash or merge commit points at its PR). */
+  tipPRs: PRFact[];
 }
 
 /** Everything outside the fork that decides its verdict. */
@@ -83,39 +104,86 @@ export function branchKey(repo: string, branch: string): string {
   return `${repo.toLowerCase()}#${branch}`;
 }
 
-/**
- * The tip is the user's own work: authored under their login, or by an
- * author with no linked account committed after the fork was created (a
- * commit made with an unlinked email cannot be told apart from the user's,
- * so it is kept rather than risked). Login only: there is no verified-email
- * lookup in this code base.
- */
-export function isOwnTip(branch: ForkBranch, fork: ForkFacts, login: string): boolean {
-  if (branch.tipAuthorLogin !== null) return branch.tipAuthorLogin.toLowerCase() === login.toLowerCase();
+function isSameRepo(a: string | null, b: string): boolean {
+  return a !== null && a.toLowerCase() === b.toLowerCase();
+}
+
+/** One identity on the tip is the user's: their login, or no linked account on a commit made after the fork was created. */
+function isOwnIdentity(identityLogin: string | null, branch: ForkBranch, fork: ForkFacts, login: string): boolean {
+  if (identityLogin !== null) return identityLogin.toLowerCase() === login.toLowerCase();
   return branch.tipCommittedAt !== null && Date.parse(branch.tipCommittedAt) > Date.parse(fork.createdAt);
 }
 
-function hasMergedOrClosedPR(prs: BranchPRs | undefined): boolean {
-  return prs !== undefined && (prs.isTipMerged || prs.prStates.some((s) => s === 'MERGED' || s === 'CLOSED'));
+/**
+ * The tip is the user's own work: authored or committed under their login,
+ * or by an identity with no linked account committed after the fork was
+ * created (such a commit cannot be told apart from the user's, so it is kept
+ * rather than risked). Login only: there is no verified-email lookup in this
+ * code base, so a tip authored and committed under an unlinked email and
+ * dated before the fork was created is not recognised.
+ */
+export function isOwnTip(branch: ForkBranch, fork: ForkFacts, login: string): boolean {
+  return (
+    isOwnIdentity(branch.tipAuthorLogin, branch, fork, login) ||
+    isOwnIdentity(branch.tipCommitterLogin, branch, fork, login)
+  );
+}
+
+function isFinished(pr: PRFact): boolean {
+  return pr.state === 'MERGED' || pr.state === 'CLOSED';
+}
+
+/**
+ * The work on an own branch is done: a merged or closed PR into another
+ * repository had exactly this tip as head, or the tip commit itself was
+ * merged into another repository. Anything unknown counts as not done.
+ */
+export function isBranchDone(branch: ForkBranch, fork: ForkFacts, prs: BranchPRs | undefined): boolean {
+  if (prs === undefined) return false;
+  const isElsewhere = (pr: PRFact) => pr.baseRepo !== null && !isSameRepo(pr.baseRepo, fork.repo);
+  const isAtTip = (pr: PRFact) => pr.headOid !== null && pr.headOid === branch.tipOid;
+  const isSubmittedTip = prs.prs.some((pr) => isFinished(pr) && isElsewhere(pr) && isAtTip(pr));
+  return isSubmittedTip || prs.tipPRs.some((pr) => pr.state === 'MERGED' && isElsewhere(pr));
 }
 
 function isListed(set: ReadonlySet<string>, fork: ForkFacts): boolean {
   return set.has(fork.repo.toLowerCase()) || (fork.parent !== null && set.has(fork.parent.toLowerCase()));
 }
 
-/** The verdict for one fork under the five keep conditions. Pure. */
-export function evaluateFork(fork: ForkFacts, ctx: PruneContext): ForkVerdict {
+/** The keep reason of a fork whose branches have not been checked for open PRs by other accounts yet. */
+export const UNCHECKED_OPEN_PRS = 'its branches were not checked for open PRs';
+
+/** Why the fork itself must stay: not a fork, its parent gone, or a partial branch list. */
+function repoReasons(fork: ForkFacts): string[] {
   const reasons: string[] = [];
   if (!fork.isFork) reasons.push('not a fork');
+  if (fork.parent === null) reasons.push('its parent repository is gone or hidden');
+  if (!fork.hasAllBranches) reasons.push('not all of its branches could be read');
+  if (fork.branches.some((branch) => branch.openPRs === null)) reasons.push(UNCHECKED_OPEN_PRS);
+  return reasons;
+}
+
+/** Branches with an open PR (any account), and the user's branches whose work no PR finished. */
+function branchReasons(fork: ForkFacts, ownBranches: ReadonlyArray<{ branch: ForkBranch; prs?: BranchPRs }>): string[] {
+  const open = fork.branches
+    .filter((branch) => branch.openPRs !== null && branch.openPRs > 0)
+    .map((branch) => `branch ${branch.name} is the head of an open PR (any account)`);
+  const unfinished = ownBranches
+    .filter(({ branch, prs }) => !isBranchDone(branch, fork, prs))
+    .map(({ branch }) => `branch ${branch.name} holds your commits that no PR finished`);
+  return [...open, ...unfinished];
+}
+
+/** The verdict for one fork under the five keep conditions. Pure. */
+export function evaluateFork(fork: ForkFacts, ctx: PruneContext): ForkVerdict {
+  const reasons = repoReasons(fork);
   const hasOpenPRFromFork = ctx.openPRHeadRepos.has(fork.repo.toLowerCase());
   if (hasOpenPRFromFork) reasons.push('an open PR has this fork as its head');
   if (fork.openPRsToFork > 0) reasons.push(`${fork.openPRsToFork} open PR(s) target this fork`);
   const ownBranches = fork.branches
     .filter((branch) => isOwnTip(branch, fork, ctx.login))
     .map((branch) => ({ branch, prs: ctx.branchPRs.get(branchKey(fork.repo, branch.name)) }));
-  for (const { branch, prs } of ownBranches) {
-    if (!hasMergedOrClosedPR(prs)) reasons.push(`branch ${branch.name} holds your commits with no merged or closed PR`);
-  }
+  reasons.push(...branchReasons(fork, ownBranches));
   if (isListed(ctx.referencedRepos, fork))
     reasons.push('local state refers to it (claimed issue, work claim or prepared branch)');
   if (isListed(ctx.keepForks, fork)) reasons.push('on keepForks');
@@ -125,7 +193,10 @@ export function evaluateFork(fork: ForkFacts, ctx: PruneContext): ForkVerdict {
     verdict: reasons.length === 0 ? 'PRUNE' : 'KEEP',
     branchCount: fork.branchCount,
     openPRsToFork: fork.openPRsToFork,
-    ownBranches: ownBranches.map(({ branch, prs }) => ({ name: branch.name, prStates: prs?.prStates ?? [] })),
+    ownBranches: ownBranches.map(({ branch, prs }) => ({
+      name: branch.name,
+      prStates: (prs?.prs ?? []).map((pr) => pr.state),
+    })),
     hasOpenPRFromFork,
     reasons,
   };
@@ -140,9 +211,18 @@ interface PageInfo {
   endCursor: string | null;
 }
 
+interface CommitPerson {
+  user: { login: string } | null;
+}
+
 interface RefNode {
   name: string;
-  target: { committedDate?: string; author?: { user: { login: string } | null } | null } | null;
+  target: {
+    oid?: string;
+    committedDate?: string;
+    author?: CommitPerson | null;
+    committer?: CommitPerson | null;
+  } | null;
 }
 
 interface RefsConnection {
@@ -166,7 +246,17 @@ const REFS_PER_PAGE = 100;
 /** Own branches looked up per aliased PR query. */
 const BRANCHES_PER_QUERY = 20;
 
-const REF_FIELDS = `name target { ... on Commit { committedDate author { user { login } } } }`;
+const REF_FIELDS = `name target { oid ... on Commit { committedDate author { user { login } } committer { user { login } } } }`;
+/**
+ * Branches per open-PR lookup. Each branch's lookup is a search on GitHub's
+ * side: 25 forks of 100 branches each in one query exceeded GitHub's resource
+ * limits on a real account, so these are read only for forks nothing else
+ * keeps, a small page at a time.
+ */
+const OPEN_PR_REFS_PER_PAGE = 25;
+const OPEN_PR_REFS_QUERY = `query($owner: String!, $name: String!, $after: String) { repository(owner: $owner, name: $name) {
+  refs(refPrefix: "refs/heads/", first: ${OPEN_PR_REFS_PER_PAGE}, after: $after) {
+    pageInfo { hasNextPage endCursor } nodes { name associatedPullRequests(states: OPEN, first: 1) { totalCount } } } } }`;
 const REPO_FIELDS = `nameWithOwner isFork createdAt parent { nameWithOwner }
   pullRequests(states: OPEN) { totalCount }
   refs(refPrefix: "refs/heads/", first: ${REFS_PER_PAGE}) { totalCount pageInfo { hasNextPage endCursor } nodes { ${REF_FIELDS} } }`;
@@ -203,13 +293,19 @@ function splitName(repo: string): { owner: string; name: string } {
 function toBranch(node: RefNode): ForkBranch {
   return {
     name: node.name,
+    tipOid: node.target?.oid ?? null,
     tipAuthorLogin: node.target?.author?.user?.login ?? null,
+    tipCommitterLogin: node.target?.committer?.user?.login ?? null,
     tipCommittedAt: node.target?.committedDate ?? null,
+    openPRs: null,
   };
 }
 
-/** Every branch of the fork: the first page from `node`, the rest fetched page by page. */
-async function allBranches(gql: CountingGraphQL, node: RepoNode): Promise<ForkBranch[]> {
+/** Every branch of the fork: the first page from `node`, the rest page by page; `complete` is false when a page could not be read. */
+async function allBranches(
+  gql: CountingGraphQL,
+  node: RepoNode,
+): Promise<{ branches: ForkBranch[]; complete: boolean }> {
   const branches = node.refs.nodes.map((ref) => toBranch(ref));
   let page = node.refs.pageInfo;
   while (page.hasNextPage) {
@@ -217,14 +313,15 @@ async function allBranches(gql: CountingGraphQL, node: RepoNode): Promise<ForkBr
       ...splitName(node.nameWithOwner),
       after: page.endCursor,
     });
-    if (!data.repository) break;
+    if (!data.repository) return { branches, complete: false };
     branches.push(...data.repository.refs.nodes.map((ref) => toBranch(ref)));
     page = data.repository.refs.pageInfo;
   }
-  return branches;
+  return { branches, complete: true };
 }
 
 async function toFacts(gql: CountingGraphQL, node: RepoNode): Promise<ForkFacts> {
+  const { branches, complete } = await allBranches(gql, node);
   return {
     repo: node.nameWithOwner,
     parent: node.parent?.nameWithOwner ?? null,
@@ -232,7 +329,8 @@ async function toFacts(gql: CountingGraphQL, node: RepoNode): Promise<ForkFacts>
     createdAt: node.createdAt,
     openPRsToFork: node.pullRequests.totalCount,
     branchCount: node.refs.totalCount,
-    branches: await allBranches(gql, node),
+    hasAllBranches: complete,
+    branches,
   };
 }
 
@@ -276,11 +374,21 @@ export async function fetchOpenPRHeadRepos(gql: CountingGraphQL): Promise<Set<st
   return heads;
 }
 
+interface PRNode {
+  state: string;
+  headRefOid?: string | null;
+  baseRepository: { nameWithOwner: string } | null;
+}
+
 interface BranchPRNode {
   ref: {
-    associatedPullRequests: { nodes: Array<{ state: string }> };
-    target: { associatedPullRequests?: { nodes: Array<{ state: string }> } } | null;
+    associatedPullRequests: { nodes: PRNode[] };
+    target: { associatedPullRequests?: { nodes: PRNode[] } } | null;
   } | null;
+}
+
+function toPRFact(pr: PRNode): PRFact {
+  return { state: pr.state, baseRepo: pr.baseRepository?.nameWithOwner ?? null, headOid: pr.headRefOid ?? null };
 }
 
 /** PR facts for the user's own branches of `forks`, in aliased batches; branch names travel as variables. */
@@ -302,8 +410,8 @@ export async function fetchBranchPRs(
       Object.assign(variables, { [`o${i}`]: owner, [`n${i}`]: name, [`r${i}`]: `refs/heads/${branch.name}` });
       declarations.push(`$o${i}: String!, $n${i}: String!, $r${i}: String!`);
       return `b${i}: repository(owner: $o${i}, name: $n${i}) { ref(qualifiedName: $r${i}) {
-        associatedPullRequests(first: 20) { nodes { state } }
-        target { ... on Commit { associatedPullRequests(first: 5) { nodes { state } } } } } }`;
+        associatedPullRequests(first: 20) { nodes { state headRefOid baseRepository { nameWithOwner } } }
+        target { ... on Commit { associatedPullRequests(first: 5) { nodes { state baseRepository { nameWithOwner } } } } } } }`;
     });
     const data = await gql.query<Record<string, BranchPRNode | null>>(
       `query(${declarations.join(', ')}) { ${fields.join('\n')} }`,
@@ -313,10 +421,52 @@ export async function fetchBranchPRs(
       const ref = data[`b${i}`]?.ref;
       if (!ref) continue;
       result.set(branchKey(fork.repo, branch.name), {
-        prStates: ref.associatedPullRequests.nodes.map((pr) => pr.state),
-        isTipMerged: (ref.target?.associatedPullRequests?.nodes ?? []).some((pr) => pr.state === 'MERGED'),
+        prs: ref.associatedPullRequests.nodes.map((pr) => toPRFact(pr)),
+        tipPRs: (ref.target?.associatedPullRequests?.nodes ?? []).map((pr) => toPRFact(pr)),
       });
     }
   }
   return result;
+}
+
+/** `fork` with every branch's count of open PRs (any author) read; a branch that could not be read stays null, so the fork is kept. */
+export async function withOpenPRCounts(gql: CountingGraphQL, fork: ForkFacts): Promise<ForkFacts> {
+  const counts = new Map<string, number>();
+  let after: string | null = null;
+  do {
+    const data: {
+      repository: {
+        refs: { pageInfo: PageInfo; nodes: Array<{ name: string; associatedPullRequests: { totalCount: number } }> };
+      } | null;
+    } = await gql.query(OPEN_PR_REFS_QUERY, { ...splitName(fork.repo), after });
+    if (!data.repository) break;
+    for (const ref of data.repository.refs.nodes) counts.set(ref.name, ref.associatedPullRequests.totalCount);
+    after = data.repository.refs.pageInfo.hasNextPage ? data.repository.refs.pageInfo.endCursor : null;
+  } while (after !== null);
+  return {
+    ...fork,
+    branches: fork.branches.map((branch) => ({ ...branch, openPRs: counts.get(branch.name) ?? null })),
+  };
+}
+
+/**
+ * Verdicts for `forks`. Open PRs by other accounts are read branch by branch
+ * only for a fork whose one remaining reason is that they were not read, then
+ * it is evaluated again: every branch of every fork that could be pruned is
+ * checked, without a lookup per branch of every fork.
+ */
+export async function evaluateAll(
+  gql: CountingGraphQL,
+  forks: readonly ForkFacts[],
+  ctx: PruneContext,
+): Promise<ForkVerdict[]> {
+  const verdicts: ForkVerdict[] = [];
+  for (const fork of forks) {
+    const first = evaluateFork(fork, ctx);
+    const isOnlyUnchecked = first.reasons.length === 1 && first.reasons[0] === UNCHECKED_OPEN_PRS;
+    // A fork kept for another reason needs no lookup; the unchecked note would only be noise next to it.
+    const kept = { ...first, reasons: first.reasons.filter((reason) => reason !== UNCHECKED_OPEN_PRS) };
+    verdicts.push(isOnlyUnchecked ? evaluateFork(await withOpenPRCounts(gql, fork), ctx) : kept);
+  }
+  return verdicts;
 }

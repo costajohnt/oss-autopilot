@@ -27,7 +27,7 @@ describe('fork-prune command (#1912)', () => {
 
     await program().parseAsync(['node', 'cli', 'fork-prune']);
 
-    expect(mockRun).toHaveBeenCalledWith({ apply: false, expect: undefined });
+    expect(mockRun).toHaveBeenCalledWith({ apply: false, expect: undefined, onDeleted: expect.any(Function) });
     expect(mockPrint).toHaveBeenCalledWith(data);
     expect(process.exitCode).toBeUndefined();
   });
@@ -37,7 +37,29 @@ describe('fork-prune command (#1912)', () => {
 
     await program().parseAsync(['node', 'cli', 'fork-prune', '--apply', '--expect', 'abc']);
 
-    expect(mockRun).toHaveBeenCalledWith({ apply: true, expect: 'abc' });
+    expect(mockRun).toHaveBeenCalledWith({ apply: true, expect: 'abc', onDeleted: expect.any(Function) });
     expect(process.exitCode).toBe(1);
+  });
+
+  it('prints each delete as it happens in text mode, and not with --json', async () => {
+    const log = vi.spyOn(console, 'log').mockImplementation(() => {});
+    mockRun.mockResolvedValue({ mode: 'apply', forks: [] });
+    await program().parseAsync(['node', 'cli', 'fork-prune', '--apply', '--expect', 'abc']);
+    mockRun.mock.calls[0][0].onDeleted('me/old');
+    expect(log).toHaveBeenCalledWith('Deleted me/old');
+
+    mockRun.mockReset();
+    mockRun.mockResolvedValue({
+      mode: 'dry-run',
+      login: 'me',
+      forks: [],
+      prunable: 0,
+      kept: 0,
+      setDigest: 'x',
+      requests: 0,
+    });
+    await program().parseAsync(['node', 'cli', 'fork-prune', '--json']);
+    expect(mockRun.mock.calls[0][0]).not.toHaveProperty('onDeleted');
+    log.mockRestore();
   });
 });

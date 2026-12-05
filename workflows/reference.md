@@ -182,9 +182,11 @@ The draft protocol, "Before drafting a comment" and "Approval to post" live in [
 # and excludeRepos; counts your open PRs there live from GitHub (used before pushing a new PR)
 <prefix> repo-cap <owner/repo> --json
 
-# List your forks and which could be deleted (#1912). A fork is prunable only when no open PR has it as head or
-# targets it, none of its branches holds your commits without a merged or closed PR (PR state, not ancestry),
-# local state does not refer to it, and it (or its parent) is not on keepForks. Dry run by default; the output
+# List your forks and which could be deleted (#1912). A fork is prunable only when no open PR (by any account) has
+# it as head or targets it, every branch tip you authored or committed was the head of a merged or closed PR into
+# another repository or was merged into one (PR state, not ancestry; a PR merged inside the fork does not count),
+# local state does not refer to it, and it (or its parent) is not on keepForks. A tip authored and committed under
+# an email not linked to your account and dated before the fork was created is not recognised as yours. Dry run by default; the output
 # carries setDigest and, when something is prunable, the exact apply command. Never run --apply yourself: deleting
 # forks is the user's decision in a terminal. It needs the delete_repo scope (gh auth refresh -h github.com -s
 # delete_repo, which the user runs), refuses when the set differs from the dry run's digest, re-checks each fork

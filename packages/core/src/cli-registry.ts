@@ -1912,7 +1912,12 @@ export const commands: CLICommandDef[] = [
           const { ForkPruneOutputSchema } = await import('./formatters/json.js');
           const { runForkPrune, printForkPrune } = await import('./commands/fork-prune.js');
           const run = async () => {
-            const data = await runForkPrune({ apply: options.apply === true, expect: options.expect });
+            const data = await runForkPrune({
+              apply: options.apply === true,
+              expect: options.expect,
+              // Text mode prints each delete as it happens; --json keeps the single envelope.
+              ...(!options.json && { onDeleted: (repo: string) => console.log(`Deleted ${repo}`) }),
+            });
             // A stopped apply (a delete refused) still prints what it did, then fails the command.
             if (data.error) process.exitCode = 1;
             return data;

@@ -17,11 +17,17 @@ import path from 'node:path';
 import type { Octokit } from '@octokit/rest';
 import { getOctokit, getStateManager, parseGitHubUrl, requireGitHubToken } from '../core/index.js';
 import type { AgentState } from '../core/types.js';
-import { ConfigurationError, ValidationError, assertAttended, getHttpStatusCode } from '../core/errors.js';
+import {
+  ConfigurationError,
+  ValidationError,
+  assertAttended,
+  errorMessage,
+  getHttpStatusCode,
+} from '../core/errors.js';
 import { getDataDir } from '../core/paths.js';
 import {
   CountingGraphQL,
-  evaluateFork,
+  evaluateAll,
   fetchBranchPRs,
   fetchFork,
   fetchForks,
@@ -36,6 +42,8 @@ export interface ForkPruneOptions {
   apply?: boolean;
   /** Digest of the prunable set a dry run printed; required with `apply`. */
   expect?: string;
+  /** Called after each successful delete, so a terminal shows it as it happens. */
+  onDeleted?: (repo: string) => void;
 }
 
 export interface ForkPruneOutput {
@@ -111,7 +119,7 @@ async function scan(
 ): Promise<{ login: string; verdicts: ForkVerdict[] }> {
   const { login, forks } = await fetchForks(gql);
   const ctx = await contextFor(gql, login, forks, state);
-  return { login, verdicts: forks.map((fork) => evaluateFork(fork, ctx)) };
+  return { login, verdicts: await evaluateAll(gql, forks, ctx) };
 }
 
 /** Throw when the token lacks `delete_repo`. A token with no `X-OAuth-Scopes` header (fine-grained) is checked at the delete. */
@@ -148,34 +156,56 @@ async function recheck(
 ): Promise<string[]> {
   const fork = await fetchFork(gql, repo);
   if (!fork) return ['no longer exists'];
-  return evaluateFork(fork, await contextFor(gql, login, [fork], state)).reasons;
+  const [verdict] = await evaluateAll(gql, [fork], await contextFor(gql, login, [fork], state));
+  return verdict.reasons;
 }
 
+/** Re-check one fork and delete it, or say why not. Throws on a failed read or delete. */
+async function pruneOne(
+  octokit: Octokit,
+  gql: CountingGraphQL,
+  login: string,
+  repo: string,
+): Promise<{ isDeleted: true } | { reasons: string[] }> {
+  // Checked again here, where the delete is, not only by the caller.
+  assertAttended('delete forks');
+  const reasons = await recheck(gql, repo, login, getStateManager().getState());
+  if (reasons.length > 0) return { reasons };
+  const problem = await freshForkProblem(octokit, repo, login);
+  if (problem) return { reasons: [problem] };
+  const [owner, name] = repo.split('/', 2);
+  await octokit.repos.delete({ owner, repo: name });
+  return { isDeleted: true };
+}
+
+function stopReason(error: unknown, repo: string): string {
+  if (getHttpStatusCode(error) === 403) return missingScopeError().message;
+  return `stopped at ${repo}: ${errorMessage(error)}`;
+}
+
+/** Delete `targets` one by one; any error stops the run and is returned with what was done so far. */
 async function applyDeletes(
   octokit: Octokit,
   gql: CountingGraphQL,
   login: string,
   targets: readonly string[],
-): Promise<Pick<ForkPruneOutput, 'deleted' | 'skipped' | 'error'>> {
-  // Checked again here, where the delete is, not only by the caller.
-  assertAttended('delete forks');
+  onDeleted: ((repo: string) => void) | undefined,
+): Promise<{ deleted: string[]; skipped: Array<{ repo: string; reasons: string[] }>; error?: string }> {
   const deleted: string[] = [];
   const skipped: Array<{ repo: string; reasons: string[] }> = [];
   for (const repo of targets) {
-    const reasons = await recheck(gql, repo, login, getStateManager().getState());
-    const problem = reasons.length > 0 ? null : await freshForkProblem(octokit, repo, login);
-    if (problem || reasons.length > 0) {
-      skipped.push({ repo, reasons: problem ? [problem] : reasons });
-      continue;
-    }
-    const [owner, name] = repo.split('/', 2);
+    let outcome: Awaited<ReturnType<typeof pruneOne>>;
     try {
-      await octokit.repos.delete({ owner, repo: name });
+      outcome = await pruneOne(octokit, gql, login, repo);
     } catch (error) {
-      if (getHttpStatusCode(error) !== 403) throw error;
-      return { deleted, skipped, error: missingScopeError().message };
+      return { deleted, skipped, error: stopReason(error, repo) };
     }
-    deleted.push(repo);
+    if ('reasons' in outcome) {
+      skipped.push({ repo, reasons: outcome.reasons });
+    } else {
+      deleted.push(repo);
+      onDeleted?.(repo);
+    }
   }
   return { deleted, skipped };
 }
@@ -210,7 +240,9 @@ export function cachedForkPruneLine(nowMs = Date.now()): string | null {
   if (summary === null) return null;
   const { prunable, checkedAt } = summary;
   if (typeof prunable !== 'number' || typeof checkedAt !== 'string' || prunable <= 0) return null;
-  if (nowMs - Date.parse(checkedAt) > FORK_PRUNE_SUMMARY_MAX_AGE_MS) return null;
+  const checkedMs = Date.parse(checkedAt);
+  if (!Number.isFinite(checkedMs) || checkedMs > nowMs || nowMs - checkedMs > FORK_PRUNE_SUMMARY_MAX_AGE_MS)
+    return null;
   const forks = prunable === 1 ? 'fork' : 'forks';
   return `🍴 ${prunable} ${forks} prunable (checked ${checkedAt.slice(0, 10)}; run fork-prune to review)`;
 }
@@ -251,7 +283,9 @@ export async function runForkPrune(options: ForkPruneOptions = {}): Promise<Fork
         'Run the dry run again and pass its new --expect value.',
     );
   }
-  const result = await applyDeletes(octokit, gql, login, targets);
+  const result = await applyDeletes(octokit, gql, login, targets, options.onDeleted);
+  // The digest line must not keep announcing forks that are gone.
+  writeSummary(targets.length - result.deleted.length);
   return { ...base, mode: 'apply', requests: gql.requests, ...result };
 }
 
@@ -269,8 +303,14 @@ function printRow(fork: ForkVerdict): void {
 export function printForkPrune(data: ForkPruneOutput): void {
   for (const fork of data.forks) printRow(fork);
   console.log(`\n${data.prunable} prunable, ${data.kept} kept (${data.requests} GraphQL requests)`);
+  if (data.mode === 'dry-run') {
+    console.log(
+      'A branch whose pull request was closed without merging counts as finished: its commits then remain only in that pull request on the parent repository.',
+    );
+  }
   if (data.applyCommand) console.log(`To delete exactly these: ${data.applyCommand}`);
-  if (data.deleted) for (const repo of data.deleted) console.log(`Deleted ${repo}`);
+  // Each delete was printed as it happened (onDeleted); this is the count.
+  if (data.deleted) console.log(`${data.deleted.length} fork(s) deleted`);
   if (data.skipped) for (const skip of data.skipped) console.log(`Skipped ${skip.repo}: ${skip.reasons.join('; ')}`);
   if (data.error) console.log(`Stopped: ${data.error}`);
 }

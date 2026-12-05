@@ -70,7 +70,7 @@ describe('fork-prune dry run (#1912)', () => {
     expect(out.forks.filter((f) => f.verdict === 'PRUNE').map((f) => f.repo)).toEqual(['me/done']);
     expect(out.forks.find((f) => f.repo === 'me/open')?.reasons).toContain('an open PR has this fork as its head');
     expect(out.forks.find((f) => f.repo === 'me/wip')?.reasons).toEqual([
-      'branch idea holds your commits with no merged or closed PR',
+      'branch idea holds your commits that no PR finished',
     ]);
     expect(out.applyCommand).toBe(`oss-autopilot fork-prune --apply --expect ${out.setDigest}`);
     expect(octokit.repos.delete).not.toHaveBeenCalled();
@@ -100,6 +100,14 @@ describe('fork-prune dry run (#1912)', () => {
       /^🍴 1 fork prunable \(checked \d{4}-\d{2}-\d{2}; run fork-prune to review\)$/,
     );
     expect(cachedForkPruneLine(Date.now() + 8 * 24 * 60 * 60 * 1000)).toBeNull();
+  });
+
+  it.each([
+    ['a garbage date', 'not a date'],
+    ['a future date', '2999-01-01T00:00:00Z'],
+  ])('ignores a cached count with %s', (_name, checkedAt) => {
+    fs.writeFileSync(path.join(getDataDir(), FORK_PRUNE_SUMMARY_FILE), JSON.stringify({ prunable: 3, checkedAt }));
+    expect(cachedForkPruneLine()).toBeNull();
   });
 });
 
@@ -177,6 +185,48 @@ describe('fork-prune --apply (#1912)', () => {
     const out = await runForkPrune({ apply: true, expect: reviewed });
     expect(out.skipped).toEqual([{ repo: 'me/done', reasons: ['not a fork when read right before the delete'] }]);
     expect(octokit.repos.delete).not.toHaveBeenCalled();
+  });
+
+  it('stops at a failed delete, reports what it already deleted, and makes no further delete', async () => {
+    const w = world();
+    w.forks.push(
+      { repo: 'me/done2', parent: 'up/done2', branches: [] },
+      { repo: 'me/done3', parent: 'up/done3', branches: [] },
+    );
+    const reviewed = await digest(w);
+    w.deleteFailures = { 'me/done2': 500 };
+    const octokit = use(w);
+    const printed: string[] = [];
+    const out = await runForkPrune({
+      apply: true,
+      expect: reviewed,
+      onDeleted: (repo) => {
+        printed.push(repo);
+      },
+    });
+    expect(out.deleted).toEqual(['me/done']);
+    expect(printed).toEqual(['me/done']);
+    expect(out.error).toBe('stopped at me/done2: HTTP 500');
+    expect(octokit.repos.delete).toHaveBeenCalledTimes(2);
+    expect(cachedForkPruneLine()).toMatch(/^🍴 2 forks prunable/);
+  });
+
+  it('skips a fork that REST says someone else owns', async () => {
+    const w = world({ restOverride: { 'me/done': { fork: true, parent: true, owner: 'someone' } } });
+    const reviewed = await digest(w);
+    const octokit = use(w);
+    const out = await runForkPrune({ apply: true, expect: reviewed });
+    expect(out.skipped).toEqual([{ repo: 'me/done', reasons: ['not owned by you'] }]);
+    expect(octokit.repos.delete).not.toHaveBeenCalled();
+  });
+
+  it('updates the cached count after an apply, so daily stops announcing deleted forks', async () => {
+    const w = world();
+    const reviewed = await digest(w);
+    expect(cachedForkPruneLine()).not.toBeNull();
+    use(w);
+    await runForkPrune({ apply: true, expect: reviewed });
+    expect(cachedForkPruneLine()).toBeNull();
   });
 
   it('needs the digest from a dry run', async () => {
