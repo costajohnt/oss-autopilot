@@ -1890,6 +1890,43 @@ export const commands: CLICommandDef[] = [
     },
   },
 
+  // ── Fork Prune (#1912) ───────────────────────────────────────────────
+  {
+    name: 'fork-prune',
+    register(program) {
+      program
+        .command('fork-prune')
+        .description(
+          'List your forks that back no open PR and hold no unmerged work of yours (dry run); --apply deletes exactly the set a dry run printed',
+        )
+        .option(
+          '--apply',
+          'Delete the prunable forks. Needs --expect from a dry run and the delete_repo token scope; refused when the set changed since that dry run, and each fork is re-checked right before its delete',
+        )
+        .option(
+          '--expect <digest>',
+          'The setDigest a dry run printed: apply refuses unless the prunable set still matches it',
+        )
+        .option('--json', 'Output as JSON')
+        .action(async (options: { apply?: boolean; expect?: string; json?: boolean }) => {
+          const { ForkPruneOutputSchema } = await import('./formatters/json.js');
+          const { runForkPrune, printForkPrune } = await import('./commands/fork-prune.js');
+          const run = async () => {
+            const data = await runForkPrune({
+              apply: options.apply === true,
+              expect: options.expect,
+              // Text mode prints each delete as it happens; --json keeps the single envelope.
+              ...(!options.json && { onDeleted: (repo: string) => console.log(`Deleted ${repo}`) }),
+            });
+            // A stopped apply (a delete refused) still prints what it did, then fails the command.
+            if (data.error) process.exitCode = 1;
+            return data;
+          };
+          await executeAction(options, run, printForkPrune, ForkPruneOutputSchema);
+        });
+    },
+  },
+
   // ── PR Preflight (#1952) ─────────────────────────────────────────────
   {
     name: 'pr-preflight',

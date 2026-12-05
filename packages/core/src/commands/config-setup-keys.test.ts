@@ -43,6 +43,7 @@ const SAMPLE: Record<string, string> = {
   preferredOrgs: 'a,b',
   untrackedOrgs: 'acme',
   aiPolicyBlocklist: 'matplotlib/matplotlib,o/r',
+  keepForks: 'me/vendored-grammar',
   avoidRepos: 'o/r',
   boostIssueTypes: 'bug',
   'add-language': 'python',
@@ -95,6 +96,7 @@ const INVALID: Record<string, string> = {
   complexIssues: 'hot',
   minRepoScoreThreshold: '-1',
   aiPolicyBlocklist: 'foo',
+  keepForks: 'foo',
   avoidRepos: 'foo',
   'remove-label': 'nope',
   'add-scope': 'expert',
@@ -167,6 +169,7 @@ describe('config with every listed key (#1887)', () => {
   it.each([
     ['avoidRepos', 'o/r'],
     ['aiPolicyBlocklist', 'matplotlib/matplotlib'],
+    ['keepForks', 'me/vendored-grammar'],
   ])('config %s with only invalid entries fails and keeps the list', async (key, seeded) => {
     await runConfig({ key, value: seeded });
 

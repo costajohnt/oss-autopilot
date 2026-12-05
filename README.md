@@ -92,7 +92,7 @@ Then add the server to your MCP client config:
 }
 ```
 
-The MCP server exposes 37 tools, 6 resources, and 4 prompts. `@latest` means you get new releases automatically; pin a version (`@oss-autopilot/mcp@<version>`) if you would rather update on your own schedule.
+The MCP server exposes 38 tools, 6 resources, and 4 prompts. `@latest` means you get new releases automatically; pin a version (`@oss-autopilot/mcp@<version>`) if you would rather update on your own schedule.
 
 </details>
 
@@ -258,6 +258,7 @@ oss-autopilot config maxActivePRs 5      # set one value
 | `issueListPath` | (none) | Path to your own curated issue list (set per machine, not synced) |
 | `projectCategories` | `[]` | Categories to prioritize (nonprofit, devtools, and so on) |
 | `preferredOrgs` | `[]` | Orgs to prioritize |
+| `keepForks` | `[]` | Forks (or their parents, `owner/repo`) that `fork-prune` never deletes. Set in a terminal only; an unattended run cannot remove entries |
 
 **Stats and badges.** `oss-autopilot stats` prints your merged-PR numbers; `--markdown` gives a shareable report and `--badge` gives shields.io endpoint JSON.
 

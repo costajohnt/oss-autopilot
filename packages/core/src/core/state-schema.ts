@@ -379,6 +379,14 @@ export const AgentConfigSchema = z
 
     aiPolicyBlocklist: z.array(z.string()).default(['matplotlib/matplotlib']),
 
+    /**
+     * Forks (owner/repo, or the parent's owner/repo) `fork-prune` must never
+     * delete: forks the user develops in directly (#1912). Matched
+     * case-insensitively. A safeguard: MCP cannot set it and an unattended
+     * run cannot shrink it.
+     */
+    keepForks: z.array(z.string()).default([]),
+
     shelvedPRUrls: z.array(z.string()).default([]),
 
     /**

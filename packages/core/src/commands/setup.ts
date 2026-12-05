@@ -110,10 +110,12 @@ const MACHINE_LOCAL_KEYS: ReadonlySet<string> = new Set([...MACHINE_PATH_KEYS, '
  */
 function prevalidateSettings(settings: string[], config: Readonly<AgentConfig>): void {
   const knownKeys = new Set(getSetupKeys());
-  const currentBlocklist = config.aiPolicyBlocklist ?? [];
-  // Each aiPolicyBlocklist pair is checked against the list the pairs before
-  // it leave, so a repeated key cannot shrink the list in two steps.
-  let blocklist = currentBlocklist;
+  // Each safeguard pair is checked against the list the pairs before it
+  // leave, so a repeated key cannot shrink the list in two steps.
+  const lists: Record<SafeguardList, readonly string[]> = {
+    aiPolicyBlocklist: config.aiPolicyBlocklist ?? [],
+    keepForks: config.keepForks ?? [],
+  };
   for (const setting of settings) {
     const [key] = setting.split('=', 1);
     if (!knownKeys.has(key)) {
@@ -122,10 +124,10 @@ function prevalidateSettings(settings: string[], config: Readonly<AgentConfig>):
     if (MACHINE_LOCAL_KEYS.has(key)) {
       assertSafeMachinePath(key, setting.slice(key.length + 1));
     }
-    if (key === 'aiPolicyBlocklist') {
+    if (isSafeguardList(key)) {
       const parsed = parseBlocklist(setting.slice(key.length + 1));
-      assertBlocklistKept(blocklist, parsed);
-      blocklist = parsed.stored ?? blocklist;
+      assertBlocklistKept(key, lists[key], parsed);
+      lists[key] = parsed.stored ?? lists[key];
     }
     if (isPacingKey(key)) {
       assertPacingKept(key, config[key], parsePacingCap(setting.slice(key.length + 1), key));
@@ -142,7 +144,15 @@ interface ParsedBlocklist {
   stored: string[] | undefined;
 }
 
-/** Split an `aiPolicyBlocklist` value the way the setting stores it. */
+/** The owner/repo lists that protect something; an unattended run may add to them, never remove (#2036, #1912). */
+const SAFEGUARD_LISTS = ['aiPolicyBlocklist', 'keepForks'] as const;
+type SafeguardList = (typeof SAFEGUARD_LISTS)[number];
+
+function isSafeguardList(key: string): key is SafeguardList {
+  return (SAFEGUARD_LISTS as readonly string[]).includes(key);
+}
+
+/** Split an `aiPolicyBlocklist` or `keepForks` value the way the setting stores it. */
 function parseBlocklist(value: string): ParsedBlocklist {
   const entries = value
     .split(',')
@@ -162,19 +172,49 @@ function parseBlocklist(value: string): ParsedBlocklist {
 }
 
 /**
- * Refuse, during an unattended run, an `aiPolicyBlocklist` value whose stored
- * list leaves out a repo now on the list (#2036). Each repo on it is a ban,
- * and the list is replaced whole, so `aiPolicyBlocklist=` lifts them all.
- * `policy set` and `policy reset` refuse unattended runs for the same reason.
- * Adding repos is still allowed. Entries compare the way bans are matched:
- * case-insensitive.
+ * Refuse, during an unattended run, an `aiPolicyBlocklist` or `keepForks`
+ * value whose stored list leaves out a repo now on the list (#2036, #1912).
+ * Each repo on the blocklist is a ban and each on keepForks is a fork
+ * fork-prune must not delete, and the list is replaced whole, so `key=`
+ * lifts them all. `policy set` and `policy reset` refuse unattended runs for
+ * the same reason. Adding repos is still allowed. Entries compare
+ * case-insensitively, the way both lists are matched.
  */
-function assertBlocklistKept(current: readonly string[], parsed: ParsedBlocklist): void {
+function assertBlocklistKept(key: SafeguardList, current: readonly string[], parsed: ParsedBlocklist): void {
   if (parsed.stored === undefined) return;
   const next = new Set(parsed.stored.map((repo) => repo.toLowerCase()));
   if (current.some((repo) => !next.has(repo.toLowerCase()))) {
-    assertAttended('remove repos from aiPolicyBlocklist');
+    assertAttended(`remove repos from ${key}`);
   }
+}
+
+/**
+ * Store an `aiPolicyBlocklist` or `keepForks` value. Invalid entries are
+ * skipped with a warning; when every entry is invalid the list is left as is
+ * (#1887). Checked again here, not only before the loop: a Gist conflict
+ * re-applies on a refreshed list that may hold repos another machine added (#2036).
+ */
+function applySafeguardList(
+  stateManager: ReturnType<typeof getStateManager>,
+  key: SafeguardList,
+  value: string,
+  results: Record<string, string>,
+  warnings: string[],
+): void {
+  const parsed = parseBlocklist(value);
+  assertBlocklistKept(key, stateManager.getState().config[key] ?? [], parsed);
+  if (parsed.invalid.length > 0) {
+    warnings.push(`Warning: Skipping invalid entries (expected "owner/repo" format): ${parsed.invalid.join(', ')}`);
+    results[`${key}_invalidEntries`] = parsed.invalid.join(', ');
+  }
+  if (parsed.stored === undefined) {
+    const what = key === 'aiPolicyBlocklist' ? 'Blocklist' : key;
+    warnings.push(`Warning: All entries were invalid. ${what} not updated.`);
+    // No results entry: nothing was stored (#1887).
+    return;
+  }
+  stateManager.updateConfig({ [key]: parsed.valid });
+  results[key] = parsed.valid.length > 0 ? parsed.valid.join(', ') : '(empty)';
 }
 
 const PACING_KEYS = ['maxNewPrsPerDay', 'maxNewForksPerDay'] as const;
@@ -257,6 +297,10 @@ export async function runSetup(options: SetupOptions): Promise<SetupOutput> {
         const [key, ...valueParts] = setting.split('=');
         const value = valueParts.join('=');
 
+        if (isSafeguardList(key)) {
+          applySafeguardList(stateManager, key, value, results, warnings);
+          continue;
+        }
         if (isPacingKey(key)) {
           results[key] = applyPacingCap(stateManager, key, value);
           continue;
@@ -371,25 +415,6 @@ export async function runSetup(options: SetupOptions): Promise<SetupOutput> {
           case 'includeDocIssues': {
             stateManager.updateConfig({ includeDocIssues: value === 'true' });
             results[key] = value === 'true' ? 'true' : 'false';
-            break;
-          }
-          case 'aiPolicyBlocklist': {
-            const parsed = parseBlocklist(value);
-            // Again here: a Gist conflict re-applies on a refreshed list that
-            // may hold repos another machine added (#2036).
-            assertBlocklistKept(stateManager.getState().config.aiPolicyBlocklist ?? [], parsed);
-            const { valid, invalid } = parsed;
-            if (invalid.length > 0) {
-              warnings.push(`Warning: Skipping invalid entries (expected "owner/repo" format): ${invalid.join(', ')}`);
-              results['aiPolicyBlocklist_invalidEntries'] = invalid.join(', ');
-            }
-            if (parsed.stored === undefined) {
-              warnings.push('Warning: All entries were invalid. Blocklist not updated.');
-              // No results entry: nothing was stored (#1887).
-              break;
-            }
-            stateManager.updateConfig({ aiPolicyBlocklist: valid });
-            results[key] = valid.length > 0 ? valid.join(', ') : '(empty)';
             break;
           }
           case 'avoidRepos': {
