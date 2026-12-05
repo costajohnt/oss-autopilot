@@ -2016,8 +2016,8 @@ export const commands: CLICommandDef[] = [
         .option('--draft', 'Open the PR as a draft, which may keep a WIP title')
         .option('--allow-script-mismatch', ALLOW_SCRIPT_MISMATCH_HELP)
         .option(
-          '--accept <ids>',
-          'Comma-separated check ids the user agreed to: any warn, and competing-work when they chose to open anyway',
+          '--accept <keys>',
+          'Comma-separated <id>:<state> keys the user agreed to, as a refusal prints them in brackets (repo-cap:warn, competing-work:at-risk); a competing-work fail only by its exact verdict',
         )
         .option('--json', 'Output as JSON')
         .action(async (issue: string | undefined, options: PrCreateCliOptions) => {

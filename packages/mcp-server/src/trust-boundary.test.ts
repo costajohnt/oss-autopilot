@@ -362,7 +362,13 @@ describe('user approval before a GitHub write (#1936)', () => {
   /** Sample arguments per gated tool, with the core function it would reach and the CLI command it names. */
   const WRITERS: Record<
     string,
-    { args: Record<string, unknown>; run: typeof mockRunPost; shows: string[]; cli: string }
+    {
+      args: Record<string, unknown>;
+      calledWith?: Record<string, unknown>;
+      run: typeof mockRunPost;
+      shows: string[];
+      cli: string;
+    }
   > = {
     post: {
       args: { url: ISSUE, message: 'Thanks, fixed in the last push.' },
@@ -386,9 +392,21 @@ describe('user approval before a GitHub write (#1936)', () => {
         title: 'fix: handle empty input',
         body: 'Fixes #1.',
         draft: true,
-        accept: ['repo-cap'],
+        accept: [{ key: 'repo-cap:warn', summary: 'at your open-PR cap for owner/repo' }],
       },
       run: mockRunPrCreate,
+      // Core gets the keys only; the summaries are for the form.
+      calledWith: {
+        dir: '/work/wt',
+        repo: 'owner/repo',
+        base: 'main',
+        issue: ISSUE,
+        head: 'me:fix',
+        title: 'fix: handle empty input',
+        body: 'Fixes #1.',
+        draft: true,
+        accept: ['repo-cap:warn'],
+      },
       shows: [
         'owner/repo',
         'Base: main',
@@ -396,7 +414,7 @@ describe('user approval before a GitHub write (#1936)', () => {
         'me:fix',
         '/work/wt',
         'draft',
-        'repo-cap',
+        'repo-cap:warn: at your open-PR cap for owner/repo',
         'fix: handle empty input',
         'Fixes #1.',
       ],
@@ -431,7 +449,7 @@ describe('user approval before a GitHub write (#1936)', () => {
     expect(asked).toHaveLength(1);
     for (const shown of writer.shows) expect(asked[0].message).toContain(shown);
     expect(writer.run).toHaveBeenCalledTimes(1);
-    expect(writer.run).toHaveBeenCalledWith(writer.args);
+    expect(writer.run).toHaveBeenCalledWith(writer.calledWith ?? writer.args);
   });
 
   it.each([

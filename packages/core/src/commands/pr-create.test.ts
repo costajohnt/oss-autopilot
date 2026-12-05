@@ -133,7 +133,14 @@ beforeEach(() => {
     repoScores: {},
     mergedPRs: [{ url: 'https://github.com/up/proj/pull/1' }],
   });
-  mocks.reposGet.mockResolvedValue({ data: { default_branch: 'main', permissions: { push: false } } });
+  mocks.reposGet.mockImplementation(({ owner }: { owner: string }) =>
+    Promise.resolve({
+      data:
+        owner === 'up'
+          ? { default_branch: 'main', permissions: { push: false } }
+          : { full_name: 'me/proj-fork', fork: true, parent: { full_name: 'up/proj' } },
+    }),
+  );
   mocks.getBranch.mockImplementation(({ branch }: { branch: string }) => {
     if (branch === 'main') return Promise.resolve({ data: { commit: { sha: ctx.upstreamHead } } });
     if (ctx.pushedHead === null) return Promise.reject(Object.assign(new Error('Branch not found'), { status: 404 }));
@@ -141,8 +148,15 @@ beforeEach(() => {
   });
   mocks.search.mockResolvedValue({ data: { total_count: 0 } });
   mocks.graphql.mockResolvedValue(issueResponse(null));
-  mocks.pullsCreate.mockImplementation((args: { draft: boolean }) =>
-    Promise.resolve({ data: { html_url: 'https://github.com/up/proj/pull/12', number: 12, draft: args.draft } }),
+  mocks.pullsCreate.mockImplementation((args: { draft: boolean; head_repo?: string }) =>
+    Promise.resolve({
+      data: {
+        html_url: 'https://github.com/up/proj/pull/12',
+        number: 12,
+        draft: args.draft,
+        head: { sha: ctx.localHead, repo: { full_name: args.head_repo ?? 'up/proj' } },
+      },
+    }),
   );
   mocks.pullsList.mockResolvedValue({ data: [] });
 });
@@ -159,6 +173,7 @@ describe('runPrCreate (#2085)', () => {
     expect(mocks.pullsCreate).toHaveBeenCalledExactlyOnceWith({
       owner: 'up',
       repo: 'proj',
+      head_repo: 'me/proj-fork',
       title: 'fix: handle blank input',
       body: options().body,
       head: 'me:fix/thing',
@@ -203,29 +218,72 @@ describe('runPrCreate (#2085)', () => {
     expect(mocks.pullsCreate).not.toHaveBeenCalled();
   });
 
-  it('a warn is refused, naming it, until the user accepts its id', async () => {
+  it('a warn is refused, naming it and its key, until the user accepts that key', async () => {
     // The user already has an open PR closing the issue: competing-work warns.
     mocks.graphql.mockResolvedValue(issueResponse('me'));
 
-    await expect(runPrCreate(options())).rejects.toThrow(/no PR was created: competing-work \(warn\): /);
+    await expect(runPrCreate(options())).rejects.toThrow(
+      /no PR was created: competing-work \(warn\): own-open-pr: .* \[competing-work:own-open-pr\]/,
+    );
+    await expect(runPrCreate(options({ accept: ['competing-work'] }))).rejects.toThrow(/competing-work \(warn\)/);
     expect(mocks.pullsCreate).not.toHaveBeenCalled();
 
-    const data = await runPrCreate(options({ accept: ['competing-work', 'repo-cap'] }));
-    expect(data.accepted).toEqual(['competing-work']);
+    const data = await runPrCreate(options({ accept: ['competing-work:own-open-pr', 'repo-cap:warn'] }));
+    expect(data.accepted).toEqual(['competing-work:own-open-pr']);
     expect(mocks.pullsCreate).toHaveBeenCalledTimes(1);
   });
 
-  it('accepting a fail downgrades only competing-work', async () => {
+  it('accepting a fail downgrades only competing-work, and only in the state the user saw', async () => {
     mocks.graphql.mockResolvedValue(issueResponse('someone-else'));
-    await expect(runPrCreate(options())).rejects.toThrow(/competing-work \(fail\)/);
+    await expect(runPrCreate(options())).rejects.toThrow(/competing-work \(fail\): taken: .* \[competing-work:taken\]/);
+    // Accepted as the user's own PR (a warn); it is someone else's now (a fail).
+    await expect(runPrCreate(options({ accept: ['competing-work:own-open-pr'] }))).rejects.toThrow(
+      /competing-work \(fail\)/,
+    );
 
-    const data = await runPrCreate(options({ accept: ['competing-work'] }));
-    expect(data).toMatchObject({ verdict: 'fail', accepted: ['competing-work'] });
+    const data = await runPrCreate(options({ accept: ['competing-work:taken'] }));
+    expect(data).toMatchObject({ verdict: 'fail', accepted: ['competing-work:taken'] });
 
     await expect(
-      runPrCreate(options({ title: '[WIP] fix: x', accept: ['competing-work', 'pr-description'] })),
+      runPrCreate(options({ title: '[WIP] fix: x', accept: ['competing-work:taken', 'pr-description:fail'] })),
     ).rejects.toThrow(/pr-description \(fail\)/);
     expect(mocks.pullsCreate).toHaveBeenCalledTimes(1);
+  });
+
+  it('blocks when no username is configured, because the cap could not run', async () => {
+    mocks.getState.mockReturnValue({
+      config: { githubUsername: '', maxOpenPRsPerRepo: 2, maxOpenPRsColdRepo: 0, excludeRepos: [] },
+      repoScores: {},
+      mergedPRs: [{ url: 'https://github.com/up/proj/pull/1' }],
+    });
+    await expect(runPrCreate(options({ head: 'fix/thing', accept: ['repo-cap:skipped'] }))).rejects.toThrow(
+      /githubUsername is not configured/,
+    );
+    expect(mocks.pullsCreate).not.toHaveBeenCalled();
+  });
+
+  it('refuses a source repo that is not a fork of the target', async () => {
+    mocks.reposGet.mockImplementation(({ owner }: { owner: string }) =>
+      Promise.resolve({
+        data: owner === 'up' ? { default_branch: 'main' } : { full_name: 'me/proj-fork', fork: false },
+      }),
+    );
+    await expect(runPrCreate(options())).rejects.toThrow(/me\/proj-fork is not a fork of up\/proj/);
+    expect(mocks.pullsCreate).not.toHaveBeenCalled();
+  });
+
+  it('reports loudly, with the URL, when GitHub opened the PR from another commit', async () => {
+    mocks.pullsCreate.mockResolvedValue({
+      data: {
+        html_url: 'https://github.com/up/proj/pull/12',
+        number: 12,
+        draft: false,
+        head: { sha: 'e'.repeat(40), repo: { full_name: 'me/proj-fork' } },
+      },
+    });
+    await expect(runPrCreate(options())).rejects.toThrow(
+      /PR #12 was created at https:\/\/github.com\/up\/proj\/pull\/12, but GitHub opened it from me\/proj-fork at eeeeeee.*The PR exists/,
+    );
   });
 
   it.each([
@@ -255,7 +313,9 @@ describe('runPrCreate (#2085)', () => {
     await expect(runPrCreate(options())).rejects.toThrow(message);
     expect(mocks.pullsCreate).not.toHaveBeenCalled();
   });
+});
 
+describe('runPrCreate: the head and the create call (#2085)', () => {
   it('refuses a head owner that is neither the user nor the target repo owner', async () => {
     await expect(runPrCreate(options({ head: 'someone:fix/thing' }))).rejects.toThrow(
       /head owner someone is neither you \(me\) nor up/,
@@ -267,6 +327,7 @@ describe('runPrCreate (#2085)', () => {
     await runPrCreate(options({ head: 'fix/thing' }));
     expect(mocks.getBranch).toHaveBeenCalledWith({ owner: 'up', repo: 'proj', branch: 'fix/thing' });
     expect(mocks.pullsCreate).toHaveBeenCalledWith(expect.objectContaining({ head: 'up:fix/thing' }));
+    expect(mocks.pullsCreate.mock.calls[0][0]).not.toHaveProperty('head_repo');
   });
 
   it('refuses when the checks resolve another repo than the one the user was shown', async () => {
@@ -283,7 +344,15 @@ describe('runPrCreate (#2085)', () => {
     mocks.pullsCreate.mockRejectedValue(new Error('A pull request already exists for me:fix/thing.'));
     mocks.pullsList.mockResolvedValue({
       data: [
-        { html_url: 'https://github.com/up/proj/pull/11', number: 11, draft: false, head: { sha: ctx.localHead } },
+        {
+          html_url: 'https://github.com/up/proj/pull/11',
+          number: 11,
+          draft: false,
+          head: { sha: ctx.localHead },
+          user: { login: 'Me' },
+          title: options().title,
+          body: options().body,
+        },
       ],
     });
 
@@ -297,6 +366,38 @@ describe('runPrCreate (#2085)', () => {
       state: 'open',
     });
     expect(data).toMatchObject({ prUrl: 'https://github.com/up/proj/pull/11', number: 11, alreadyExisted: true });
+  });
+
+  it.each([
+    ['another author', { user: { login: 'someone' } }],
+    ['another title', { title: 'fix: older text' }],
+    ['another body', { body: 'Older body.' }],
+    ['another draft state', { draft: true }],
+  ])('a failed create does not take an open PR with %s as this one, and names it', async (_label, differs) => {
+    mocks.pullsCreate.mockRejectedValue(new Error('A pull request already exists for me:fix/thing.'));
+    const open = {
+      html_url: 'https://github.com/up/proj/pull/11',
+      number: 11,
+      draft: false,
+      head: { sha: ctx.localHead },
+      user: { login: 'me' },
+      title: options().title,
+      body: options().body,
+    };
+    mocks.pullsList.mockResolvedValue({ data: [{ ...open, ...differs }] });
+
+    await expect(runPrCreate(options())).rejects.toThrow(
+      /PR #11 \(https:\/\/github.com\/up\/proj\/pull\/11\) is open from me:fix\/thing at this commit, but its author, title, body or draft state differ/,
+    );
+  });
+
+  it('a failed create whose lookup also fails says so, with both errors', async () => {
+    mocks.pullsCreate.mockRejectedValue(new Error('502 Bad Gateway'));
+    mocks.pullsList.mockRejectedValue(new Error('timeout'));
+
+    await expect(runPrCreate(options())).rejects.toThrow(
+      /Creating the PR failed \(502 Bad Gateway\) and the lookup for an open PR from me:fix\/thing failed too \(timeout\)/,
+    );
   });
 
   it('a failed create with no matching open PR says nothing was found', async () => {

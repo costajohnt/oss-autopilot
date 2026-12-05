@@ -420,6 +420,8 @@ export interface PreflightRun {
   output: PrPreflightOutput;
   facts: PreflightFacts;
   remotes: GitRemote[];
+  /** HEAD when the run started, before any check read the branch; null on an unborn branch. */
+  headSha: string | null;
 }
 
 /** Run every preflight check against staged text already read; `pr-create` sends exactly the text it checked (#2085). */
@@ -428,6 +430,7 @@ export async function runPreflightOnText(options: PreflightRunOptions, staged: S
     throw new ValidationError(`Invalid base branch name: ${options.base}`);
   }
   const dir = repoRoot(options.dir ?? process.cwd());
+  const headSha = tryGit(dir, ['rev-parse', '--verify', '--quiet', 'HEAD']);
   const remotes = parseRemotesOutput(git(dir, ['remote', '-v']));
   const target = resolveTarget(remotes, options.issue);
   const sm = getStateManager();
@@ -453,7 +456,7 @@ export async function runPreflightOnText(options: PreflightRunOptions, staged: S
   const { repo, remote, issueUrl, branch, mergeBase, ahead, behind } = facts;
   const result = runPreflightChecks(facts);
   const output = { ...result, dir, repo, issueUrl, branch, remote, base, mergeBase, ahead, behind };
-  return { output, facts, remotes };
+  return { output, facts, remotes, headSha };
 }
 
 /** Text mode: the verdict, then one line per check. */
