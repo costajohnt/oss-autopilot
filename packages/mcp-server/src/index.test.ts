@@ -447,7 +447,11 @@ describe('approval gate over the HTTP transport (#2054)', { timeout: 30_000 }, (
   const WRITERS: Array<[name: string, args: Record<string, unknown>, cli: string]> = [
     ['post', { url: ISSUE, message: 'Thanks, fixed in the last push.' }, 'oss-autopilot post '],
     ['claim', { issueUrl: ISSUE }, 'oss-autopilot claim '],
-    ['pr-create', { dir: '/work/wt', head: 'me:fix', title: 'fix: x', body: 'Fixes #1.' }, 'oss-autopilot pr-create '],
+    [
+      'pr-create',
+      { dir: '/work/wt', repo: 'owner/repo', base: 'main', head: 'me:fix', title: 'fix: x', body: 'Fixes #1.' },
+      'oss-autopilot pr-create ',
+    ],
     ['guidelines-store', { repo: 'owner/repo', content: 'be nice', reviewed: true }, 'oss-autopilot guidelines store '],
     ['guidelines-reset', { repo: 'owner/repo' }, 'oss-autopilot guidelines reset '],
   ];

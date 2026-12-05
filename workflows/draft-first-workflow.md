@@ -541,7 +541,7 @@ Leave out `--template-file "<pr-template-path>"` when the repo has no template.
 - `competing-work` (someone else has an open PR that closes the issue, it is assigned to someone else, or it closed): list `details.assignees` and `details.openPRs`, then use AskUserQuestion:
   1. "Abandon this branch": Report: "Skipping PR creation. Branch `{branchName}` stays local; you can delete it with `git branch -D {branchName}` once you've confirmed the work is duplicate." Return to the core router.
   2. "Comment on the issue first": draft a short comment for the issue (e.g. asking whether a second approach is welcome), show it for approval, post only on explicit approval, then return to the core router without pushing.
-  3. "Open anyway (I have checked the competing work)": only when `competing-work` is the sole `fail` entry. Continue to "3. Show PR Summary". Never offered or assumed unattended.
+  3. "Open anyway (I have checked the competing work)": only when `competing-work` is the sole `fail` entry. Add `competing-work` to the ids the user accepted (step 6 passes them with `--accept`), then continue to "3. Show PR Summary". Never offered or assumed unattended.
 - `head-branch` or `base-branch` (on the default branch, detached HEAD, target branch missing upstream): say what has to change and return to the core router.
 - `pacing` (the user's optional `maxNewPrsPerDay` or `maxNewForksPerDay` cap is reached; the summary starts with `deferred:` and gives the cap, the count in the last 24 hours and when the window frees): the PR is deferred, not abandoned. Do not offer to open anyway and do not delete anything. Report: "Deferred by your pacing cap: {summary}. Branch `{branchName}` stays local with its commits, and the staged title and body stay in the draft directory; re-run this step after the time given." Return to the core router. Unattended: report the item as deferred with the summary, not blocked.
 - `repo-policy` (the repo bans AI-assisted contributions, takes PRs from collaborators only, or you are at its limit of open AI-assisted PRs): do NOT offer to open anyway. Report the `summary` and return to the core router. If the user says the recorded policy is wrong, they correct it themselves with `policy set` and re-run this step.
@@ -551,7 +551,7 @@ Leave out `--template-file "<pr-template-path>"` when the repo has no template.
 
 **`warn`:** show the `summary` of every `warn` entry and continue only if the user agrees. A `repo-policy` warn names the action each rule needs (put the disclosure line from `details.disclosureText` in the staged body; with no recorded line, write a disclosure that meets the rule quoted in `details.sources` and offer to record it with the `policy set` command the summary names; get assigned first; for a maintainer-label gate, check the issue's labels in `details.issueLabels` against the rule in `details.sources`: preflight passes it only when the issue carries the exact label the user recorded, so with none recorded ask the user which label is the gate and offer the `policy set --gate-label` command the summary names, and never treat a label that only looks like acceptance as the gate; sign the CLA; or record the policy). Do it before continuing: after editing the staged body, show the user the change and re-run this step. Use AskUserQuestion: "Open the PR anyway?"
 
-1. "Continue": Continue to "3. Show PR Summary".
+1. "Continue": add the `id` of every `warn` entry to the ids the user accepted (step 6 passes them with `--accept`), then continue to "3. Show PR Summary".
 2. "Stop here": Report: "Branch `{branchName}` stays local." Return to the core router. Do NOT push or create a PR.
 3. Only when `upstream-drift` warns with `details.overlapCount` above 0 (upstream commits since the branch point that touch the same files, so the same fix may have merged; list them): "Re-vet the issue": run the issue-scout vet again on `{issueContext.url}`. If the vet returns "already fixed" / "closed", handle as "Abandon this branch" above; otherwise re-prompt.
 4. Only when `upstream-drift` warns: "Rebase first": `git rebase {data.remote}/{data.base}`, then re-run this step. On conflicts, `git rebase --abort` and re-prompt.
@@ -623,7 +623,11 @@ branch=$(git branch --show-current)
 
 **If `$forkOwner` is empty** (e.g., `gh` not authenticated, network error): fall back to parsing the remote URL: `forkOwner=$(git remote get-url origin | sed -n 's|.*github.com[:/]\([^/]*\)/.*|\1|p')`. If still empty, ask the user to provide their fork owner name manually. **If `$branch` is empty** (detached HEAD state, e.g., during a rebase or in CI): report "Cannot create a PR from a detached HEAD. Please check out a named branch first." Do NOT run `pr-create` with an empty `$forkOwner` or `$branch`.
 
-`pr-create` runs the preflight checks of "2. Preflight Gate" again on the staged files, with the title and body always checked, and creates the PR only when none fails, with exactly the title, body and draft value it checked. Never create the PR any other way. Leave out `--template-file "<pr-template-path>"` when the repo has no template, and the issue URL when there is no issue, as in step 2.
+`pr-create` fetches the target branch and runs the preflight checks of "2. Preflight Gate" again on the staged files, with the title and body always checked. It creates nothing when a GitHub read fails, when a check fails, when a check warns and its id is not accepted, or when the pushed branch is not the commit it checked. Otherwise it opens the PR with exactly the title, body and draft value it checked. Never create the PR any other way.
+
+- Leave out `--template-file "<pr-template-path>"` when the repo has no template, and the issue URL when there is no issue, as in step 2.
+- Add `--accept "<id>,<id>"` with every check id the user agreed to in step 2: each `warn` they continued past, and `competing-work` when they chose "Open anyway". `competing-work` is the only `fail` that `--accept` can pass. Never add an id the user did not agree to.
+- Add `--allow-script-mismatch` when step 2 needed it.
 
 **If user chose "Create as ready for review":**
 ```bash
@@ -635,7 +639,7 @@ node "${CLAUDE_PLUGIN_ROOT}/packages/core/dist/cli.bundle.cjs" pr-create "{issue
 node "${CLAUDE_PLUGIN_ROOT}/packages/core/dist/cli.bundle.cjs" pr-create "{issueContext.url}" --draft --head "$forkOwner:$branch" --title-file "<pr-title-path>" --body-file "<pr-body-path>" --template-file "<pr-template-path>" --json
 ```
 
-**If `pr-create` succeeds**, store in session context:
+**If `pr-create` succeeds**, store in session context (`data.alreadyExisted: true` means the create call failed but the PR was already open from this branch at the checked commit: treat it as created):
 - `prNumber` — `data.number`
 - `prUrl` — `data.prUrl`
 - `baseBranch` — `data.base`
@@ -661,7 +665,9 @@ An empty `released` list is fine (the claim had expired or this was a foreground
 **→ Proceed to Step 9 (compliance check) below**
 
 **If `pr-create` fails** (`success: false`):
-- An error that starts with `Preflight failed` names each failed check: nothing was created. Handle each one as in "2. Preflight Gate", then come back here.
+- An error that starts with `Preflight did not pass` names each check that failed or warned without being accepted: nothing was created. A `warn` here that step 2 did not show is new: ask the user as in "2. Preflight Gate". Handle a `fail` as there too, then come back here.
+- An error that starts with `No PR was created: could not read` means a GitHub read failed, so a guard could not run: nothing was created. Offer "Retry" or "Done for now".
+- An error that ends with `push first; no PR was created` means GitHub does not hold the checked commit: run "5. Push" again, then come back here.
 - Otherwise report the specific error
 - Offer options:
   1. "Retry" — re-run the command

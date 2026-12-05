@@ -514,7 +514,11 @@ describe('every registered tool executes through wrapTool (smoke)', () => {
     ['comments', 'runComments', { prUrl: PR }],
     ['post', 'runPost', { url: ISSUE, message: 'hello' }],
     ['claim', 'runClaim', { issueUrl: ISSUE }],
-    ['pr-create', 'runPrCreate', { dir: '/work/wt', head: 'me:fix', title: 'fix: x', body: 'Fixes it.' }],
+    [
+      'pr-create',
+      'runPrCreate',
+      { dir: '/work/wt', repo: REPO, base: 'main', head: 'me:fix', title: 'fix: x', body: 'Fixes it.' },
+    ],
     ['config', 'runConfig', {}],
     ['init', 'runInit', { username: 'someone' }],
     ['setup', 'runSetup', {}],
@@ -588,7 +592,7 @@ describe('every registered tool executes through wrapTool (smoke)', () => {
   it('pr-create passes the approved title, body and head through, draft false unless set (#2085)', async () => {
     const create = vi.mocked(commands.runPrCreate);
     create.mockResolvedValue({} as never);
-    const args = { dir: '/work/wt', head: 'me:fix', title: 'fix: x', body: 'Fixes it.' };
+    const args = { dir: '/work/wt', repo: REPO, base: 'main', head: 'me:fix', title: 'fix: x', body: 'Fixes it.' };
     await client.callTool({ name: 'pr-create', arguments: args });
     expect(create).toHaveBeenLastCalledWith({ ...args, draft: false });
     await client.callTool({ name: 'pr-create', arguments: { ...args, draft: true } });

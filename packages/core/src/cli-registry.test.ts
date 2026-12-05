@@ -58,7 +58,7 @@ vi.mock('./formatters/json.js', () => ({
   PRTemplateOutputSchema: { name: 'PRTemplateOutputSchema' },
   RepoCapStatusSchema: { name: 'RepoCapStatusSchema' },
   PrPreflightOutputSchema: { name: 'PrPreflightOutputSchema' },
-  PrCreateOutputSchema: { name: 'PrCreateOutputSchema' },
+  PrCreateOutputSchema: { name: 'PrCreateOutputSchema', safeParse: vi.fn(() => ({ success: true })) },
   ParseIssueListOutputSchema: { name: 'ParseIssueListOutputSchema' },
   CheckIntegrationOutputSchema: { name: 'CheckIntegrationOutputSchema' },
   DetectFormattersOutputSchema: { name: 'DetectFormattersOutputSchema' },
@@ -2602,6 +2602,8 @@ describe('pr-create command (#2085)', () => {
       '--template-file',
       'tpl.md',
       '--draft',
+      '--accept',
+      'repo-cap, competing-work',
       '--json',
     ]);
 
@@ -2615,8 +2617,35 @@ describe('pr-create command (#2085)', () => {
       template: '## Summary\n',
       draft: true,
       allowScriptMismatch: false,
+      accept: ['repo-cap', 'competing-work'],
     });
-    expect(mockOutputJsonValidated).toHaveBeenCalledWith(PrCreateOutputSchema, data);
+    // Checked after the PR exists: a drift warns and still prints the PR (#2085).
+    expect(PrCreateOutputSchema.safeParse).toHaveBeenCalledWith(data);
+    expect(mockOutputJson).toHaveBeenCalledWith(data);
+  });
+
+  it('a schema drift after the create warns and still outputs the PR', async () => {
+    mockReadDraft.mockImplementation((file: string) => ({ content: files[file] }));
+    mockRunPrCreate.mockResolvedValue(data);
+    vi.mocked(PrCreateOutputSchema.safeParse).mockReturnValueOnce({ success: false } as never);
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+
+    await buildProgram('pr-create').parseAsync([
+      'node',
+      'cli',
+      'pr-create',
+      '--head',
+      'fix',
+      '--title-file',
+      'title.txt',
+      '--body-file',
+      'body.md',
+      '--json',
+    ]);
+
+    expect(warn).toHaveBeenCalledWith('Warning: pr-create output drifted from its schema');
+    expect(mockOutputJson).toHaveBeenCalledWith(data);
+    warn.mockRestore();
   });
 
   it('defaults draft to false and leaves the template out', async () => {
@@ -2635,7 +2664,9 @@ describe('pr-create command (#2085)', () => {
       'body.md',
     ]);
 
-    expect(mockRunPrCreate).toHaveBeenCalledWith(expect.objectContaining({ draft: false, template: undefined }));
+    expect(mockRunPrCreate).toHaveBeenCalledWith(
+      expect.objectContaining({ draft: false, template: undefined, accept: undefined }),
+    );
     expect(mockPrintPrCreate).toHaveBeenCalledWith(data);
   });
 });

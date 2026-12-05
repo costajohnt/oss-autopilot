@@ -132,7 +132,7 @@ The token persists across restarts. To rotate, delete the file and restart — a
 | `comments` | Fetch and display PR comments | Yes |
 | `post` | Post a comment on an issue or PR; asks the user to approve first (see below) | No |
 | `claim` | Claim an issue by posting a comment; asks the user to approve first (see below) | No |
-| `pr-create` | Run the PR preflight checks on a title and body, then open the PR with exactly that text; nothing is created when a check fails. Asks the user to approve first (see below) | No |
+| `pr-create` | Run the PR preflight checks on a title and body, then open the PR with exactly that text; nothing is created when a check fails, a warn is not accepted, or a GitHub read fails. Asks the user to approve first, showing the repo, base, issue, head and accepted checks (see below) | No |
 | `config` | Get or set configuration values (not the terminal-only settings, see below) | No |
 | `init` | Initialize with a GitHub username | No |
 | `setup` | Configure preferences (languages, interests); same settings refused | No |

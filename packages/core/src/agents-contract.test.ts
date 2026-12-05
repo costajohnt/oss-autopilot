@@ -684,14 +684,14 @@ describe('docs/agents-tool-rationale.md ↔ agent frontmatter parity (#1419)', (
 
 // ── PR creation goes through pr-create (#2085) ───────────────────────────
 
-describe('no prompt file opens a PR with a bare `gh pr create` (#2085)', () => {
+describe('no prompt file opens a PR with a bare `gh pr create` or `gh pr new` (#2085)', () => {
   it('every PR is created through the pr-create command, which runs the preflight checks first', () => {
     const offenders = listMarkdownFiles().flatMap((file) =>
       fs
         .readFileSync(file, 'utf8')
         .split('\n')
         .map((line, index) =>
-          /\bgh\s+pr\s+create\b/.test(line) ? `${path.relative(REPO_ROOT, file)}:${index + 1}` : '',
+          /\bgh\s+pr\s+(?:create|new)\b/.test(line) ? `${path.relative(REPO_ROOT, file)}:${index + 1}` : '',
         )
         .filter((hit) => hit !== ''),
     );

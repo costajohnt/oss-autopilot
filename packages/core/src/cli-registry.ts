@@ -49,6 +49,7 @@ interface PrCreateCliOptions {
   templateFile?: string;
   draft?: boolean;
   allowScriptMismatch?: boolean;
+  accept?: string;
 }
 
 /** Options commander parses for `policy set`. */
@@ -115,6 +116,8 @@ export function handleCommandError(err: unknown, json?: boolean): never {
  *    pr-template, repo-cap, pr-preflight, repo-vet, detect-formatters, work (claim/finish/release/list),
  *    dashboard launch,
  *    policy (get/set).
+ *    `pr-create` checks its schema itself after the PR exists and only warns
+ *    on a mismatch, so a drift never reports a created PR as failed (#2085).
  *
  * 2. **Goldens-only**: no Zod schema exists; the command returns a TS
  *    interface and its `*.contract.test.ts` golden snapshot is the only
@@ -2012,6 +2015,10 @@ export const commands: CLICommandDef[] = [
         .option('--base <branch>', 'Branch the PR will target (default: the upstream default branch)')
         .option('--draft', 'Open the PR as a draft, which may keep a WIP title')
         .option('--allow-script-mismatch', ALLOW_SCRIPT_MISMATCH_HELP)
+        .option(
+          '--accept <ids>',
+          'Comma-separated check ids the user agreed to: any warn, and competing-work when they chose to open anyway',
+        )
         .option('--json', 'Output as JSON')
         .action(async (issue: string | undefined, options: PrCreateCliOptions) => {
           const { PrCreateOutputSchema } = await import('./formatters/json.js');
@@ -2028,8 +2035,16 @@ export const commands: CLICommandDef[] = [
               template: options.templateFile === undefined ? undefined : readDraft(options.templateFile).content,
               draft: options.draft === true,
               allowScriptMismatch: options.allowScriptMismatch === true,
+              accept: options.accept?.split(',').map((id) => id.trim()),
             });
-          await executeAction(options, run, printPrCreate, PrCreateOutputSchema);
+          // The PR exists once run() returns, so a shape mismatch warns instead of reporting a failure.
+          const checked = async () => {
+            const data = await run();
+            if (!PrCreateOutputSchema.safeParse(data).success)
+              console.warn('Warning: pr-create output drifted from its schema');
+            return data;
+          };
+          await executeAction(options, checked, printPrCreate);
         });
     },
   },

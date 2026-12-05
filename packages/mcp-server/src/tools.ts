@@ -115,6 +115,13 @@ const KNOWN_CONFIG_KEYS = mcpSettableKeys([...new Set([...getSetupKeys(), ...get
 const MCP_REFUSED_SETTINGS = mcpRefusedSettings().join(', ');
 const configKeySchema = KNOWN_CONFIG_KEYS.length > 0 ? z.enum(KNOWN_CONFIG_KEYS as [string, ...string[]]) : z.string(); // defensive: if the registry is empty, fall back to the old shape
 
+/** The `pr-create` tool's arguments: the core options, with `repo` and `base` required so the form shows them. */
+type PrCreateArgs = Omit<Parameters<typeof runPrCreate>[0], 'draft' | 'repo' | 'base'> & {
+  repo: string;
+  base: string;
+  draft?: boolean;
+};
+
 /** One-shot Gist persistence activation (memoized per process, #1368). */
 let gistInitPromise: Promise<void> | null = null;
 /** Non-null while the process is in gist-configured-but-local-only mode
@@ -779,11 +786,15 @@ export function registerTools(server: McpServer): void {
     'pr-create',
     {
       description:
-        "Open a pull request after running the PR preflight checks on this exact title and body. WARNING: opens a public PR under the authenticated user's identity. Irreversible (the PR can only be closed, not un-opened). Do not call without explicit user confirmation. Nothing is created when a check fails; the error names the failed checks. The server shows the user the title and body and creates the PR only after they approve; refused when the host cannot show that form, and in unattended runs.",
+        "Open a pull request after running the PR preflight checks on this exact title and body. WARNING: opens a public PR under the authenticated user's identity. Irreversible (the PR can only be closed, not un-opened). Do not call without explicit user confirmation. Nothing is created when a check fails, when a warn is not in `accept`, when a GitHub read fails, or when the pushed branch is not the checked commit; the error names the reason. `repo` must be the repository the checks resolve. The server shows the user the repo, base, issue, head, draft state, accepted checks, title and body, and creates the PR only after they approve; refused when the host cannot show that form, and in unattended runs.",
       inputSchema: z.object({
         dir: z.string().min(1).describe('Local clone or worktree with the head branch checked out'),
+        repo: z
+          .string()
+          .regex(/^[\w.-]+\/[\w.-]+$/, 'Repository must be in `owner/repo` format')
+          .describe('The repository the PR is opened in; refused when the checks resolve another'),
+        base: z.string().min(1).describe('Branch the PR targets'),
         issue: z.string().optional().describe('Issue URL, or an issue number in the upstream repository'),
-        base: z.string().optional().describe('Branch the PR targets (default: the upstream default branch)'),
         head: z.string().min(1).describe('The PR head: <fork-owner>:<branch>, or <branch> in the same repo'),
         title: z.string().min(1).describe('The PR title'),
         body: z.string().describe('The PR body'),
@@ -792,19 +803,30 @@ export function registerTools(server: McpServer): void {
           .optional()
           .describe("The repo's PR template; body lines copied from it are not a description"),
         draft: z.boolean().optional().describe('Open the PR as a draft, which may keep a WIP title'),
+        accept: z
+          .array(z.string())
+          .optional()
+          .describe('Check ids the user agreed to: any warn, and competing-work when they chose to open anyway'),
       }),
       annotations: { readOnlyHint: false, destructiveHint: true, openWorldHint: true },
     },
     requireApproval(
       hostCapabilities,
       'create a pull request',
-      'oss-autopilot pr-create --head <head> --title-file <path> --body-file <path> [--draft]',
-      (args: { head: string; title: string; body: string; draft?: boolean }) =>
-        `Open this ${args.draft === true ? 'draft ' : ''}pull request from ${args.head} under your GitHub account?\n\n` +
-        `${framed('title', args.title)}\n\n${framed('body', args.body)}`,
-      wrapTool((args: Omit<Parameters<typeof runPrCreate>[0], 'draft'> & { draft?: boolean }) =>
-        runPrCreate({ ...args, draft: args.draft === true }),
-      ),
+      'oss-autopilot pr-create --head <head> --title-file <path> --body-file <path> [--draft] [--accept <ids>]',
+      (args: PrCreateArgs) =>
+        [
+          `Open this ${args.draft === true ? 'draft ' : ''}pull request in ${args.repo} under your GitHub account?`,
+          `Base: ${args.base}`,
+          `Head: ${args.head} (checked out in ${args.dir})`,
+          `Issue: ${args.issue ?? 'none'}`,
+          `Accepted checks: ${args.accept?.join(', ') || 'none'}`,
+          '',
+          framed('title', args.title),
+          '',
+          framed('body', args.body),
+        ].join('\n'),
+      wrapTool((args: PrCreateArgs) => runPrCreate({ ...args, draft: args.draft === true })),
     ),
   );
 

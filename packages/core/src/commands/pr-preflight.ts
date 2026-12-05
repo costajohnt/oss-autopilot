@@ -406,18 +406,24 @@ function draftOrNull(file: string | undefined): string | null {
 /** Run every preflight check for the branch checked out in `options.dir`. */
 export async function runPrPreflight(options: PrPreflightOptions): Promise<PrPreflightOutput> {
   // Read before anything else, so a bad path fails before any GitHub read.
-  return runPreflightOnText(options, {
+  const staged = {
     prBody: draftOrNull(options.bodyFile),
     prTitle: draftOrNull(options.titleFile),
     prTemplate: draftOrNull(options.templateFile),
-  });
+  };
+  const run = await runPreflightOnText(options, staged);
+  return run.output;
+}
+
+/** What one preflight run saw: the output, the facts behind it (read errors included) and the clone's remotes. */
+export interface PreflightRun {
+  output: PrPreflightOutput;
+  facts: PreflightFacts;
+  remotes: GitRemote[];
 }
 
 /** Run every preflight check against staged text already read; `pr-create` sends exactly the text it checked (#2085). */
-export async function runPreflightOnText(
-  options: PreflightRunOptions,
-  staged: StagedPrText,
-): Promise<PrPreflightOutput> {
+export async function runPreflightOnText(options: PreflightRunOptions, staged: StagedPrText): Promise<PreflightRun> {
   if (options.base !== undefined && !BRANCH_NAME_PATTERN.test(options.base)) {
     throw new ValidationError(`Invalid base branch name: ${options.base}`);
   }
@@ -446,7 +452,8 @@ export async function runPreflightOnText(
   };
   const { repo, remote, issueUrl, branch, mergeBase, ahead, behind } = facts;
   const result = runPreflightChecks(facts);
-  return { ...result, dir, repo, issueUrl, branch, remote, base, mergeBase, ahead, behind };
+  const output = { ...result, dir, repo, issueUrl, branch, remote, base, mergeBase, ahead, behind };
+  return { output, facts, remotes };
 }
 
 /** Text mode: the verdict, then one line per check. */

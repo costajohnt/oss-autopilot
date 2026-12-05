@@ -945,7 +945,9 @@ export const PrCreateOutputSchema = z.object({
   base: z.string(),
   head: z.string(),
   draft: z.boolean(),
-  verdict: z.enum(['pass', 'warn']),
+  alreadyExisted: z.boolean(),
+  verdict: z.enum(['pass', 'warn', 'fail']),
+  accepted: z.array(z.string()),
   checks: z.array(PrPreflightCheckSchema),
 });
 
