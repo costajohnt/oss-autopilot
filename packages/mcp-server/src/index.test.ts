@@ -562,30 +562,100 @@ describe('approval gate over the HTTP transport (#2054)', { timeout: 30_000 }, (
     expect(fetched()).toContain('POST https://api.github.com/repos/owner/repo/issues/1/comments');
   });
 
-  it('an SDK client that declares a form is refused without being asked', async () => {
-    // The SDK client negotiates a pre-2026 revision here (this transport does
-    // not offer 2026-07-28), so its capabilities reach only the initialize POST.
-    const handle = await startServer();
-    const client = new Client({ name: 'test-client', version: '1.0.0' }, { capabilities: { elicitation: {} } });
-    let asked = 0;
-    client.setRequestHandler('elicitation/create', async () => {
-      asked += 1;
-      return { action: 'accept', content: { approve: true } };
-    });
+  type Answer = { action: 'accept' | 'decline' | 'cancel'; content?: { approve: boolean } };
+  const APPROVE: Answer = { action: 'accept', content: { approve: true } };
+
+  /**
+   * Call `post` from an SDK client over the shipped HTTP server. `auto`
+   * negotiates 2026-07-28 through server/discover, as a current host does;
+   * `legacy` (the SDK default) opens with a 2025-era initialize.
+   */
+  async function sdkPost(
+    handle: HttpServerHandle,
+    mode: 'auto' | 'legacy',
+    capabilities: Record<string, unknown>,
+    answer: Answer,
+  ) {
+    const client = new Client(
+      { name: 'test-client', version: '1.0.0' },
+      { capabilities, versionNegotiation: { mode } },
+    );
+    const asked: string[] = [];
+    // The SDK refuses a handler for a capability the client did not declare.
+    if (capabilities.elicitation !== undefined) {
+      client.setRequestHandler('elicitation/create', async (request) => {
+        asked.push((request.params as { message: string }).message);
+        return answer;
+      });
+    }
     await client.connect(
       new StreamableHTTPClientTransport(new URL(`http://127.0.0.1:${handle.port}/mcp`), {
         requestInit: { headers: { Authorization: `Bearer ${handle.token}` } },
       }),
     );
+    // The HTTP server offers 2026-07-28, so `auto` must land on it, not fall back (#2083).
+    const isModern = client.getNegotiatedProtocolVersion() === '2026-07-28';
+    let result: Awaited<ReturnType<typeof client.callTool>>;
     try {
-      const result = await client.callTool({ name: 'post', arguments: WRITERS[0][1] });
-      expect(result.isError).toBe(true);
-      expect((result.content as Array<{ text: string }>)[0].text).toContain(NO_FORM);
-      expect(asked).toBe(0);
-      expect(fetched()).toEqual([]);
+      result = await client.callTool({ name: 'post', arguments: WRITERS[0][1] });
     } finally {
       await client.close();
     }
+    expect(isModern).toBe(mode === 'auto');
+    return { asked, result, text: (result.content as Array<{ text: string }>)[0].text };
+  }
+
+  it('a 2025-era SDK client that declares a form is refused without being asked', async () => {
+    // Its capabilities reach only the initialize POST, never the server that serves the call.
+    const handle = await startServer();
+    const { result, text, asked } = await sdkPost(handle, 'legacy', { elicitation: {} }, APPROVE);
+    expect(result.isError).toBe(true);
+    expect(text).toContain(NO_FORM);
+    expect(asked).toEqual([]);
+    expect(fetched()).toEqual([]);
+  });
+
+  it('a 2026-07-28 client that declares a form is asked, and the write goes out once approved (#2083)', async () => {
+    const handle = await startServer();
+    const { text, asked } = await sdkPost(handle, 'auto', { elicitation: {} }, APPROVE);
+    expect(asked).toHaveLength(1);
+    expect(asked[0]).toContain('│ Thanks, fixed in the last push.');
+    expect(text).not.toContain(NO_FORM);
+    // The recorder answers 401, so the write itself fails; it was sent.
+    expect(fetched()).toContain('POST https://api.github.com/repos/owner/repo/issues/1/comments');
+  });
+
+  it.each<[string, Answer]>([
+    ['declined', { action: 'decline' }],
+    ['cancelled', { action: 'cancel' }],
+    ['accepted with the box unticked', { action: 'accept', content: { approve: false } }],
+  ])('a 2026-07-28 form that is %s sends nothing (#2083)', async (_label, answer) => {
+    const handle = await startServer();
+    const { result, text, asked } = await sdkPost(handle, 'auto', { elicitation: { form: {} } }, answer);
+    expect(asked).toHaveLength(1);
+    expect(result.isError).toBe(true);
+    expect(text).toMatch(/did not approve/);
+    expect(fetched()).toEqual([]);
+  });
+
+  it.each([
+    ['no elicitation', {}],
+    ['URL-only elicitation', { elicitation: { url: {} } }],
+  ])('a 2026-07-28 client with %s is refused without being asked', async (_label, capabilities) => {
+    const handle = await startServer();
+    const { result, text, asked } = await sdkPost(handle, 'auto', capabilities, APPROVE);
+    expect(result.isError).toBe(true);
+    expect(text).toContain(NO_FORM);
+    expect(asked).toEqual([]);
+    expect(fetched()).toEqual([]);
+  });
+
+  it('an unattended run refuses a 2026-07-28 form-capable client before asking', async () => {
+    const handle = await startServer({ [UNATTENDED_ENV]: '1' });
+    const { result, asked } = await sdkPost(handle, 'auto', { elicitation: {} }, APPROVE);
+    expect(result.isError).toBe(true);
+    expect(asked).toEqual([]);
+    expect(fetched()).toEqual([]);
   });
 });
 
