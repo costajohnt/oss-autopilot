@@ -230,9 +230,10 @@ function canShowForm(capabilities: ClientCapabilities | undefined): boolean {
  * the box ticked refuses.
  *
  * A host that cannot show a form (no elicitation capability, URL-only
- * elicitation, or the stateless HTTP transport, where no capabilities are
- * known) is refused, naming the CLI command `cli` that does the same with the
- * user at the keyboard. Setting {@link ALLOW_UNCONFIRMED_ENV}=1 lets such a
+ * elicitation, or an HTTP host on a protocol version before 2026-07-28,
+ * whose capabilities the stateless HTTP transport never sees) is refused,
+ * naming the CLI command `cli` that does the same with the user at the
+ * keyboard. Setting {@link ALLOW_UNCONFIRMED_ENV}=1 lets such a
  * host run the tool on its own permission prompt instead.
  * An unattended run is refused before anything is asked.
  *
