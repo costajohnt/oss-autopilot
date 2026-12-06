@@ -1,5 +1,22 @@
 # Changelog
 
+## [5.13.0](https://github.com/costajohnt/oss-autopilot/compare/mcp-v5.12.0...mcp-v5.13.0) (2026-12-06)
+
+
+### Features
+
+* add fork-prune to list and delete forks that back no open PR or unmerged work ([#2095](https://github.com/costajohnt/oss-autopilot/issues/2095)) ([e75af65](https://github.com/costajohnt/oss-autopilot/commit/e75af65087d98fdec08756e0c8558c2d3953477d)), closes [#1912](https://github.com/costajohnt/oss-autopilot/issues/1912)
+* add pr-create command that runs preflight and opens the PR with what it checked ([#2096](https://github.com/costajohnt/oss-autopilot/issues/2096)) ([1719411](https://github.com/costajohnt/oss-autopilot/commit/17194119d3d4ff35dbb7bcd5b5a1e455e1c0a717)), closes [#2085](https://github.com/costajohnt/oss-autopilot/issues/2085)
+* optional daily pacing caps for new PRs and new forks ([#2091](https://github.com/costajohnt/oss-autopilot/issues/2091)) ([2310532](https://github.com/costajohnt/oss-autopilot/commit/23105321c00bc975f4d4f4f8b4098d003c776ee4)), closes [#1911](https://github.com/costajohnt/oss-autopilot/issues/1911)
+* refuse posting prose in another script than the target repo's ([#2089](https://github.com/costajohnt/oss-autopilot/issues/2089)) ([a5788e2](https://github.com/costajohnt/oss-autopilot/commit/a5788e29f1092be3057b31fd233c09e9a83888d1)), closes [#1909](https://github.com/costajohnt/oss-autopilot/issues/1909)
+
+
+### Bug Fixes
+
+* classify config keys by trust tier and refuse paths and the ban list over MCP ([#2059](https://github.com/costajohnt/oss-autopilot/issues/2059)) ([c4c1ef8](https://github.com/costajohnt/oss-autopilot/commit/c4c1ef8f2ec094dc6257a3742afbaedc532540e4))
+* **config:** apply setup-scoped keys through config instead of rejecting them ([#2086](https://github.com/costajohnt/oss-autopilot/issues/2086)) ([3eff1a6](https://github.com/costajohnt/oss-autopilot/commit/3eff1a6eab8ea9f5f6b1f8066184fc81ae43ef15)), closes [#1913](https://github.com/costajohnt/oss-autopilot/issues/1913) [#1887](https://github.com/costajohnt/oss-autopilot/issues/1887)
+* let pr-preflight clear the disclosure and maintainer-label asks ([#2061](https://github.com/costajohnt/oss-autopilot/issues/2061)) ([6338b9f](https://github.com/costajohnt/oss-autopilot/commit/6338b9f67a0e0bac8dc8ef29a49bc1b82fc56ae8))
+
 ## [5.12.0](https://github.com/costajohnt/oss-autopilot/compare/mcp-v5.11.3...mcp-v5.12.0) (2026-11-20)
 
 
