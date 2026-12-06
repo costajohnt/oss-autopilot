@@ -38,6 +38,20 @@ interface PrPreflightCliOptions {
   allowScriptMismatch?: boolean;
 }
 
+/** Options commander parses for `pr-create`. */
+interface PrCreateCliOptions {
+  json?: boolean;
+  dir?: string;
+  base?: string;
+  head: string;
+  titleFile: string;
+  bodyFile: string;
+  templateFile?: string;
+  draft?: boolean;
+  allowScriptMismatch?: boolean;
+  accept?: string;
+}
+
 /** Options commander parses for `policy set`. */
 interface PolicySetCliOptions {
   json?: boolean;
@@ -102,6 +116,8 @@ export function handleCommandError(err: unknown, json?: boolean): never {
  *    pr-template, repo-cap, pr-preflight, repo-vet, detect-formatters, work (claim/finish/release/list),
  *    dashboard launch,
  *    policy (get/set).
+ *    `pr-create` checks its schema itself after the PR exists and only warns
+ *    on a mismatch, so a drift never reports a created PR as failed (#2085).
  *
  * 2. **Goldens-only**: no Zod schema exists; the command returns a TS
  *    interface and its `*.contract.test.ts` golden snapshot is the only
@@ -1975,6 +1991,60 @@ export const commands: CLICommandDef[] = [
             return data;
           };
           await executeAction(options, run, printPrPreflight, PrPreflightOutputSchema);
+        });
+    },
+  },
+
+  // ── PR Create (#2085) ───────────────────────────────────────────────
+  {
+    name: 'pr-create',
+    register(program) {
+      program
+        .command('pr-create [issue]')
+        .description(
+          'Run the PR preflight checks on the staged title and body, then open the PR with exactly that title, body and draft value; nothing is created on a failed check',
+        )
+        .requiredOption('--head <head>', 'The PR head: <fork-owner>:<branch>, or <branch> in the same repo')
+        .requiredOption('--title-file <path>', 'Staged PR title (a file in the draft directory)')
+        .requiredOption('--body-file <path>', 'Staged PR body (a file in the draft directory)')
+        .option(
+          '--template-file <path>',
+          "The repo's PR template (a file in the draft directory); body lines copied from it are not a description",
+        )
+        .option('--dir <path>', 'Local clone or worktree with the head branch checked out (default: current directory)')
+        .option('--base <branch>', 'Branch the PR will target (default: the upstream default branch)')
+        .option('--draft', 'Open the PR as a draft, which may keep a WIP title')
+        .option('--allow-script-mismatch', ALLOW_SCRIPT_MISMATCH_HELP)
+        .option(
+          '--accept <keys>',
+          'Comma-separated <id>:<state> keys the user agreed to, as a refusal prints them in brackets (repo-cap:warn, competing-work:at-risk); a competing-work fail only by its exact verdict',
+        )
+        .option('--json', 'Output as JSON')
+        .action(async (issue: string | undefined, options: PrCreateCliOptions) => {
+          const { PrCreateOutputSchema } = await import('./formatters/json.js');
+          const { runPrCreate, printPrCreate } = await import('./commands/pr-create.js');
+          const { readDraft } = await import('./commands/draft.js');
+          const run = async () =>
+            runPrCreate({
+              issue,
+              dir: options.dir,
+              base: options.base,
+              head: options.head,
+              title: readDraft(options.titleFile).content,
+              body: readDraft(options.bodyFile).content,
+              template: options.templateFile === undefined ? undefined : readDraft(options.templateFile).content,
+              draft: options.draft === true,
+              allowScriptMismatch: options.allowScriptMismatch === true,
+              accept: options.accept?.split(',').map((id) => id.trim()),
+            });
+          // The PR exists once run() returns, so a shape mismatch warns instead of reporting a failure.
+          const checked = async () => {
+            const data = await run();
+            if (!PrCreateOutputSchema.safeParse(data).success)
+              console.warn('Warning: pr-create output drifted from its schema');
+            return data;
+          };
+          await executeAction(options, checked, printPrCreate);
         });
     },
   },

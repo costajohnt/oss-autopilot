@@ -171,7 +171,7 @@ The draft protocol, "Before drafting a comment" and "Approval to post" live in [
 <prefix> work claim <url> --kind <implementation|pr> --session <name> [--branch <b>] [--worktree <path>] [--run-id <id>] [--ttl <hours>] [--takeover] --json
 <prefix> work finish <issue-url> --session <name> --json      # branch ready to collect; refused if another session holds it; claim: null = not recorded
 <prefix> work release <url> --json                            # drop one claim
-<prefix> work release <url> --pr <pr-url> --json             # after gh pr create: also record the PR for the pacing caps
+<prefix> work release <url> --pr <pr-url> --json             # after pr-create: also record the PR for the pacing caps
 <prefix> work release --session <name> [--kind pr] --json     # drop a session's claims (Session End)
 <prefix> work list --json                                     # live claims (Gist mode: refreshed first, throttled; warnings[] when the refresh failed and the list may be stale)
 
@@ -209,6 +209,14 @@ The draft protocol, "Before drafting a comment" and "Approval to post" live in [
 # not use (#1909). The title drops its Conventional Commits prefix and fails only when over two thirds of its letters
 # are foreign, so `Add 微信支付 support` passes. --allow-script-mismatch makes it a warning.
 <prefix> pr-preflight [issue-url-or-number] [--dir <path>] [--base <branch>] [--fetch] [--local] [--title-file "<draft-path>"] [--body-file "<draft-path>"] [--template-file "<draft-path>"] [--draft] [--allow-script-mismatch] --json
+
+# The only way to open a PR (#2085): fetches the target branch and runs the preflight checks on the staged title and
+# body (pr-description always runs). It creates nothing on a failed GitHub read, a fail, or a warn whose <id>:<state> key
+# is not in --accept (the state is competing-work's verdict, else the status; a refusal prints each key in brackets);
+# competing-work is the only fail --accept can pass. --head is <fork-owner>:<branch> (owner: you or the target
+# repo's owner), must be the branch checked out in --dir, and must be pushed at the checked commit. It then opens the PR
+# with exactly that title, body and --draft value. Refused when unattended.
+<prefix> pr-create [issue-url-or-number] --head <owner:branch> --title-file "<draft-path>" --body-file "<draft-path>" [--template-file "<draft-path>"] [--dir <path>] [--base <branch>] [--draft] [--allow-script-mismatch] [--accept <id:state,...>] --json
 
 # Compute the fresh repo health rubric (1–10 rubricScore + verdict) for owner/repo;
 # includes the cached historyScore when one exists (#1271, #1465 — docs/repo-scores.md)

@@ -29,6 +29,7 @@ import {
   runPost,
   runClaim,
   DEFAULT_CLAIM_MESSAGE,
+  runPrCreate,
   runConfig,
   runInit,
   runSetup,
@@ -113,6 +114,15 @@ const KNOWN_CONFIG_KEYS = mcpSettableKeys([...new Set([...getSetupKeys(), ...get
 /** The settings the `config` and `setup` tools refuse, for their descriptions (#2035). */
 const MCP_REFUSED_SETTINGS = mcpRefusedSettings().join(', ');
 const configKeySchema = KNOWN_CONFIG_KEYS.length > 0 ? z.enum(KNOWN_CONFIG_KEYS as [string, ...string[]]) : z.string(); // defensive: if the registry is empty, fall back to the old shape
+
+/** One check the user agreed to for `pr-create`, with the summary they saw (#2085). */
+const acceptedCheckSchema = z.object({
+  key: z
+    .string()
+    .regex(/^[a-z-]+:[a-z-]+$/, 'Must be <id>:<state>, e.g. competing-work:at-risk')
+    .describe('The check key as a refusal prints it in brackets, e.g. repo-cap:warn'),
+  summary: z.string().describe('The summary of that check the user agreed to; shown on the form'),
+});
 
 /** One-shot Gist persistence activation (memoized per process, #1368). */
 let gistInitPromise: Promise<void> | null = null;
@@ -770,6 +780,69 @@ export function registerTools(server: McpServer): void {
         return `Claim ${args.issueUrl} by posting this comment under your GitHub account?\n\n${framed('comment', message)}`;
       },
       wrapTool(runClaim),
+    ),
+  );
+
+  /** The `pr-create` tool's arguments: the core options, with `repo` and `base` required so the form shows them. */
+  type PrCreateArgs = Omit<Parameters<typeof runPrCreate>[0], 'draft' | 'repo' | 'base' | 'accept'> & {
+    repo: string;
+    base: string;
+    draft?: boolean;
+    /** Each accepted check with the summary the user agreed to; only the key reaches core. */
+    accept?: Array<z.infer<typeof acceptedCheckSchema>>;
+  };
+
+  // pr-create — Open a PR after the preflight checks (#2085: destructive; opens a PR under the user's identity)
+  server.registerTool(
+    'pr-create',
+    {
+      description:
+        "Open a pull request after running the PR preflight checks on this exact title and body. WARNING: opens a public PR under the authenticated user's identity. Irreversible (the PR can only be closed, not un-opened). Do not call without explicit user confirmation. Nothing is created when a check fails, when a warn is not in `accept`, when a GitHub read fails, or when the pushed branch is not the checked commit; the error names the reason. `repo` must be the repository the checks resolve. The server shows the user the repo, base, issue, head, draft state, accepted checks, title and body, and creates the PR only after they approve; refused when the host cannot show that form, and in unattended runs.",
+      inputSchema: z.object({
+        dir: z.string().min(1).describe('Local clone or worktree with the head branch checked out'),
+        repo: z
+          .string()
+          .regex(/^[\w.-]+\/[\w.-]+$/, 'Repository must be in `owner/repo` format')
+          .describe('The repository the PR is opened in; refused when the checks resolve another'),
+        base: z.string().min(1).describe('Branch the PR targets'),
+        issue: z.string().optional().describe('Issue URL, or an issue number in the upstream repository'),
+        head: z.string().min(1).describe('The PR head: <fork-owner>:<branch>, or <branch> in the same repo'),
+        title: z.string().min(1).describe('The PR title'),
+        body: z.string().describe('The PR body'),
+        template: z
+          .string()
+          .optional()
+          .describe("The repo's PR template; body lines copied from it are not a description"),
+        draft: z.boolean().optional().describe('Open the PR as a draft, which may keep a WIP title'),
+        accept: z
+          .array(acceptedCheckSchema)
+          .optional()
+          .describe(
+            'Checks the user agreed to: any warn, and a competing-work fail only by its exact verdict (competing-work:taken)',
+          ),
+      }),
+      annotations: { readOnlyHint: false, destructiveHint: true, openWorldHint: true },
+    },
+    requireApproval(
+      hostCapabilities,
+      'create a pull request',
+      'oss-autopilot pr-create --head <head> --title-file <path> --body-file <path> [--draft] [--accept <keys>]',
+      (args: PrCreateArgs) =>
+        [
+          `Open this ${args.draft === true ? 'draft ' : ''}pull request in ${args.repo} under your GitHub account?`,
+          `Base: ${args.base}`,
+          `Head: ${args.head} (checked out in ${args.dir})`,
+          `Issue: ${args.issue ?? 'none'}`,
+          `Accepted checks: ${args.accept?.length ? '' : 'none'}`,
+          ...(args.accept ?? []).map((a) => `  ${a.key}: ${a.summary}`),
+          '',
+          framed('title', args.title),
+          '',
+          framed('body', args.body),
+        ].join('\n'),
+      wrapTool((args: PrCreateArgs) =>
+        runPrCreate({ ...args, draft: args.draft === true, accept: args.accept?.map((a) => a.key) }),
+      ),
     ),
   );
 

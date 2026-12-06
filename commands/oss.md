@@ -353,7 +353,7 @@ When the user selects any issue found through search and starts implementing, se
 
 **Dispatching an implementation is an action (#1856).** When `work-through-issues.md` Step 6 dispatches an implementation to a worktree or a remote worker, it records a `work claim` and returns here in the same turn; do not wait for the run. Treat it as a Tier 2 action with no refresh needed, and return to the **Action Menu**, whose header shows the run. A run that finishes while the session is elsewhere surfaces through the menu's `work list` refresh as "Collect finished implementations".
 
-**A push to a PR starts a background CI watch (#1907).** Right after `gh pr create` (ready or draft) or any push to a PR branch (a fix, a Tier 1 rebase, also when an agent did the push), start one watch on that PR with the Bash tool's `run_in_background: true`, so its exit is the event:
+**A push to a PR starts a background CI watch (#1907).** Right after `pr-create` opens a PR (ready or draft) or any push to a PR branch (a fix, a Tier 1 rebase, also when an agent did the push), start one watch on that PR with the Bash tool's `run_in_background: true`, so its exit is the event:
 
 ```bash
 gh pr checks <n> --repo <owner/repo> --watch --interval 60
@@ -448,7 +448,7 @@ Your PRs are tracked. Run /oss anytime to check again.
 6. **Drive the conversation** - Claude controls the flow, user responds to prompts
 7. **Session ends ONLY when user selects "Done for now"** - never assume user is finished
 8. **ALWAYS include "Done for now"** in every AskUserQuestion (when one is used — see rule 14 for the informational exception)
-9. **Draft-first workflow is mandatory** — complete all draft-first workflow steps (Steps 1–7 in `draft-first-workflow.md`) in order before reaching Step 8 (Push + Create PR). The `gh pr create` call belongs exclusively in Step 8. Never push or create a PR before all review gates pass.
+9. **Draft-first workflow is mandatory** — complete all draft-first workflow steps (Steps 1–7 in `draft-first-workflow.md`) in order before reaching Step 8 (Push + Create PR). The `pr-create` call belongs exclusively in Step 8. Never push or create a PR before all review gates pass.
 
 ### UX Guidelines
 10. Keep responses professional and concise

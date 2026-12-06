@@ -30,6 +30,7 @@
     "parse-issue-list",
     "policy",
     "post",
+    "pr-create",
     "pr-preflight",
     "pr-template",
     "repo-cap",

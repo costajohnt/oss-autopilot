@@ -13,7 +13,7 @@ question and never touches GitHub beyond reads.
 
 ## Hard gates (the feature, not a limitation)
 
-- **No external side effects.** No `git push`, no `gh pr create`, no `gh pr comment`,
+- **No external side effects.** No `git push`, no PR creation, no `gh pr comment`,
   no `gh issue comment`, no `gh pr merge`, no `gh run rerun`. Every agent you
   dispatch gets this list verbatim. If an agent reports it pushed or posted
   anything, record that in the report under "Check problems" so it is visible.
