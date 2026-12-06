@@ -3,7 +3,7 @@
 </p>
 
 <p align="center">
-  <em>Keep up with your open source pull requests. A Claude Code plugin, an MCP server, and a standalone CLI.</em>
+  <em>Find issues likely to get merged, keep your open PRs moving, and learn what each maintainer wants. A Claude Code plugin, an MCP server, and a standalone CLI.</em>
 </p>
 
 <p align="center">
@@ -17,9 +17,12 @@
 
 ---
 
-If you contribute to more than a couple of projects, PRs go stale without you noticing. A maintainer asks for a change, CI breaks after a rebase, a branch picks up a conflict, and you find out two weeks later.
+Getting a PR merged as an outside contributor depends on more than the code: picking an issue the maintainers actually want fixed, in a repo that reviews outside work, then keeping up with the review until it lands. OSS Autopilot helps with each part.
 
-OSS Autopilot checks every open PR you have on GitHub and sorts them into what needs you and what is waiting on someone else. For the ones that need you, it helps draft the reply, diagnose the CI failure, or rebase the branch. You approve each push and each comment before it goes out.
+- **Finds issues likely to get merged.** Search scores each candidate on your history with the repo (past merges and closures), the maintainers' recent activity, review speed and merge rate, and whether the repo has contribution guidelines. Issues that are already claimed or have a linked PR are filtered out. See [Finding new issues](#finding-new-issues).
+- **Keeps your open PRs moving.** Every open PR you have is checked and sorted into what needs you (changes requested, an unanswered maintainer comment, failing CI, a merge conflict) and what is waiting on someone else, so replies go out promptly and branches don't go stale. See [The daily check](#the-daily-check).
+- **Shows all of it in a dashboard.** PRs by status, contribution charts, and controls to shelve or re-prioritize. See [Dashboard](#dashboard).
+- **Learns how each repo wants code written.** Maintainers have different preferences. After a PR merges, the feedback from its review is distilled into per-repo guidelines that inform your next contribution there. See [`/oss-guidelines`](#commands).
 
 ![OSS Autopilot demo](docs/images/demo.gif)
 
@@ -63,7 +66,7 @@ Restart Claude Code, then:
 
 Setup asks for your GitHub username, the languages and labels you care about, and how many PRs you want open at once. After that, run `/oss` whenever you want to check in.
 
-**About the first run.** The marketplace install ships the CLI and dashboard prebuilt, taken from the published `@oss-autopilot/core` package. Nothing is installed or built in the plugin directory. The bundled MCP server is fetched by `npx` at a pinned version the first time Claude Code starts it.
+**About the first run.** The marketplace install ships the CLI and dashboard prebuilt, taken from the published `@oss-autopilot/core` package. Nothing is installed or built in the plugin directory. The plugin's MCP server ships prebuilt in the same tree and runs with `node`, on the same core version as the CLI. (A source checkout of this repo has no built MCP bundle, so its `.mcp.json` fetches `@oss-autopilot/mcp` by `npx` at a pinned version instead.)
 
 ## Other ways to run it
 
@@ -89,7 +92,7 @@ Then add the server to your MCP client config:
 }
 ```
 
-The MCP server exposes 37 tools, 6 resources, and 4 prompts. `@latest` means you get new releases automatically; pin a version (`@oss-autopilot/mcp@<version>`) if you would rather update on your own schedule.
+The MCP server exposes 39 tools, 6 resources, and 4 prompts. `@latest` means you get new releases automatically; pin a version (`@oss-autopilot/mcp@<version>`) if you would rather update on your own schedule.
 
 </details>
 
@@ -101,6 +104,8 @@ npx @oss-autopilot/core@latest init <your-github-username>
 npx @oss-autopilot/core@latest daily          # human-readable digest
 npx @oss-autopilot/core@latest daily --json   # structured output
 npx @oss-autopilot/core@latest doctor         # check token, state, rate limit
+npx @oss-autopilot/core@latest cleanup        # list stale overnight worktrees; --apply removes the safe ones
+npx @oss-autopilot/core@latest policy get --repo owner/repo   # contribution policy recorded for a repo
 
 # or install it
 npm install -g @oss-autopilot/core
@@ -234,6 +239,8 @@ oss-autopilot config maxActivePRs 5      # set one value
 | `maxActivePRs` | 10 | Open-PR count at which the tool suggests finishing before starting more |
 | `maxOpenPRsColdRepo` | 1 | While none of your PRs in a repo have merged, search leaves the repo out once you have this many open PRs there, and the PR workflow warns before pushing another (0 = off) |
 | `maxOpenPRsPerRepo` | 0 (off) | Same cap for every repo, including ones where your PRs have merged |
+| `maxNewPrsPerDay` | (unset) | Optional cap on new PRs to repos you don't own in any rolling 24 hours. The `pr-preflight` gate defers a new PR for an issue past it and says when the window frees; the branch stays local. A PR opened without an issue URL is counted but not deferred, since preflight cannot tell it from a push to an existing PR. The gate and the recording call run in the CLI, so a host that uses only the MCP server is neither gated nor recorded. Counted from local state: PRs the tool records when it opens them, plus the PRs your last `daily` run saw (a PR you open outside the tool counts once a `daily` run has seen it, and one to an org in `untrackedOrgs` only when the tool opened it). Unset or 0 = no cap. Only the terminal can set it (not the MCP server), and an unattended run can't raise or clear it. Older releases keep the setting but don't enforce it, so every machine that opens PRs needs this version for the cap to hold |
+| `maxNewForksPerDay` | (unset) | Same for new forks, as a soft limit: the tool does not create forks itself, so it counts the first known PR into a repo as one new fork, and the gate defers only a PR from a clone with no fork remote of yours. A repo you forked long ago counts on its first PR. Unset or 0 = no cap |
 | `maxConcurrentImplementations` | 2 | How many implementations may run in the background at once, across sessions and machines (0 = off). Two never share a checkout |
 | `dormantDays` | 30 | Days without activity before a PR is marked dormant |
 | `minStars` | 50 | Minimum repo stars to count in stats and charts |
@@ -251,6 +258,7 @@ oss-autopilot config maxActivePRs 5      # set one value
 | `issueListPath` | (none) | Path to your own curated issue list (set per machine, not synced) |
 | `projectCategories` | `[]` | Categories to prioritize (nonprofit, devtools, and so on) |
 | `preferredOrgs` | `[]` | Orgs to prioritize |
+| `keepForks` | `[]` | Forks (or their parents, `owner/repo`) that `fork-prune` never deletes. Set in a terminal only; an unattended run cannot remove entries |
 
 **Stats and badges.** `oss-autopilot stats` prints your merged-PR numbers; `--markdown` gives a shareable report and `--badge` gives shields.io endpoint JSON.
 

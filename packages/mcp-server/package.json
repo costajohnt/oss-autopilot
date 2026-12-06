@@ -1,0 +1,50 @@
+{
+  "name": "@oss-autopilot/mcp",
+  "version": "5.13.0",
+  "mcpName": "io.github.costajohnt/oss-autopilot",
+  "description": "MCP server for OSS Autopilot — exposes PR tracking, issue discovery, and contribution management as MCP tools",
+  "type": "module",
+  "bin": {
+    "oss-autopilot-mcp": "./dist/mcp-server.bundle.cjs"
+  },
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "default": "./dist/mcp-server.bundle.cjs"
+    }
+  },
+  "files": [
+    "dist/mcp-server.bundle.cjs",
+    "dist/*.d.ts"
+  ],
+  "devDependencies": {
+    "zod": "^4.6.7",
+    "@modelcontextprotocol/server": "^2.4.0",
+    "@modelcontextprotocol/node": "^2.1.2",
+    "@types/node": "^26.6.6",
+    "esbuild": "^0.28.2",
+    "tsx": "^4.23.15",
+    "typescript": "^6.0.3",
+    "@vitest/coverage-v8": "^5.1.1",
+    "vitest": "^5.1.1",
+    "@modelcontextprotocol/client": "^2.4.0",
+    "@oss-autopilot/core": "^3.44.0"
+  },
+  "engines": {
+    "node": ">=22"
+  },
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/costajohnt/oss-autopilot.git",
+    "directory": "packages/mcp-server"
+  },
+  "scripts": {
+    "build": "tsc",
+    "bundle": "node ../../scripts/bundle.mjs src/index.ts dist/mcp-server.bundle.cjs",
+    "test": "vitest run",
+    "test:watch": "vitest",
+    "test:coverage": "vitest run --coverage",
+    "typecheck": "tsc --noEmit && tsc --noEmit -p tsconfig.tests.json"
+  }
+}

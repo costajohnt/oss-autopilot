@@ -87,6 +87,7 @@ This command (`oss.md`) is the **core router** that orchestrates the entire flow
 | `workflows/draft-first-workflow.md` | Full new contribution pipeline (10 steps) | After selecting an issue and implementing changes |
 | `workflows/pre-commit-review.md` | Code review gate for existing PR updates | After Tier 2 code changes to an existing PR |
 | `workflows/reference.md` | CLI command syntax, agent name reference, AskUserQuestion Validation Protocol | On demand when command syntax or validation rules are needed |
+| `workflows/draft-files.md` | Draft files, the check before drafting a comment, and the one approval rule for posting | Before staging any text to post or store |
 
 ## Startup
 
@@ -157,6 +158,8 @@ If `data.dashboardUrl` is present, show it on a separate line so the user can re
 Dashboard: data.dashboardUrl
 ```
 
+If `data.staleData.oldWorktrees` or `data.staleData.rejected` is non-zero (#2049), add one line: `{oldWorktrees} long-idle overnight worktree(s) and {rejected} old rejected state copy(ies) may be removable; oss-autopilot cleanup lists what is (a dry run; --apply removes it).` Skip it when both are zero or `data.staleData` is absent.
+
 Then run **Auto-extract learnings** (below), check for auto-detected welcome, first-run, or proceed to **Action Menu**.
 
 ---
@@ -165,13 +168,13 @@ Then run **Auto-extract learnings** (below), check for auto-detected welcome, fi
 
 **If `data.daily.pendingLearnings` is present**, the CLI found recently merged PRs whose review feedback has not been distilled into per-repo guidelines, and `autoExtractLearnings` is on. Start the extraction now, in the background, and keep going; never ask first. The extraction only **proposes**: guidelines are distilled from other people's PR comments and later read back by agents, so nothing is stored until the user has read the exact text and approved it (#1929). `workflows/extract-learnings.md` is the procedure; this section adds only what the background run needs.
 
-**Which repos.** Take `pendingLearnings.repos`, keeping only names that match `^[A-Za-z0-9-]+/[A-Za-z0-9._-]+$`. For each, compute the proposal path yourself, `~/.oss-autopilot/tmp/guidelines-<owner>--<repo>.md`, and check that exact path (`find "<path>" -mtime +14` prints it when it is older than 14 days):
+**Which repos.** `pendingLearnings.proposals` has one entry per pending repo (#2041); use only entries whose `repo` matches `^[A-Za-z0-9-]+/[A-Za-z0-9._-]+$`, and use each entry's `proposalPath` as that repo's proposal path:
 
-- no file: dispatch this repo;
-- file older than 14 days: delete it (`rm -- "<path>"`) and dispatch this repo;
-- newer file: a proposal is waiting for review. Do not extract again; count it among the proposals below.
+- `proposalAgeDays` is null: dispatch this repo;
+- `proposalOnThisMachine` is true: a proposal is waiting for review at `proposalPath`. Do not extract again; count it among the proposals below;
+- otherwise another machine holds a proposal for these PRs. Do not extract; show `{repo}: guideline proposal waiting for review on another machine ({proposalAgeDays} days old)` once and move on.
 
-Never list the directory to find work, never derive a repo or a path from a file name, and leave every other file there alone. A proposal for a repo that is not pending is never read.
+The CLI expires old proposals; never delete one to get a repo re-extracted. Never compute a path yourself, never list the directory to find work, never derive a repo or a path from a file name, and leave every other file there alone. A proposal for a repo that is not pending is never read.
 
 If any repo is left to dispatch, print one line and dispatch per Steps 2 to 4 of the workflow with `run_in_background: true`:
 
@@ -181,7 +184,7 @@ Drafting guidelines from {prCount} merged PR(s) in {repos.join(", ")} in the bac
 
 One agent, repos sequential: this respects the host's subagent cap and keeps the token cost bounded. Do not dispatch a second extraction agent while one is running.
 
-When the agent's result arrives (it lands as a task notification while you are doing other things), handle the report as the workflow says: write each dispatched repo's proposal to its computed path, and run `node "${CLAUDE_PLUGIN_ROOT}/packages/core/dist/cli.bundle.cjs" guidelines mark-extracted --repo <repo> --json` for each dispatched repo that reported `no signal`, and for no other repo. Then show a single line and continue whatever you were doing:
+When the agent's result arrives (it lands as a task notification while you are doing other things), handle the report as the workflow says: write each dispatched repo's proposal to its `proposalPath` and then run `node "${CLAUDE_PLUGIN_ROOT}/packages/core/dist/cli.bundle.cjs" guidelines mark-proposed --repo <repo> --json` for it, so other machines do not extract it again, and run `node "${CLAUDE_PLUGIN_ROOT}/packages/core/dist/cli.bundle.cjs" guidelines mark-extracted --repo <repo> --json` for each dispatched repo that reported `no signal`, and for no other repo. Then show a single line and continue whatever you were doing:
 
 ```
 Proposed guidelines ready for review: {repos with a proposal} ({total PRs}).
@@ -229,7 +232,7 @@ Use AskUserQuestion with these options:
 
 **Routing:**
 - **Search for issues** → Invoke `/oss-search` directly (passing session state: `hasIssueList`, `availableCount`, `completedCount`, `issueListPath`). No intermediate hop.
-- **Import existing PRs** → Run the import command: `GITHUB_TOKEN=$(gh auth token 2>/dev/null || echo "$GITHUB_TOKEN") node "${CLAUDE_PLUGIN_ROOT}/packages/core/dist/cli.bundle.cjs" init "$(gh api user --jq '.login')" --json`. If it succeeds, re-run `startup --json` (`GITHUB_TOKEN=$(gh auth token 2>/dev/null || echo "$GITHUB_TOKEN") node "${CLAUDE_PLUGIN_ROOT}/packages/core/dist/cli.bundle.cjs" startup --json 2>/tmp/oss-startup-stderr.log`) and parse the result from the top (same routing as the initial startup call). If it fails, show the error and suggest checking `gh auth status`.
+- **Import existing PRs** → Run the import command: `GITHUB_TOKEN=$(gh auth token 2>/dev/null || echo "$GITHUB_TOKEN") node "${CLAUDE_PLUGIN_ROOT}/packages/core/dist/cli.bundle.cjs" init "$(gh api user --jq '.login')" --json`. If it succeeds, re-run `startup --json` (`OSS_LOG_DIR="$HOME/.oss-autopilot/logs"; mkdir -p -m 700 "$OSS_LOG_DIR"; GITHUB_TOKEN=$(gh auth token 2>/dev/null || echo "$GITHUB_TOKEN") node "${CLAUDE_PLUGIN_ROOT}/packages/core/dist/cli.bundle.cjs" startup --json 2>"$OSS_LOG_DIR/oss-startup-stderr.log"`) and parse the result from the top (same routing as the initial startup call). If it fails, show the error and suggest checking `gh auth status`.
 - **Just exploring** → Show a brief tip: "Run `/oss` whenever you want to check on your contributions. It works best when you have a few open PRs to track." Then end.
 
 **Skip this step** if `totalActivePRs > 0` — go directly to **Action Menu**.
@@ -350,6 +353,14 @@ When the user selects any issue found through search and starts implementing, se
 
 **Dispatching an implementation is an action (#1856).** When `work-through-issues.md` Step 6 dispatches an implementation to a worktree or a remote worker, it records a `work claim` and returns here in the same turn; do not wait for the run. Treat it as a Tier 2 action with no refresh needed, and return to the **Action Menu**, whose header shows the run. A run that finishes while the session is elsewhere surfaces through the menu's `work list` refresh as "Collect finished implementations".
 
+**A push to a PR starts a background CI watch (#1907).** Right after `pr-create` opens a PR (ready or draft) or any push to a PR branch (a fix, a Tier 1 rebase, also when an agent did the push), start one watch on that PR with the Bash tool's `run_in_background: true`, so its exit is the event:
+
+```bash
+gh pr checks <n> --repo <owner/repo> --watch --interval 60
+```
+
+Keep `--interval 60` or longer: the default 3 s interval can exhaust the REST quota. Do not wait for it: finish the current step and return to the **Action Menu** in the same turn, and never end a turn on "waiting for CI". When the watch exits, report one line: all checks green, or the names of the failing checks; on failure, offer the CI fix flow for that PR from whatever menu state the session is in. "Ready means CI green" still holds for claiming a PR is done: until its watch reports green, call the PR "open, CI running", never ready or done. Only interactive sessions start watches: headless and overnight runs never push.
+
 1. **If ANY Tier 1 actions were taken** (rebases, force pushes), regardless of whether Tier 2 actions also occurred:
    - Re-run the daily check to refresh state
    - Return to **Action Menu** with updated action choices
@@ -403,7 +414,7 @@ When user selects "Done for now":
    - Commits listed otherwise (the agent is still running, so this session's end stops it, or it stopped without reporting the branch ready) → the run is partial. Do not mark it finished (`finished` means the agent declared the branch ready). Leave the claim `running` and record it in the summary as `agent stopped, may be incomplete`; the next session's "Collecting a Finished Implementation" entry offers it as a `running` claim with commits from another session and says so when collecting. The claim keeps its running TTL (24 h by default), so say when it expires.
    - No commits (or the worktree is gone) → ask: "Release the claim (drop the run)" / "Leave it running" (keep the claim; note it in the summary so the user knows a run is still open). Never release a claim held by another session here.
 
-   Finally, list every implementation still `running` or `finished` in the summary below so the user knows what is still in flight.
+   Finally, list every implementation still `running` or `finished` in the summary below so the user knows what is still in flight, and every PR whose background CI watch has not exited (the watch stops with the session, so the user checks it with `gh pr checks <n> --repo <owner/repo>`).
 
 1. **Refresh once before closing (#1852).** Skip this step if it already ran this session (a second "Done for now" always closes), or if the last digest's `generatedAt` is less than 5 minutes before now (`date -u`). Otherwise re-run the daily check and list the PRs in `openPRs` whose `lastMaintainerComment.createdAt` is newer than the `generatedAt` of the previous digest shown to the user. (any non-bot commenter other than the user, so label them "new comments", not "maintainer comments"). If there are any, show them and return to the **Action Menu**; the user can handle them (via "Other: #N" when a PR has no menu item) or pick "Done for now" again to close.
 2. Print the summary:
@@ -417,6 +428,7 @@ Today's session:
 - Capacity: [hasCapacity ? "Ready for new work" : "X critical issues remaining"]
 - [List any actions taken: "Rebased 4 PRs", "Posted response to repo#123"]
 - [Still in flight, if any: "1 implementation running: owner/repo#N (worktree /path); collect it with /oss", or "owner/repo#N: agent stopped, may be incomplete (3 commits in /path); offered for collection until {expiresAt}"]
+- [CI still running, if any: "owner/repo#N: CI watch still running (14 min); check with `gh pr checks N --repo owner/repo`"]
 
 Your PRs are tracked. Run /oss anytime to check again.
 ```
@@ -436,7 +448,7 @@ Your PRs are tracked. Run /oss anytime to check again.
 6. **Drive the conversation** - Claude controls the flow, user responds to prompts
 7. **Session ends ONLY when user selects "Done for now"** - never assume user is finished
 8. **ALWAYS include "Done for now"** in every AskUserQuestion (when one is used — see rule 14 for the informational exception)
-9. **Draft-first workflow is mandatory** — complete all draft-first workflow steps (Steps 1–7 in `draft-first-workflow.md`) in order before reaching Step 8 (Push + Create PR). The `gh pr create` call belongs exclusively in Step 8. Never push or create a PR before all review gates pass.
+9. **Draft-first workflow is mandatory** — complete all draft-first workflow steps (Steps 1–7 in `draft-first-workflow.md`) in order before reaching Step 8 (Push + Create PR). The `pr-create` call belongs exclusively in Step 8. Never push or create a PR before all review gates pass.
 
 ### UX Guidelines
 10. Keep responses professional and concise

@@ -42,6 +42,8 @@ Render one header line above the PR list whenever there is at least one implemen
 1 implementation running: owner/repo#N (12 min, session air/20261102T1207) | 1 finished, ready to collect: other/lib#M (2 h)
 ```
 
+A PR whose background CI watch (`commands/oss.md` "After Each Action") has not exited adds `| CI running: owner/repo#N (8 min)` to that line, which is then shown even with no claim. The watches are this session's own background tasks, not state, so only this session lists them.
+
 Claims held by **another** session (`claim.session !== sessionName`) are the cross-session signal: list them, never act on them silently.
 
 ### Display All PRs First (Information Before Prompt)

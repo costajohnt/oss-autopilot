@@ -26,7 +26,7 @@ Short thanks are listed on purpose: the <100-character acknowledgment filter tha
 
 Handle entries one at a time, newest `mergedAt` first. Entries with `ackCoveredBy` set are handled together with the PR they point at (step 2), not on their own.
 
-1. **Read the PR thread.** Run `gh pr view {prUrl} --comments` and read the notes in context (the excerpts are truncated and fenced; use the live thread for the draft). When `maintainerCommits > 0`, also run `gh pr view {prUrl} --json commits --jq '.commits[] | [.authors[0].login, .messageHeadline] | @tsv'` and identify exactly what the maintainer changed. Confirm the user has not already replied (a comment posted seconds after the CLI's fetch would be missed); if they have, say so and skip to the next entry.
+1. **Read the PR thread.** Run `GITHUB_TOKEN=$(gh auth token) node "${CLAUDE_PLUGIN_ROOT}/packages/core/dist/cli.bundle.cjs" comments {prUrl} --include-own --json` and read the notes in context (the excerpts are truncated; this returns every review, inline comment and discussion comment whole, each body fenced as untrusted content, the user's own included; use it for the draft). When `maintainerCommits > 0`, also run `gh pr view {prUrl} --json commits --jq '.commits[] | [.authors[0].login, .messageHeadline] | @tsv'` and identify exactly what the maintainer changed. Confirm the user has not already replied (a comment posted seconds after the CLI's fetch would be missed); if they have, say so and skip to the next entry.
 
 2. **Classify each note** with the categories in `agents/pr-responder.md` ("Comment Decision Logic"):
    - `appreciation` (thanks or praise and nothing else) → one-line acknowledgment. The CLI's `thanksOnly` is a keyword heuristic; confirm it against the thread before relying on it.
@@ -41,9 +41,9 @@ Handle entries one at a time, newest `mergedAt` first. Entries with `ackCoveredB
    - **Skip, don't ask again** — run `GITHUB_TOKEN=$(gh auth token) node "${CLAUDE_PLUGIN_ROOT}/packages/core/dist/cli.bundle.cjs" dismiss {prUrl} --json` for each PR in the group (`dismiss` accepts PR URLs and re-stamps a PR that was dismissed before, so a skip after a newer note moves the cutoff forward). The dismiss timestamp lands after the newest note, which is exactly what the daily run checks, so the entry does not return unless a newer note lands. Move to the next entry.
    - **Defer** — leave everything as is; the entry returns next session until the user comments on the PR, dismisses it, or the PR leaves the recently-merged window. Move to the next entry.
 
-4. **Draft the reply.** Apply "Before drafting a comment" (`workflows/reference.md`) for the PR's repo first: when it says hand off, draft nothing for this entry, tell the user why, and move on. One to three sentences. An acknowledgment is one specific line (what the user is glad landed, or a reply to what the maintainer said); a reply to a change names the change. Tone constraints (mirror `agents/pr-responder.md` "Avoid AI tells"): no formulaic "Thanks for the review!" opener, no restating the PR, no AI attribution (see `skills/contribution-ethics/SKILL.md`).
+4. **Draft the reply.** Apply "Before drafting a comment" (`workflows/draft-files.md`) for the PR's repo first: when it says hand off, draft nothing for this entry, tell the user why, and move on. One to three sentences. An acknowledgment is one specific line (what the user is glad landed, or a reply to what the maintainer said); a reply to a change names the change. Tone constraints (mirror `agents/pr-responder.md` "Avoid AI tells"): no formulaic "Thanks for the review!" opener, no restating the PR, no AI attribution (see `skills/contribution-ethics/SKILL.md`).
 
-5. **Stage the draft and post only after approval** (the flow in "Draft Files", `workflows/reference.md`; never under `/tmp`, never as a shell argument):
+5. **Stage the draft and post only after approval** (the flow in "Draft Files", `workflows/draft-files.md`; never under `/tmp`, never as a shell argument):
    1. Get a draft path (`<unix-ts>` from `date +%s`) and save the comment to the printed path **with the Write tool** (use the path literally and quoted):
       ```bash
       node "${CLAUDE_PLUGIN_ROOT}/packages/core/dist/cli.bundle.cjs" draft path <owner>--<repo>-<pr-number>-merged-<unix-ts>.md
@@ -52,7 +52,7 @@ Handle entries one at a time, newest `mergedAt` first. Entries with `ackCoveredB
       ```bash
       node "${CLAUDE_PLUGIN_ROOT}/packages/core/dist/cli.bundle.cjs" draft show "<draft-path>" --json
       ```
-      Show the user `data.content`, complete, inside a code fence longer than any run of backticks in it; `data.sha256` is the hash of exactly that text (`<sha256>` below). Ask for approval as in "Approval to post" (`workflows/reference.md`): an AskUserQuestion with Post this comment / Edit before posting / Don't post. After an edit, rerun `draft show` and show the new text (write the file again only when the user dictated the change in chat).
+      Show the user `data.content`, complete, inside a code fence longer than any run of backticks in it; `data.sha256` is the hash of exactly that text (`<sha256>` below). Ask for approval as in "Approval to post" (`workflows/draft-files.md`): an AskUserQuestion with Post this comment / Edit before posting / Don't post. After an edit, rerun `draft show` and show the new text (write the file again only when the user dictated the change in chat).
    3. Only on a "Post this comment" answer that passes those rules, post it:
       ```bash
       GITHUB_TOKEN=$(gh auth token) node "${CLAUDE_PLUGIN_ROOT}/packages/core/dist/cli.bundle.cjs" post {prUrl} --body-file "<draft-path>" --expect-sha256 <sha256> --json

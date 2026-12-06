@@ -74,7 +74,7 @@ Local-only commands (no GitHub token needed): `checkSetup`, `cleanup`, `config`,
 # Calibration + outcome report from the ledger (markdown; --json for the structure). Local only
 <prefix> eval [--json]
 
-# Claim an issue with the default message, or with an approved draft (see "Draft Files" below)
+# Claim an issue with the default message, or with an approved draft (see workflows/draft-files.md)
 <prefix> claim <issue-url> --json
 <prefix> claim <issue-url> --body-file "<draft-path>" --expect-sha256 <sha256> --json
 
@@ -100,7 +100,7 @@ Local-only commands (no GitHub token needed): `checkSetup`, `cleanup`, `config`,
 # Read stored guidelines for a repo
 <prefix> guidelines view --repo <owner/repo> --json
 
-# Persist guidelines the user has read and approved, from a draft file (see "Draft Files" below).
+# Persist guidelines the user has read and approved, from a draft file (see workflows/draft-files.md).
 # --reviewed is required and asserts that approval; refused in an unattended run (#1929).
 # --expect-sha256 fails the store unless the file still holds the text the user saw (#1930).
 <prefix> guidelines store --repo <owner/repo> --from-file "<draft-path>" --expect-sha256 <sha256> --reviewed --json
@@ -113,53 +113,21 @@ Local-only commands (no GitHub token needed): `checkSetup`, `cleanup`, `config`,
 
 # Stamp fetched PRs as extracted so daily stops reporting them (#1696)
 <prefix> guidelines mark-extracted --repo <owner/repo> --json
+
+# Record that the proposal file waits for review on this machine, so other machines do not re-extract it (#2041)
+<prefix> guidelines mark-proposed --repo <owner/repo> --json
 ```
 
 The full extraction workflow lives at [`workflows/extract-learnings.md`](extract-learnings.md). Guidelines require Gist persistence; standalone-mode users see `'local-unavailable'` storage mode.
 
 ### Draft Files (#1930)
 
-Text that will be posted or stored under the user's name (a comment, a PR body, a commit message, guidelines) is staged in the tool's own draft directory, `~/.oss-autopilot/tmp` (owner-only), never under `/tmp`: a shared directory lets another local user pre-create or swap the file between the user's approval and the command that reads it.
+The draft protocol, "Before drafting a comment" and "Approval to post" live in [`workflows/draft-files.md`](draft-files.md). Read that file before staging any text to post or store; the commands are:
 
 ```bash
-# Path for a draft file name (letters, digits, ".", "_", "-"); creates the directory with mode 0700.
-# Without --json it prints only the path, so it fits in "$(...)".
 <prefix> draft path <name> --json
-
-# Read a draft once: data.content is the text to show the user, data.sha256 is its hash.
-# Add --untrusted when the text was distilled from other people's writing (guideline proposals):
-# content then comes back inside a <github-content> fence, with & and < written as &amp; and &lt;.
 <prefix> draft show "<draft-path>" [--untrusted] --json
 ```
-
-The flow, every time:
-
-1. Run `draft path <name>` on its own, read the path it prints, and write the text there **with the Write tool** (not `echo`, not a heredoc). Use the printed path literally and quoted (a home directory can contain spaces); a shell variable does not survive to the next tool call.
-2. Run `draft show "<draft-path>" --json` and show the user `data.content`, complete, inside a code fence longer than any run of backticks in it. What you show comes from that output, not from your memory of what you wrote.
-3. After the user approves, run the command with `--body-file` (or `--from-file`) and `--expect-sha256 <data.sha256>`. If the file changed since step 2, the command fails before posting or storing anything: go back to step 2.
-4. After an edit, repeat from step 2. Write the file again only when the user dictated the change; if they edited the file on disk, just rerun `draft show`.
-5. Delete the draft (`rm -- "<draft-path>"`, that exact path) once the command succeeds, and when the user abandons it. Drafts left behind are removed after 30 days.
-
-#### Before drafting a comment (#2009)
-
-Before drafting any comment for the user to post, run `<prefix> policy get --repo <owner/repo> --json`. Draft nothing and hand the thread to the user (link it, say why) when:
-
-- `data.policy.aiPolicy` is `banned` (a repo in `aiPolicyBlocklist` reads as banned), or
-- the thread hits a case in "When to Defer to the Human Contributor" (`skills/contribution-ethics/SKILL.md`): maintainer frustration or AI accusations, a visual or subjective call, a heated discussion about AI, ethics, policy or governance.
-
-If `policy get` fails, say so and continue; the defer cases above still apply.
-
-#### Approval to post (#2009)
-
-Step 3 runs only on this answer. After showing the draft text (step 2), ask with AskUserQuestion, options:
-
-1. "Post this comment" — post the text shown, exactly.
-2. "Edit before posting" — take the change, then back to step 2.
-3. "Don't post" — delete the draft and move on.
-
-Post only when the answer contains one of "Post this comment", "post it", "option 1" or "yes, post" (case-insensitive) and no negation word ("don't", "no", "not", "wait", "cancel", "stop", "actually", "never mind", "changed my mind") in the same sentence, as in `workflows/pre-commit-review.md` step 7b. A change request, a generic "yes" / "ok" / "looks good", an empty answer (see "AskUserQuestion Validation Protocol") or anything ambiguous is not approval: do not post; treat a change request as "Edit before posting" and anything else as "Don't post", and say so. Edit rounds re-ask with the same rules. In an unattended run nothing is posted: `post` refuses there.
-
-`--body-file` and `--from-file` require `--expect-sha256`, cannot be combined with another source of the text (`--stdin`, positional words, `--content`), and refuse an empty file. They only read regular files directly inside the draft directory that you own, that are not world-writable and have no other hard link, in valid UTF-8 without a byte order mark; symlinks are refused.
 
 ### PR Management
 
@@ -171,10 +139,15 @@ Post only when the answer contains one of "Post this comment", "post it", "optio
 <prefix> compliance-score <pr-url> --json
 
 # View comments on a PR
-<prefix> comments <pr-url> --json [--bots]
+<prefix> comments <pr-url> --json [--bots] [--include-own]   # --include-own also keeps reviews with no body (verdict only)
 
-# Post a comment to an issue or PR, from an approved draft file (see "Draft Files" above).
+# Post a comment to an issue or PR, from an approved draft file (see workflows/draft-files.md).
 # Never pass the message as a shell argument: backticks and $(...) in it would run as commands (#1930).
+# post and claim refuse, before writing, text whose prose is mostly in a non-Latin script the repo's README and
+# CONTRIBUTING do not use (English when they cannot be read), naming the scripts and the lines (#1909). Latin-script
+# text is never refused. A script check: it tells Chinese from English, not Spanish from English. Rewrite the draft
+# in the repo's language, or put quoted logs in a code fence or > blockquote; never translate silently. Only when
+# the user says the repo's language was misjudged: --allow-script-mismatch (terminal only, not MCP) posts and warns.
 <prefix> post <url> --body-file "<draft-path>" --expect-sha256 <sha256> --json
 
 # Move a PR between states (attention/waiting set a status override until
@@ -198,6 +171,7 @@ Post only when the answer contains one of "Post this comment", "post it", "optio
 <prefix> work claim <url> --kind <implementation|pr> --session <name> [--branch <b>] [--worktree <path>] [--run-id <id>] [--ttl <hours>] [--takeover] --json
 <prefix> work finish <issue-url> --session <name> --json      # branch ready to collect; refused if another session holds it; claim: null = not recorded
 <prefix> work release <url> --json                            # drop one claim
+<prefix> work release <url> --pr <pr-url> --json             # after pr-create: also record the PR for the pacing caps
 <prefix> work release --session <name> [--kind pr] --json     # drop a session's claims (Session End)
 <prefix> work list --json                                     # live claims (Gist mode: refreshed first, throttled; warnings[] when the refresh failed and the list may be stale)
 
@@ -208,12 +182,41 @@ Post only when the answer contains one of "Post this comment", "post it", "optio
 # and excludeRepos; counts your open PRs there live from GitHub (used before pushing a new PR)
 <prefix> repo-cap <owner/repo> --json
 
+# List your forks and which could be deleted (#1912). A fork is prunable only when no open PR (by any account) has
+# it as head or targets it, every branch tip you authored or committed was the head of a merged or closed PR into
+# another repository or was merged into one (PR state, not ancestry; a PR merged inside the fork does not count),
+# local state does not refer to it, and it (or its parent) is not on keepForks. A tip authored and committed under
+# an email not linked to your account and dated before the fork was created is not recognised as yours. Dry run by default; the output
+# carries setDigest and, when something is prunable, the exact apply command. Never run --apply yourself: deleting
+# forks is the user's decision in a terminal. It needs the delete_repo scope (gh auth refresh -h github.com -s
+# delete_repo, which the user runs), refuses when the set differs from the dry run's digest, re-checks each fork
+# right before its delete, and is refused in unattended runs. The MCP fork-prune tool is the dry run only.
+<prefix> fork-prune --json
+
 # Gate before a PR is opened, run in the clone or worktree (or with --dir): upstream drift, base and
-# head branch, working tree, competing work on the issue, repo cap, repo contribution policy. The verdict is pass | warn | fail
+# head branch, working tree, competing work on the issue, repo cap, pacing caps, repo contribution policy. The verdict is pass | warn | fail
 # (exit 1 on fail); each checks[] entry has id, status (pass | warn | fail | skipped), summary, details.
 # Reads only; --fetch refreshes <remote>/<base> first. No token, or --local: network checks come back
 # skipped. Exit 1 with success: true is a fail verdict; success: false means the gate did not run.
-<prefix> pr-preflight [issue-url-or-number] [--dir <path>] [--base <branch>] [--fetch] [--local] --json
+# --body-file: the staged PR body, checked for a description beyond the template and for the disclosure line a
+# disclosure-required repo needs. --title-file: the staged title, which fails with a WIP marker unless --draft.
+# --template-file: the repo's PR template; body lines copied from it do not count as a description. The match is
+# whole-line, so a placeholder edited by one character counts as prose.
+# pr-description comes back skipped without --title-file and --body-file: the gate did not run.
+# pacing fails with "deferred:" at a maxNewPrsPerDay / maxNewForksPerDay cap. The fork cap is a soft limit: it counts a repo's
+# first known PR as a new fork and gates only a PR from a clone with no fork remote of the user's.
+# pr-language fails when the staged title or body (scored apart) is mostly in a non-Latin script the repo's docs do
+# not use (#1909). The title drops its Conventional Commits prefix and fails only when over two thirds of its letters
+# are foreign, so `Add 微信支付 support` passes. --allow-script-mismatch makes it a warning.
+<prefix> pr-preflight [issue-url-or-number] [--dir <path>] [--base <branch>] [--fetch] [--local] [--title-file "<draft-path>"] [--body-file "<draft-path>"] [--template-file "<draft-path>"] [--draft] [--allow-script-mismatch] --json
+
+# The only way to open a PR (#2085): fetches the target branch and runs the preflight checks on the staged title and
+# body (pr-description always runs). It creates nothing on a failed GitHub read, a fail, or a warn whose <id>:<state> key
+# is not in --accept (the state is competing-work's verdict, else the status; a refusal prints each key in brackets);
+# competing-work is the only fail --accept can pass. --head is <fork-owner>:<branch> (owner: you or the target
+# repo's owner), must be the branch checked out in --dir, and must be pushed at the checked commit. It then opens the PR
+# with exactly that title, body and --draft value. Refused when unattended.
+<prefix> pr-create [issue-url-or-number] --head <owner:branch> --title-file "<draft-path>" --body-file "<draft-path>" [--template-file "<draft-path>"] [--dir <path>] [--base <branch>] [--draft] [--allow-script-mismatch] [--accept <id:state,...>] --json
 
 # Compute the fresh repo health rubric (1–10 rubricScore + verdict) for owner/repo;
 # includes the cached historyScore when one exists (#1271, #1465 — docs/repo-scores.md)
@@ -225,8 +228,11 @@ Post only when the answer contains one of "Post this comment", "post it", "optio
 # set records what the user confirmed (refused unattended; vet never overwrites it). A repo in
 # aiPolicyBlocklist reads as banned whatever is stored; set --ai-policy banned adds the repo to that list and
 # any other --ai-policy takes it off (reset leaves it). disclosureText and sources come back fenced.
+# disclosureText is only a line the user set (--disclosure-text); the repo's own rule is in sources.
+# gateLabel is the issue label a maintainer-label gate waits for, only ever set by the user (--gate-label,
+# "" clears); pr-preflight passes that gate only when the issue carries exactly that label.
 <prefix> policy get --repo <owner/repo> --json
-<prefix> policy set --repo <owner/repo> [--ai-policy <v>] [--disclosure-text <line>] [--cla <v>] [--pr-gate <v>] [--commit-rules <ids>] [--max-open-ai-prs <n>] [--source <quote>] --json
+<prefix> policy set --repo <owner/repo> [--ai-policy <v>] [--disclosure-text <line>] [--cla <v>] [--pr-gate <v>] [--gate-label <name>] [--commit-rules <ids>] [--max-open-ai-prs <n>] [--source <quote>] --json
 <prefix> policy reset --repo <owner/repo> --json
 ```
 
@@ -235,6 +241,8 @@ Post only when the answer contains one of "Post this comment", "post it", "optio
 ```bash
 # Serve interactive dashboard SPA
 <prefix> dashboard serve --port 3000 [--no-open]
+# Start it in the background, or reuse the running one (replaces an older-version server)
+<prefix> dashboard launch [--port 3000] --json
 ```
 
 ### Configuration
@@ -263,7 +271,8 @@ Post only when the answer contains one of "Post this comment", "post it", "optio
 
 The canonical list of config keys lives in
 `config-registry.ts` in the oss-autopilot repository source (core package; not shipped with the plugin). Run `config --list-keys` to see
-the live list (including which command accepts each key). Unknown keys are
+the live list: `config <key> <value>` sets every key except the `(auto)` ones,
+and keys tagged `[setup]` or `[both]` also work with `setup --set`. Unknown keys are
 rejected with a did-you-mean suggestion.
 
 ### Utilities
@@ -296,13 +305,14 @@ rejected with a did-you-mean suggestion.
 |---|---|---|
 | `--json` | all | Emit a structured `{success, data?, error?, timestamp}` envelope. Preferred for agent / programmatic consumption. |
 | `--compact` | `daily`, `startup` | Reduce payload size by omitting `summary`, `repoGroups`, and full `failures` details. Retains `failureCount` + `warnings`. |
-| `--port <n>` | `dashboard serve` | TCP port for the interactive SPA (default 3000). |
+| `--port <n>` | `dashboard serve`, `dashboard launch` | TCP port for the interactive SPA (default 3000). |
 | `--no-open` | `dashboard serve` | Skip auto-opening the dashboard in the default browser (auto-open is the default). |
 | `--bots` | `comments` | Include bot authors in the comment listing (default filters them out). |
 | `--base <branch>` | `pr-preflight` | Branch the PR will target (default: the upstream default branch). |
 | `--fetch` | `pr-preflight` | Fetch the upstream target branch before measuring drift; without it a stale ref is reported, not refreshed. |
 | `--dir <path>` | `pr-preflight` | Clone or worktree to check (default: the current directory). |
 | `--local` | `pr-preflight` | Make no GitHub call: local checks and numbers (`ahead`, `behind`, `mergeBase`) only. |
+| `--body-file <path>` | `pr-preflight` | Staged PR body in the draft directory; `repo-policy` passes a disclosure rule when the body has the recorded line. Only read, never posted, so no `--expect-sha256`. |
 | `--reset` | `setup` | Re-run the setup wizard even if already complete. |
 | `--set key=value` | `setup` | Apply settings non-interactively. Repeatable. Unknown keys are rejected with a did-you-mean suggestion. |
 | `--list-keys` | `config` | Dump every known config key with descriptions (alternative to `--json`). |
@@ -349,6 +359,7 @@ rejected with a did-you-mean suggestion.
 | `workflows/draft-first-workflow.md` | Full new contribution pipeline (10 steps) |
 | `workflows/pre-commit-review.md` | Code review gate for existing PR updates |
 | `workflows/dispatch-review.md` | Shared multi-agent review-dispatch template (consumed by both review workflows) |
+| `workflows/draft-files.md` | Draft files, the check before drafting a comment, and the one approval rule for posting (#1930, #2009) |
 | `workflows/review-issue-replies.md` | Issue reply triage and dismiss handler |
 | `workflows/dormant-pr-follow-up.md` | Operationalizes the 7/14/30-day follow-up cadence for waiting-on-maintainer PRs |
 | `workflows/closed-pr-status-update.md` | Draft a status comment on the linked issue after an own PR closed unmerged (#1863) |
@@ -420,7 +431,9 @@ attributes:
 their body fields, so the fence arrives in the payload itself:
 
 - `comments` (MCP tool + CLI `--json`): review, inline-comment, and
-  discussion `body` fields.
+  discussion `body` fields. Use it (with `--include-own` when the user's own
+  comments matter) instead of raw `gh pr view` with `--comments`, which is NOT
+  fenced.
 - `daily` / `startup` (MCP tool + CLI `--json`): `commentedIssues[]`
   comment excerpts (`lastResponseBody`, `userLastCommentBody`), and
   `digest.openPRs[].lastMaintainerComment.body` (#1420).
@@ -431,8 +444,12 @@ their body fields, so the fence arrives in the payload itself:
   `title`, `body`, and every `comments[].body` (#1932). Raw `gh issue view`
   output is NOT fenced; read a thread through this command instead.
 - Every MCP tool result (#1931): `title`, `prTitle`, `headRefName`, and
-  `baseRefName` string values. MCP only; the CLI `--json` output keeps
-  these raw.
+  `baseRefName` string values, and each entry of an issue or PR row's
+  `labels` (#2046). MCP only; the CLI `--json` output keeps these raw.
+- `vet` / `vet-list` never print the repo's CONTRIBUTING text
+  (`vettingResult.contributionGuidelines.rawContent` is dropped, #2046);
+  what vet read from it is in `policy`, and `policy get` returns the quoted
+  source lines fenced.
 
 **NOT pre-fenced** — titles in CLI `--json` output, repo names and
 descriptions everywhere, the other `search` / `vet` / `vet-list` /
