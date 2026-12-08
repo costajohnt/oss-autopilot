@@ -5,27 +5,48 @@
 
 import { MaintainerActionHint, ReviewDecision } from './types.js';
 
-const TRY_FORMS = 'test(?:ed|ing)?|run|ran|running|tr(?:y|ied|ying)|check(?:ed|ing)?|verif(?:y|ied|ying)';
-const TRY_VERB = String.raw`(?:${TRY_FORMS})\b`;
-/** TRY_FORMS plus looking, for "look at it in storybook": "did you see my comment" is not a check ask. Always followed by \s. */
-const LOOK_VERB = `(?:${TRY_FORMS}|look(?:ed|ing)?|view(?:ed|ing)?|see|saw)`;
+// ── Human verification asks (#2101) ──────────────────────────────────────
+//
+// Only a question can ask whether a person checked the change, so statements
+// ("I tested this manually", "please don't manually edit X") never match.
+// Precision over recall: pr-responder reads the comment before handing off.
 
-/**
- * Phrases asking whether a person tested, ran or looked at the change (#2101).
- * "manual" alone is left out (it matches "the manual"), and so are bare "in the docs" and
- * "yourself": each needs a check verb next to it.
- */
-const HUMAN_VERIFICATION_PATTERNS: readonly RegExp[] = [
-  /\bmanually\b/i,
-  /\bmanual\s+(?:test|check|verification|qa|repro)/i,
-  /\bby\s+hand\b/i,
-  /\bas\s+a\s+human\b/i,
-  /\bwith\s+your\s+own\s+eyes\b/i,
-  new RegExp(String.raw`\bactually\s+${TRY_VERB}`, 'i'),
-  new RegExp(String.raw`\b(?:did|have)\s+you\s+(?:\w+\s+){0,2}?${TRY_VERB}`, 'i'),
-  new RegExp(String.raw`\b${LOOK_VERB}\s+(?:\S+\s+){0,4}?yourself\b`, 'i'),
-  new RegExp(String.raw`\b${LOOK_VERB}\s+(?:\S+\s+){0,4}?in\s+(?:the\s+)?(?:storybook|docs|browser)\b`, 'i'),
-];
+/** Quoted lines and code: the maintainer quoting the contributor, or naming a command, is not the ask. */
+const QUOTED_LINE = /^[ \t]*>.*$/gm;
+const CODE = /```[\s\S]*?(?:```|$)|`[^`\n]*`/g;
+const QUESTION = /[^.!?\n]*\?/g;
+/** "no need to test this manually?", "don't you think...": a negated ask is not one. */
+const NEGATED = /\b(?:no need|not necessary|needn['’]t|don['’]t|do not|doesn['’]t|does not|no longer)\b/;
+/** Questions about tools or other work: "did you run lint", "have you tried rebasing", "did you check the CI logs". */
+const TOOL_OBJECT =
+  /\b(?:lint\w*|eslint|prettier|ci|tsc|typecheck\w*|types|tests|test suite|benchmarks?|rebas\w*|logs?|snapshots?|pipeline|workflow|build|approach|suggest\w*)\b/;
+const CHECK_VERB =
+  /\b(?:test(?:ed)?|run|ran|tr(?:y|ied)|check(?:ed)?|verif(?:y|ied)|confirm|look(?:ed)?|see|saw|open(?:ed)?|click(?:ed)?|use[ds]?|review(?:ed)?)\b/;
+/** A person doing it: "manually", "yourself", "a human". */
+const BY_A_PERSON = /\b(?:manually|manual test\w*|by hand|as a human|a human|a person|yourself|your own eyes)\b/;
+/** Where a person would look: a UI, a browser, a story, a platform. */
+const SURFACE =
+  /\b(?:ui|browser|storybook|story|stories|rendered|render|page|screen|windows|macos|linux|device|real project|locally|your machine)\b/;
+/** "did you test it", "have you tried this change": the object is the change itself. */
+const DIRECT =
+  /\b(?:did|have|has) (?:you|anyone|someone) (?:\w+ )?(?:test(?:ed)?|run|ran|tr(?:y|ied)|check(?:ed)?|verif(?:y|ied)|used?) (?:this|it|these|that|the (?:change|changes|fix|feature)|this (?:change|fix|feature)|your (?:change|changes|fix))\b/;
+/** "was this tested?", "is this tested in a real browser?" */
+const PASSIVE = /\b(?:was|were|has|have|is|are) (?:this|it|these|that|the change|this change)(?: been)? (?:\w+ )?tested\b/;
+const REPRODUCED = /\breproduc\w*\b.*\b(?:fixed|confirm)\b/;
+const UNDERSTANDS = /\b(?:do|did) you (?:fully |really )?understand\b/;
+
+function isHumanCheckQuestion(question: string): boolean {
+  if (NEGATED.test(question) || TOOL_OBJECT.test(question)) return false;
+  if (UNDERSTANDS.test(question)) return true;
+  if (!CHECK_VERB.test(question)) return false;
+  return [BY_A_PERSON, SURFACE, DIRECT, PASSIVE, REPRODUCED].some((re) => re.test(question));
+}
+
+/** The comment asks whether a person tested, ran, looked at or understands the change. */
+export function asksForHumanCheck(commentBody: string): boolean {
+  const text = commentBody.replaceAll(QUOTED_LINE, ' ').replaceAll(CODE, ' ').toLowerCase().replaceAll(/[ \t]+/g, ' ');
+  return (text.match(QUESTION) ?? []).some((question) => isHumanCheckQuestion(question));
+}
 
 /**
  * Extract action hints from maintainer comments using keyword matching.
@@ -98,7 +119,7 @@ export function extractMaintainerActionHints(
   }
 
   // Asks whether a person checked the change (#2101): an automated run does not answer these.
-  if (HUMAN_VERIFICATION_PATTERNS.some((re) => re.test(commentBody))) {
+  if (asksForHumanCheck(commentBody)) {
     hints.push('human_verification_requested');
   }
 

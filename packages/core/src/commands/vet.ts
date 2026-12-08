@@ -239,7 +239,7 @@ export function policyFields(candidate: ScoutCandidate, derived: RepoPolicy | nu
   const repo = candidate.issue.repo;
   const policy = effectivePolicy(getStateManager().getState(), repo, derived ?? undefined);
   if (policy?.aiPolicy !== 'banned') {
-    if (!policy?.humanAttestation && !derived?.humanAttestation) return policyField(policy);
+    if (!policy?.humanAttestation) return policyField(policy);
     return { ...policyField(policy), reasonsToSkip: [...candidate.reasonsToSkip, HUMAN_ATTESTATION_REASON] };
   }
   // One ban reason: scout's when its scan matched (then ours only adds how to lift it), else ours.

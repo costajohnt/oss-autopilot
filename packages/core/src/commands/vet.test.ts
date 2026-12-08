@@ -239,6 +239,11 @@ describe('runVet: repo contribution policy (#1953)', () => {
     expect(mockSetRepoPolicy).not.toHaveBeenCalled();
     expect(result.policy).toMatchObject({ aiPolicy: 'allowed', reviewedByUser: true });
     expect(result.recommendation).not.toBe('skip');
+
+    // The user's record wins over a fresh human-attestation reading too (#2101).
+    mockVetIssue.mockResolvedValue(policyCandidate('Keep a human in the loop.'));
+    const attested = await runVet({ issueUrl: TEST_ISSUE_URL });
+    expect(attested.reasonsToSkip.join(' ')).not.toContain('personally test');
   });
 
   it('with a scout match, keeps one ban reason and adds only how to lift the unreviewed ban', async () => {

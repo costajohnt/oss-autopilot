@@ -205,13 +205,14 @@ function storedRecordToEdit(
 }
 
 /**
- * An unreviewed stored record without the derived commit rules, AI-PR limit
- * and PR gate (reset to unknown) the user did not pass: confirming `--ai-policy` must not mark those as
+ * An unreviewed stored record without the derived commit rules, AI-PR limit,
+ * human-attestation flag and PR gate (reset to unknown) the user did not pass: confirming `--ai-policy` must not mark those as
  * reviewed. A record the user set is returned as is.
  */
 function withoutUnseenFields(stored: RepoPolicy, options: PolicySetOptions): RepoPolicy {
   if (stored.reviewedByUser) return stored;
-  const { maxOpenAiPRs, commitRules, ...rest } = stored;
+  // humanAttestation has no flag, so the user never confirmed it: drop it like the other unseen fields.
+  const { maxOpenAiPRs, commitRules, humanAttestation: _unseen, ...rest } = stored;
   return {
     ...rest,
     commitRules: options.commitRules === undefined ? [] : commitRules,

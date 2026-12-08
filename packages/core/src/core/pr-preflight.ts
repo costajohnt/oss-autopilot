@@ -815,26 +815,49 @@ function emptyLabelLines(lines: readonly string[], dropped: readonly boolean[]):
 }
 
 const TICKED_TASK = /^>?\s*(?:[-*+]|\d{1,9}[.)])\s+\[x\]\s+(\S.*)$/i;
-/** A first-person box ("I tested", "my code") or a self-check: a claim only the user can make (#2101). */
-const ATTESTATION_FIRST_PERSON = /\b(?:I|I'm|I've|I’ve)\b/;
+/** "I tested", "I've read": the pronoun and a word after it, so "I/O" and "Part I" are not first person. */
+const ATTESTATION_FIRST_PERSON = /\bI(?:'m|'ve|’m|’ve)?\s+[a-z]/;
 const ATTESTATION_PHRASE =
   /\b(?:my|myself)\b|\btested\s+(?:\w+\s+){0,2}?locally\b|\bself[- ]?review|\bcan\s+explain\b/i;
+/** An AI-use disclosure ("I used AI tools to help write this PR"): a disclosure-required repo wants it ticked. */
+const AI_USE_DISCLOSURE = /\b(?:used?|using|assisted|generated|written)\b.*\b(?:ai|llm|copilot|chatgpt|claude)\b/i;
+const CODE_SPAN = /`[^`\n]*`/g;
+const INDENTED = /^(?: {4}|\t)/;
+
+/** Lines of an indented code block: an indented run that starts after a blank line. */
+function indentedCodeLines(raw: readonly string[]): Set<number> {
+  const code = new Set<number>();
+  raw.forEach((line, at) => {
+    const opens = at === 0 || raw[at - 1].trim() === '' || code.has(at - 1);
+    if (opens && line.trim() !== '' && INDENTED.test(line)) code.add(at);
+  });
+  return code;
+}
+
+/** A ticked box's text speaks for the contributor, and is not the AI-use disclosure the repo asks for. */
+function isAttestation(text: string, disclosureText: string | undefined): boolean {
+  const plain = text.replaceAll(CODE_SPAN, ' ');
+  if (!ATTESTATION_FIRST_PERSON.test(plain) && !ATTESTATION_PHRASE.test(plain)) return false;
+  const box = normalized(plain);
+  const recorded = normalized(disclosureText ?? '');
+  const isRecorded = recorded !== '' && (box.includes(recorded) || recorded.includes(box));
+  return !isRecorded && !AI_USE_DISCLOSURE.test(plain);
+}
 
 /**
  * The problem when the body ticks a checklist box that speaks for the contributor, outside code
- * fences (#2101). Pick-one boxes (type of change) pass, and so does a box the repo's template ships ticked.
+ * (#2101). Pick-one boxes (type of change), the AI-use disclosure and a box the repo's template
+ * ships ticked pass.
  */
-function attestationProblem(body: string | null, template: string | null): string | null {
-  if (body === null) return null;
-  const shipped = new Set(template?.split('\n').map((line) => line.trim()));
-  const lines = body
-    .replaceAll(HTML_COMMENT, ' ')
-    .split('\n')
-    .map((line) => line.trim());
-  const fenced = fencedLines(lines);
+function attestationProblem(facts: PreflightFacts): string | null {
+  if (facts.prBody === null) return null;
+  const shipped = new Set(facts.prTemplate?.split('\n').map((line) => normalized(line)));
+  const raw = facts.prBody.replaceAll(HTML_COMMENT, ' ').split('\n');
+  const lines = raw.map((line) => line.trim());
+  const code = new Set([...fencedLines(lines), ...indentedCodeLines(raw)]);
   const count = lines.filter((line, index) => {
-    const text = fenced.has(index) || shipped.has(line) ? undefined : TICKED_TASK.exec(line)?.[1];
-    return text !== undefined && (ATTESTATION_FIRST_PERSON.test(text) || ATTESTATION_PHRASE.test(text));
+    const text = code.has(index) || shipped.has(normalized(line)) ? undefined : TICKED_TASK.exec(line)?.[1];
+    return text !== undefined && isAttestation(text, facts.policy?.disclosureText);
   }).length;
   if (count === 0) return null;
   return `ticked attestation: ${count} checkbox(es) in the body speak for the contributor (tested locally, understand and can explain, self-reviewed); leave them unticked for the user`;
@@ -861,7 +884,7 @@ export function checkPrDescription(facts: PreflightFacts): PreflightCheck {
       'empty description: the body has no prose beyond the template headings, comments and checklist; say what changed and why',
     );
   }
-  const attestation = attestationProblem(prBody, facts.prTemplate);
+  const attestation = attestationProblem(facts);
   if (attestation !== null) problems.push(attestation);
   if (prTitle !== null && !facts.isDraft && hasWipMarker(prTitle)) {
     problems.push(
