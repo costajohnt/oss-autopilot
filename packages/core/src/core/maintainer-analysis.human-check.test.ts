@@ -1,6 +1,6 @@
 /** The human_verification_requested hint (#2101): questions asking whether a person checked the change. */
 import { describe, it, expect } from 'vitest';
-import { asksForHumanCheck, extractMaintainerActionHints } from './maintainer-analysis.js';
+import { hasHumanCheckQuestion, extractMaintainerActionHints } from './maintainer-analysis.js';
 
 const hints = (comment: string) => extractMaintainerActionHints(comment, 'approved');
 
@@ -51,7 +51,7 @@ describe('human_verification_requested (#2101)', () => {
   });
 
   it('ignores a question that sits in a quote or a code block', () => {
-    expect(asksForHumanCheck('> Did you test it manually?\n\nI did, see below.')).toBe(false);
-    expect(asksForHumanCheck('```\nDid you run it yourself?\n```')).toBe(false);
+    expect(hasHumanCheckQuestion('> Did you test it manually?\n\nI did, see below.')).toBe(false);
+    expect(hasHumanCheckQuestion('```\nDid you run it yourself?\n```')).toBe(false);
   });
 });

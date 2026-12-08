@@ -820,28 +820,29 @@ const ATTESTATION_FIRST_PERSON = /\bI(?:'m|'ve|’m|’ve)?\s+[a-z]/;
 const ATTESTATION_PHRASE =
   /\b(?:my|myself)\b|\btested\s+(?:\w+\s+){0,2}?locally\b|\bself[- ]?review|\bcan\s+explain\b/i;
 /** An AI-use disclosure ("I used AI tools to help write this PR"): a disclosure-required repo wants it ticked. */
-const AI_USE_DISCLOSURE = /\b(?:used?|using|assisted|generated|written)\b.*\b(?:ai|llm|copilot|chatgpt|claude)\b/i;
+const AI_USE_VERB = /\b(?:used?|using|assisted|generated|written)\b/i;
+const AI_NOUN = /\b(?:ai|llm|copilot|chatgpt|claude)\b/i;
 const CODE_SPAN = /`[^`\n]*`/g;
 const INDENTED = /^(?: {4}|\t)/;
 
 /** Lines of an indented code block: an indented run that starts after a blank line. */
 function indentedCodeLines(raw: readonly string[]): Set<number> {
   const code = new Set<number>();
-  raw.forEach((line, at) => {
-    const opens = at === 0 || raw[at - 1].trim() === '' || code.has(at - 1);
-    if (opens && line.trim() !== '' && INDENTED.test(line)) code.add(at);
-  });
+  for (const [at, line] of raw.entries()) {
+    const isOpening = at === 0 || raw[at - 1].trim() === '' || code.has(at - 1);
+    if (isOpening && line.trim() !== '' && INDENTED.test(line)) code.add(at);
+  }
   return code;
 }
 
 /** A ticked box's text speaks for the contributor, and is not the AI-use disclosure the repo asks for. */
-function isAttestation(text: string, disclosureText: string | undefined): boolean {
+function isAttestation(text: string, disclosureText = ''): boolean {
   const plain = text.replaceAll(CODE_SPAN, ' ');
   if (!ATTESTATION_FIRST_PERSON.test(plain) && !ATTESTATION_PHRASE.test(plain)) return false;
   const box = normalized(plain);
-  const recorded = normalized(disclosureText ?? '');
+  const recorded = normalized(disclosureText);
   const isRecorded = recorded !== '' && (box.includes(recorded) || recorded.includes(box));
-  return !isRecorded && !AI_USE_DISCLOSURE.test(plain);
+  return !isRecorded && !(AI_USE_VERB.test(plain) && AI_NOUN.test(plain));
 }
 
 /**

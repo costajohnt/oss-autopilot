@@ -211,8 +211,9 @@ function storedRecordToEdit(
  */
 function withoutUnseenFields(stored: RepoPolicy, options: PolicySetOptions): RepoPolicy {
   if (stored.reviewedByUser) return stored;
+  const { maxOpenAiPRs, commitRules, ...rest } = stored;
   // humanAttestation has no flag, so the user never confirmed it: drop it like the other unseen fields.
-  const { maxOpenAiPRs, commitRules, humanAttestation: _unseen, ...rest } = stored;
+  delete rest.humanAttestation;
   return {
     ...rest,
     commitRules: options.commitRules === undefined ? [] : commitRules,
