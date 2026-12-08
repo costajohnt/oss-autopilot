@@ -145,8 +145,8 @@ function resolveBundlePaths(): { bundlePath: string; sourcePath: string } {
   // Prefer whichever resolves an existing file; fall back to dev paths so the
   // "missing" branches in checkBundleUpToDate still have a sensible path to
   // report.
-  const bundlePath = fs.existsSync(devBundle) ? devBundle : fs.existsSync(coDirBundle) ? coDirBundle : devBundle;
-  const sourcePath = fs.existsSync(devSource) ? devSource : fs.existsSync(coDirSource) ? coDirSource : devSource;
+  const bundlePath = [devBundle, coDirBundle].find((p) => fs.existsSync(p)) ?? devBundle;
+  const sourcePath = [devSource, coDirSource].find((p) => fs.existsSync(p)) ?? devSource;
   return { bundlePath, sourcePath };
 }
 
