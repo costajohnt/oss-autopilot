@@ -71,16 +71,10 @@ vi.mock('node:http', async (importOriginal) => {
   };
 });
 
-// Mock StreamableHTTPServerTransport
+// Mock the Node adapter around createMcpHandler: the handler it returns serves each request.
 const mockHandleRequest = vi.fn().mockResolvedValue(undefined);
 vi.mock('@modelcontextprotocol/node', () => ({
-  NodeStreamableHTTPServerTransport: vi.fn().mockImplementation(function () {
-    return {
-      handleRequest: mockHandleRequest,
-      start: vi.fn().mockResolvedValue(undefined),
-      close: vi.fn().mockResolvedValue(undefined),
-    };
-  }),
+  toNodeHandler: vi.fn(() => mockHandleRequest),
 }));
 
 // Mock auth.js so tests don't touch the real ~/.oss-autopilot/mcp.token
@@ -265,9 +259,11 @@ describe('main() in-process', () => {
       const res = { writeHead: vi.fn(), end: vi.fn(), headersSent: false };
       await handler(req, res);
 
-      const { NodeStreamableHTTPServerTransport: StreamableHTTPServerTransport } =
-        await import('@modelcontextprotocol/node');
-      expect(StreamableHTTPServerTransport).toHaveBeenCalled();
+      const { toNodeHandler } = await import('@modelcontextprotocol/node');
+      expect(toNodeHandler).toHaveBeenCalledWith(
+        expect.anything(),
+        expect.objectContaining({ maxRequestBodySize: 1_048_576 }),
+      );
       expect(mockHandleRequest).toHaveBeenCalledWith(req, res);
     });
 
