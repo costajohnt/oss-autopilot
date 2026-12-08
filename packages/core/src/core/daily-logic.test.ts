@@ -384,6 +384,7 @@ describe('formatActionHint', () => {
     ['changes_requested', 'code changes requested'],
     ['docs_requested', 'documentation requested'],
     ['rebase_requested', 'rebase requested'],
+    ['human_verification_requested', 'human verification requested'],
   ];
 
   for (const [hint, expected] of cases) {

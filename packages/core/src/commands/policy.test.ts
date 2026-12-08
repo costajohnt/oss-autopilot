@@ -119,6 +119,11 @@ describe('policy set', () => {
     expect(out.policy?.maxOpenAiPRs).toBeUndefined();
 
     fake.state.repoPolicies = {};
+    await recordVetPolicy(REPO, vetPolicy({ humanAttestation: true }));
+    await runPolicySet({ repo: REPO, aiPolicy: 'allowed' });
+    expect(fake.state.repoPolicies[REPO]).not.toHaveProperty('humanAttestation');
+
+    fake.state.repoPolicies = {};
     await recordVetPolicy(REPO, vetPolicy({ commitRules: ['dco-signoff'], maxOpenAiPRs: 1 }));
     const kept = await runPolicySet({ repo: REPO, aiPolicy: 'allowed', commitRules: 'dco-signoff', maxOpenAiPRs: 2 });
     expect(kept.policy).toMatchObject({ commitRules: ['dco-signoff'], maxOpenAiPRs: 2 });

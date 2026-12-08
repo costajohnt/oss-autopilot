@@ -110,6 +110,8 @@ export async function runVet(options: VetOptions): Promise<VetOutput> {
 }
 
 const BANNED_REASON = 'repo policy: the project does not accept AI-assisted contributions';
+const HUMAN_ATTESTATION_REASON =
+  'repo policy: contributors must personally test, review or explain their change (human in the loop); take it only if you will do that yourself';
 /** Linked docs are cut to this many characters before the parsers read them. */
 const LINKED_DOC_MAX_CHARS = 100_000;
 
@@ -236,7 +238,10 @@ async function recordedPolicyFields(candidate: ScoutCandidate): Promise<Partial<
 export function policyFields(candidate: ScoutCandidate, derived: RepoPolicy | null): Partial<VetOutput> {
   const repo = candidate.issue.repo;
   const policy = effectivePolicy(getStateManager().getState(), repo, derived ?? undefined);
-  if (policy?.aiPolicy !== 'banned') return policyField(policy);
+  if (policy?.aiPolicy !== 'banned') {
+    if (!policy?.humanAttestation) return policyField(policy);
+    return { ...policyField(policy), reasonsToSkip: [...candidate.reasonsToSkip, HUMAN_ATTESTATION_REASON] };
+  }
   // One ban reason: scout's when its scan matched (then ours only adds how to lift it), else ours.
   const note = banNote(policy, repo);
   let reason: string | null = BANNED_REASON + note;

@@ -554,6 +554,9 @@ export function collectActionableIssues(prs: FetchedPR[], lastDigestAt?: string)
   // it. Unmapped reasons sort last.
   const sortedPRs = [...actionPRs].sort((a, b) => {
     const rank = (pr: FetchedPR) => {
+      // A maintainer asking whether a person checked the change goes first (#2101).
+      const isHumanAsk = pr.maintainerActionHints.includes('human_verification_requested');
+      if (isHumanAsk && pr.actionReason === 'needs_response') return -1;
       const i = reasonOrder.indexOf(pr.actionReason as ActionReason);
       return i === -1 ? reasonOrder.length : i;
     };

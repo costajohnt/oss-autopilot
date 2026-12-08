@@ -528,7 +528,7 @@ describe('checkPrDescription (#1910)', () => {
     '',
     '## Checklist',
     '- [ ] I have read the contributing guide',
-    '- [x] I added tests for my change',
+    '- [x] Tests added for the change',
     '',
   ].join('\n');
   const FILLED = TEMPLATE.replace(

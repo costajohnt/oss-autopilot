@@ -814,6 +814,62 @@ function emptyLabelLines(lines: readonly string[], dropped: readonly boolean[]):
   return empty;
 }
 
+const TICKED_TASK = /^>?\s*(?:[-*+]|\d{1,9}[.)])\s+\[x\]\s+(\S.*)$/i;
+/** "I tested", "I've read": the pronoun and a word after it, so "I/O" and "Part I" are not first person. */
+const ATTESTATION_FIRST_PERSON = /\bI(?:'m|'ve|’m|’ve)?\s+[a-z]/;
+const ATTESTATION_PHRASE =
+  /\b(?:my|myself)\b|\btested\s+(?:\w+\s+){0,2}?locally\b|\bself[- ]?review|\bcan\s+explain\b/i;
+/** An AI-use disclosure ("I used AI tools to help write this PR"): a disclosure-required repo wants it ticked. */
+const AI_USE_VERB = /\b(?:used?|using|assisted|generated|written)\b/i;
+const AI_NOUN = /\b(?:ai|llm|copilot|chatgpt|claude)\b/i;
+/** A claim to have checked the work: never part of a disclosure, so never exempt. */
+const CHECK_CLAIM = /\b(?:test|tested|review|reviewed|verify|verified|checked|understand|explain|ran)\b/i;
+/** "Part I", "Phase I": a roman numeral, not the pronoun. */
+const ROMAN_ONE = /\b(?:part|phase|step|chapter|section|stage)\s+I\b/gi;
+const CODE_SPAN = /`[^`\n]*`/g;
+const INDENTED = /^(?: {4}|\t)/;
+
+/** Lines of an indented code block: an indented run that starts after a blank line. */
+function indentedCodeLines(raw: readonly string[]): Set<number> {
+  const code = new Set<number>();
+  for (const [at, line] of raw.entries()) {
+    const isOpening = at === 0 || raw[at - 1].trim() === '' || code.has(at - 1);
+    if (isOpening && line.trim() !== '' && INDENTED.test(line)) code.add(at);
+  }
+  return code;
+}
+
+/** A ticked box's text speaks for the contributor, and is not the AI-use disclosure the repo asks for. */
+function isAttestation(text: string, policy: RepoPolicy | null): boolean {
+  const plain = text.replaceAll(CODE_SPAN, ' ').replaceAll(ROMAN_ONE, ' ');
+  if (!ATTESTATION_FIRST_PERSON.test(plain) && !ATTESTATION_PHRASE.test(plain)) return false;
+  if (CHECK_CLAIM.test(plain)) return true;
+  // The disclosure the user recorded, or, where the repo requires one, any AI-use wording.
+  const recorded = normalized(policy?.disclosureText ?? '');
+  const isRecorded = recorded !== '' && normalized(plain).includes(recorded);
+  const isAiUse = policy?.aiPolicy === 'disclosure-required' && AI_USE_VERB.test(plain) && AI_NOUN.test(plain);
+  return !isRecorded && !isAiUse;
+}
+
+/**
+ * The problem when the body ticks a checklist box that speaks for the contributor, outside code
+ * (#2101). Pick-one boxes (type of change), the AI-use disclosure and a box the repo's template
+ * ships ticked pass.
+ */
+function attestationProblem(facts: PreflightFacts): string | null {
+  if (facts.prBody === null) return null;
+  const shipped = new Set(facts.prTemplate?.split('\n').map((line) => normalized(line)));
+  const raw = facts.prBody.replaceAll(HTML_COMMENT, ' ').split('\n');
+  const lines = raw.map((line) => line.trim());
+  const code = new Set([...fencedLines(lines), ...indentedCodeLines(raw)]);
+  const count = lines.filter((line, index) => {
+    const text = code.has(index) || shipped.has(normalized(line)) ? undefined : TICKED_TASK.exec(line)?.[1];
+    return text !== undefined && isAttestation(text, facts.policy);
+  }).length;
+  if (count === 0) return null;
+  return `ticked attestation: ${count} checkbox(es) in the body speak for the contributor (tested locally, understand and can explain, self-reviewed); leave them unticked for the user`;
+}
+
 /**
  * The staged title and body are ready to publish (#1910): the body says
  * something beyond what the PR template brings ({@link bodyProse}), and a
@@ -835,6 +891,8 @@ export function checkPrDescription(facts: PreflightFacts): PreflightCheck {
       'empty description: the body has no prose beyond the template headings, comments and checklist; say what changed and why',
     );
   }
+  const attestation = attestationProblem(facts);
+  if (attestation !== null) problems.push(attestation);
   if (prTitle !== null && !facts.isDraft && hasWipMarker(prTitle)) {
     problems.push(
       'WIP title: the title starts with a work-in-progress marker and the PR is not a draft; drop the marker or open a draft',

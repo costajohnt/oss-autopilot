@@ -159,6 +159,44 @@ export function scanForAntiLLMPolicy(text: string): AntiLLMScanResult {
   return { matched: matches.length > 0, matches };
 }
 
+// ── Human attestation scan (#2101) ───────────────────────────────────────
+//
+// Not a ban: the repo accepts AI-assisted work but holds the contributor to
+// personally testing, reviewing or explaining it ("keep a human in the loop",
+// "you own every line"). An automated answer to "did you check this?" breaks
+// such a policy, so vet surfaces it before the issue is claimed.
+
+const ATTESTATION_PATTERNS: readonly RegExp[] = [
+  /\bhumans?[\s-]in[\s-]the[\s-]loop\b/i,
+  /\byou\s+(?:own|are\s+(?:responsible|accountable)\s+for)\s+every\s+(?:line|change)\b/i,
+  /\b(?:ai|llm|the\s+tool|the\s+model)\s+(?:doesn't|does\s+not)\s+contribute\b/i,
+];
+/** An AI noun and a personal-verification ask in one sentence: "if you use AI, you must test and understand the change". */
+const AI_NOUN = /\b(?:ai|llms?|copilot|chatgpt|claude)\b/i;
+const MODAL = /\b(?:must|should|need\s+to|have\s+to|are\s+expected\s+to)\s/i;
+/** A check verb within a few words after the modal: "must personally test", "should be reviewed". */
+const CHECK_WORD = /\b(?:test|tested|review|reviewed|understand|understood|explain|explained|verify|verified)\b/i;
+const CHECK_WINDOW = 30;
+
+/** An excerpt of the first line that asks the contributor to personally check their change, or null. */
+export function findHumanAttestationPolicy(text: string): string | null {
+  const normalized = normalizeText(text);
+  for (const regex of ATTESTATION_PATTERNS) {
+    const hit = regex.exec(normalized);
+    if (hit) return makeExcerpt(normalized, hit.index, hit[0].length);
+  }
+  let at = 0;
+  for (const sentence of normalized.split(/[.!?\n]/)) {
+    const modal = MODAL.exec(sentence);
+    if (modal && AI_NOUN.test(sentence)) {
+      const ask = sentence.slice(modal.index, modal.index + modal[0].length + CHECK_WINDOW);
+      if (CHECK_WORD.test(ask)) return makeExcerpt(normalized, at + modal.index, ask.length);
+    }
+    at += sentence.length + 1;
+  }
+  return null;
+}
+
 // ── AI Disclosure Requirement Scan (#1269 Improvement C) ─────────────────
 //
 // Sibling to scanForAntiLLMPolicy, scanning the same input for the OPPOSITE

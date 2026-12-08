@@ -78,6 +78,13 @@ describe('derivePolicy: aiPolicy from fixture CONTRIBUTING files', () => {
     expect(policy.source[0].file).toBe('.github/pull_request_template.md');
   });
 
+  it('records a human-attestation ask with its source line (#2101)', () => {
+    const policy = derivePolicy([{ file: 'CONTRIBUTING.md', content: 'AI is welcome. Keep a human in the loop.' }]);
+    expect(policy.humanAttestation).toBe(true);
+    expect(policy.source.map((s) => s.quotedLine).join(' ')).toContain('human in the loop');
+    expect(derivePolicy([{ file: 'CONTRIBUTING.md', content: 'Run the tests.' }]).humanAttestation).toBeUndefined();
+  });
+
   it('with no docs every field is unknown', () => {
     expect(derivePolicy([], NOW)).toEqual({
       aiPolicy: 'unknown',
