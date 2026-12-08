@@ -822,6 +822,10 @@ const ATTESTATION_PHRASE =
 /** An AI-use disclosure ("I used AI tools to help write this PR"): a disclosure-required repo wants it ticked. */
 const AI_USE_VERB = /\b(?:used?|using|assisted|generated|written)\b/i;
 const AI_NOUN = /\b(?:ai|llm|copilot|chatgpt|claude)\b/i;
+/** A claim to have checked the work: never part of a disclosure, so never exempt. */
+const CHECK_CLAIM = /\b(?:test|tested|review|reviewed|verify|verified|checked|understand|explain|ran)\b/i;
+/** "Part I", "Phase I": a roman numeral, not the pronoun. */
+const ROMAN_ONE = /\b(?:part|phase|step|chapter|section|stage)\s+I\b/gi;
 const CODE_SPAN = /`[^`\n]*`/g;
 const INDENTED = /^(?: {4}|\t)/;
 
@@ -836,13 +840,15 @@ function indentedCodeLines(raw: readonly string[]): Set<number> {
 }
 
 /** A ticked box's text speaks for the contributor, and is not the AI-use disclosure the repo asks for. */
-function isAttestation(text: string, disclosureText = ''): boolean {
-  const plain = text.replaceAll(CODE_SPAN, ' ');
+function isAttestation(text: string, policy: RepoPolicy | null): boolean {
+  const plain = text.replaceAll(CODE_SPAN, ' ').replaceAll(ROMAN_ONE, ' ');
   if (!ATTESTATION_FIRST_PERSON.test(plain) && !ATTESTATION_PHRASE.test(plain)) return false;
-  const box = normalized(plain);
-  const recorded = normalized(disclosureText);
-  const isRecorded = recorded !== '' && (box.includes(recorded) || recorded.includes(box));
-  return !isRecorded && !(AI_USE_VERB.test(plain) && AI_NOUN.test(plain));
+  if (CHECK_CLAIM.test(plain)) return true;
+  // The disclosure the user recorded, or, where the repo requires one, any AI-use wording.
+  const recorded = normalized(policy?.disclosureText ?? '');
+  const isRecorded = recorded !== '' && normalized(plain).includes(recorded);
+  const isAiUse = policy?.aiPolicy === 'disclosure-required' && AI_USE_VERB.test(plain) && AI_NOUN.test(plain);
+  return !isRecorded && !isAiUse;
 }
 
 /**
@@ -858,7 +864,7 @@ function attestationProblem(facts: PreflightFacts): string | null {
   const code = new Set([...fencedLines(lines), ...indentedCodeLines(raw)]);
   const count = lines.filter((line, index) => {
     const text = code.has(index) || shipped.has(normalized(line)) ? undefined : TICKED_TASK.exec(line)?.[1];
-    return text !== undefined && isAttestation(text, facts.policy?.disclosureText);
+    return text !== undefined && isAttestation(text, facts.policy);
   }).length;
   if (count === 0) return null;
   return `ticked attestation: ${count} checkbox(es) in the body speak for the contributor (tested locally, understand and can explain, self-reviewed); leave them unticked for the user`;
