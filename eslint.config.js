@@ -216,6 +216,12 @@ export default tseslint.config(
       // false positive on Node globals (`process`, `Buffer`) — sonarjs
       // doesn't load @types/node
       'sonarjs/no-reference-error': 'off',
+      // unicorn 80 duplicate of sonarjs/prefer-regexp-exec, which already
+      // reports the same call sites.
+      'unicorn/prefer-regexp-exec': 'off',
+      // unicorn 80: wants trailing optional params folded into one options
+      // object, which rewrites working signatures and every call site.
+      'unicorn/prefer-options-parameter': 'off',
     },
   },
   {
