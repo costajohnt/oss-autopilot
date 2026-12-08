@@ -22,6 +22,27 @@ describe('extractMaintainerActionHints', () => {
     expect(extractMaintainerActionHints('Can you show a before/after?', 'approved')).toContain('demo_requested');
   });
 
+  it.each([
+    'Did you manually check these in storybook or docs?',
+    'Have you actually tried this?',
+    'Did you run it yourself?',
+    'Was this tested by hand?',
+    'Has this been looked at as a human, not just by CI?',
+    'Can you check it in the browser?',
+    'Did someone do a manual test of the new flag?',
+  ])('detects human_verification_requested in %s (#2101)', (comment) => {
+    expect(extractMaintainerActionHints(comment, 'approved')).toContain('human_verification_requested');
+  });
+
+  it.each([
+    'See the manual for the config format.',
+    'Did you see my earlier comment?',
+    'Please mention this in the docs.',
+    'Thanks, looks good!',
+  ])('does not detect human_verification_requested in %s (#2101)', (comment) => {
+    expect(extractMaintainerActionHints(comment, 'approved')).not.toContain('human_verification_requested');
+  });
+
   it('should detect tests_requested keywords', () => {
     expect(extractMaintainerActionHints('Please add tests for this', 'approved')).toContain('tests_requested');
     expect(extractMaintainerActionHints('Missing test coverage here', 'approved')).toContain('tests_requested');

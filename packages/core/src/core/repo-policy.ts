@@ -13,7 +13,7 @@
  * nothing stored can lift it ({@link effectivePolicy}).
  */
 
-import { scanAIDisclosureRequirement, scanForAntiLLMPolicy } from './anti-llm-policy.js';
+import { findHumanAttestationPolicy, scanAIDisclosureRequirement, scanForAntiLLMPolicy } from './anti-llm-policy.js';
 import { extractRequirements } from './contributing.js';
 import { POLICY_QUOTE_MAX, RepoPolicySchema, type AgentState, type RepoPolicy } from './state-schema.js';
 import { wrapUntrustedContent } from './untrusted-content.js';
@@ -205,6 +205,7 @@ interface Found {
   commitRules: Array<Hit & { rule: string }>;
   gates: Map<PrGate, Hit>;
   aiPrLimit: (Hit & { max: number }) | null;
+  humanAttestation: Hit | null;
 }
 
 /** A ban in any doc wins; then a disclosure ask; then an invitation to mention AI reads as `allowed`. */
@@ -264,21 +265,46 @@ function scanAiPrLimit(doc: PolicyDoc, found: Found): void {
   }
 }
 
+function scanAttestation(doc: PolicyDoc, found: Found): void {
+  if (found.humanAttestation) return;
+  const line = findHumanAttestationPolicy(doc.content);
+  if (line !== null) found.humanAttestation = { file: doc.file, line };
+}
+
+function attestationField(found: Found): Pick<RepoPolicy, 'humanAttestation'> {
+  return found.humanAttestation ? { humanAttestation: true } : {};
+}
+
 /**
  * Derive a policy from a repo's docs (CONTRIBUTING, PR template, ...). With no
  * docs every field is `unknown`; a doc that is silent on CLA or a PR gate reads
  * as `none`. Silence on AI stays `unknown`: it is not permission.
  */
 export function derivePolicy(docs: readonly PolicyDoc[], now: Date = new Date()): RepoPolicy {
-  const found: Found = { ai: null, cla: null, commitRules: [], gates: new Map(), aiPrLimit: null };
+  const found: Found = {
+    ai: null,
+    cla: null,
+    commitRules: [],
+    gates: new Map(),
+    aiPrLimit: null,
+    humanAttestation: null,
+  };
   const readable = docs.filter((d) => d.content.trim() !== '');
   for (const doc of readable) {
     scanAi(doc, found);
     scanRequirements(doc, found);
+    scanAttestation(doc, found);
   }
   const gate = GATE_ORDER.find((g) => found.gates.has(g));
   const silent = readable.length > 0 ? 'none' : 'unknown';
-  const hits = [found.ai, found.cla, gate ? found.gates.get(gate) : undefined, found.aiPrLimit, ...found.commitRules];
+  const hits = [
+    found.ai,
+    found.cla,
+    gate ? found.gates.get(gate) : undefined,
+    found.aiPrLimit,
+    found.humanAttestation,
+    ...found.commitRules,
+  ];
   const source = hits
     .filter((h) => h !== null && h !== undefined)
     .map((h) => ({ file: quote(h.file).slice(0, 100), quotedLine: quote(h.line) }))
@@ -289,6 +315,7 @@ export function derivePolicy(docs: readonly PolicyDoc[], now: Date = new Date())
     commitRules: found.commitRules.map((r) => r.rule),
     prGate: gate ?? silent,
     ...(found.aiPrLimit && { maxOpenAiPRs: found.aiPrLimit.max }),
+    ...attestationField(found),
     source,
     reviewedByUser: false,
     updatedAt: now.toISOString(),

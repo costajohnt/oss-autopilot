@@ -5,6 +5,28 @@
 
 import { MaintainerActionHint, ReviewDecision } from './types.js';
 
+const TRY_FORMS = 'test(?:ed|ing)?|run|ran|running|tr(?:y|ied|ying)|check(?:ed|ing)?|verif(?:y|ied|ying)';
+const TRY_VERB = String.raw`(?:${TRY_FORMS})\b`;
+/** TRY_FORMS plus looking, for "look at it in storybook": "did you see my comment" is not a check ask. Always followed by \s. */
+const LOOK_VERB = `(?:${TRY_FORMS}|look(?:ed|ing)?|view(?:ed|ing)?|see|saw)`;
+
+/**
+ * Phrases asking whether a person tested, ran or looked at the change (#2101).
+ * "manual" alone is left out (it matches "the manual"), and so are bare "in the docs" and
+ * "yourself": each needs a check verb next to it.
+ */
+const HUMAN_VERIFICATION_PATTERNS: readonly RegExp[] = [
+  /\bmanually\b/i,
+  /\bmanual\s+(?:test|check|verification|qa|repro)/i,
+  /\bby\s+hand\b/i,
+  /\bas\s+a\s+human\b/i,
+  /\bwith\s+your\s+own\s+eyes\b/i,
+  new RegExp(String.raw`\bactually\s+${TRY_VERB}`, 'i'),
+  new RegExp(String.raw`\b(?:did|have)\s+you\s+(?:\w+\s+){0,2}?${TRY_VERB}`, 'i'),
+  new RegExp(String.raw`\b${LOOK_VERB}\s+(?:\S+\s+){0,4}?yourself\b`, 'i'),
+  new RegExp(String.raw`\b${LOOK_VERB}\s+(?:\S+\s+){0,4}?in\s+(?:the\s+)?(?:storybook|docs|browser)\b`, 'i'),
+];
+
 /**
  * Extract action hints from maintainer comments using keyword matching.
  * Returns an array of hints about what the maintainer is asking for.
@@ -73,6 +95,11 @@ export function extractMaintainerActionHints(
   const docKeywords = ['documentation', 'readme', 'jsdoc', 'docstring', 'add docs', 'update docs', 'document this'];
   if (docKeywords.some((kw) => lower.includes(kw))) {
     hints.push('docs_requested');
+  }
+
+  // Asks whether a person checked the change (#2101): an automated run does not answer these.
+  if (HUMAN_VERIFICATION_PATTERNS.some((re) => re.test(commentBody))) {
+    hints.push('human_verification_requested');
   }
 
   // Rebase requests.

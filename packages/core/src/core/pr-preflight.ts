@@ -814,6 +814,32 @@ function emptyLabelLines(lines: readonly string[], dropped: readonly boolean[]):
   return empty;
 }
 
+const TICKED_TASK = /^>?\s*(?:[-*+]|\d{1,9}[.)])\s+\[x\]\s+(\S.*)$/i;
+/** A first-person box ("I tested", "my code") or a self-check: a claim only the user can make (#2101). */
+const ATTESTATION_FIRST_PERSON = /\b(?:I|I'm|I've|I’ve)\b/;
+const ATTESTATION_PHRASE =
+  /\b(?:my|myself)\b|\btested\s+(?:\w+\s+){0,2}?locally\b|\bself[- ]?review|\bcan\s+explain\b/i;
+
+/**
+ * The problem when the body ticks a checklist box that speaks for the contributor, outside code
+ * fences (#2101). Pick-one boxes (type of change) pass, and so does a box the repo's template ships ticked.
+ */
+function attestationProblem(body: string | null, template: string | null): string | null {
+  if (body === null) return null;
+  const shipped = new Set(template?.split('\n').map((line) => line.trim()));
+  const lines = body
+    .replaceAll(HTML_COMMENT, ' ')
+    .split('\n')
+    .map((line) => line.trim());
+  const fenced = fencedLines(lines);
+  const count = lines.filter((line, index) => {
+    const text = fenced.has(index) || shipped.has(line) ? undefined : TICKED_TASK.exec(line)?.[1];
+    return text !== undefined && (ATTESTATION_FIRST_PERSON.test(text) || ATTESTATION_PHRASE.test(text));
+  }).length;
+  if (count === 0) return null;
+  return `ticked attestation: ${count} checkbox(es) in the body speak for the contributor (tested locally, understand and can explain, self-reviewed); leave them unticked for the user`;
+}
+
 /**
  * The staged title and body are ready to publish (#1910): the body says
  * something beyond what the PR template brings ({@link bodyProse}), and a
@@ -835,6 +861,8 @@ export function checkPrDescription(facts: PreflightFacts): PreflightCheck {
       'empty description: the body has no prose beyond the template headings, comments and checklist; say what changed and why',
     );
   }
+  const attestation = attestationProblem(prBody, facts.prTemplate);
+  if (attestation !== null) problems.push(attestation);
   if (prTitle !== null && !facts.isDraft && hasWipMarker(prTitle)) {
     problems.push(
       'WIP title: the title starts with a work-in-progress marker and the PR is not a draft; drop the marker or open a draft',

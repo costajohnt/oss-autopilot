@@ -87,7 +87,7 @@ Then show the enriched format using the resolved PR's fields:
 
 Such a PR is never re-dispatched by "Work through all issues" or a specific-PR selection without asking: offer "Leave it to session {claim.session}" (default) / "Take it over here" (re-claims it for this session with `work claim ... --takeover`; without the flag the CLI refuses a claim another session holds, and the other session sees the takeover on its next menu refresh). A claim by this session's own `sessionName` (a PR this session already started on) needs no line.
 
-**Maintainer hints line**: Only show if `pr.lastMaintainerComment` exists. Label mapping for `pr.maintainerActionHints`: `demo_requested` → "demo/screenshot requested", `tests_requested` → "tests requested", `changes_requested` → "code changes requested", `docs_requested` → "documentation requested", `rebase_requested` → "rebase requested". If no hints, show just the maintainer name.
+**Maintainer hints line**: Only show if `pr.lastMaintainerComment` exists. Label mapping for `pr.maintainerActionHints`: `demo_requested` → "demo/screenshot requested", `tests_requested` → "tests requested", `changes_requested` → "code changes requested", `docs_requested` → "documentation requested", `rebase_requested` → "rebase requested", `human_verification_requested` → "human verification requested". If no hints, show just the maintainer name. A `needs_response` PR with `human_verification_requested` sorts first: the maintainer is asking whether a person checked the change, and pr-responder hands it to the user instead of drafting (see "Human Verification Rule" in `agents/pr-responder.md`).
 
 **Effort estimate**: pick the first row whose condition matches the item.
 

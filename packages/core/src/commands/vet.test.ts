@@ -209,6 +209,18 @@ describe('runVet: repo contribution policy (#1953)', () => {
     );
   });
 
+  it('flags a repo that asks the contributor to personally verify the change, without forcing a skip (#2101)', async () => {
+    mockGetState.mockReturnValue({ config: {} });
+    const doc = "Use whatever tools you like, but the AI doesn't contribute, you do. Keep a human in the loop.";
+    mockVetIssue.mockResolvedValue(policyCandidate(doc));
+
+    const result = await runVet({ issueUrl: TEST_ISSUE_URL });
+
+    expect(mockSetRepoPolicy).toHaveBeenCalledWith('owner/repo', expect.objectContaining({ humanAttestation: true }));
+    expect(result.recommendation).not.toBe('skip');
+    expect(result.reasonsToSkip.join(' ')).toContain('contributors must personally test, review or explain');
+  });
+
   it('does not overwrite a record the user set, and reports that record', async () => {
     const reviewed = {
       aiPolicy: 'allowed',

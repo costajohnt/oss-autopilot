@@ -46,6 +46,9 @@ export function formatActionHint(hint: MaintainerActionHint): string {
     case 'rebase_requested': {
       return 'rebase requested';
     }
+    case 'human_verification_requested': {
+      return 'human verification requested';
+    }
   }
 }
 

@@ -110,6 +110,8 @@ Wiping the template is the most common reason a maintainer flags an autopilot PR
 
 Add a screenshots section only when the change is visible and the template or a maintainer asks for one.
 
+When a maintainer asked for a story, demo page or manual repro, the testing section says how to use it step by step: where to open it, what to do, and what you should see. Automated test commands alone do not answer that ask.
+
 ### Tips
 
 - Link to related issues: "Fixes #123" or "Closes #123"

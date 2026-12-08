@@ -916,6 +916,8 @@ export const RepoPolicySchema = z.object({
    */
   gateLabel: z.string().max(GATE_LABEL_MAX).optional(),
   maxOpenAiPRs: z.number().int().positive().optional(),
+  /** The docs ask the contributor to personally test, review or explain the change (#2101). */
+  humanAttestation: z.literal(true).optional(),
   /** Where each rule came from. `quotedLine` is untrusted. */
   source: z.array(PolicySourceSchema).max(10),
   /** True once the user set it with `policy set`; vet never overwrites such a record. */

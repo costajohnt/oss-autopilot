@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import { scanForAntiLLMPolicy, scanAIDisclosureRequirement } from './anti-llm-policy.js';
+import { findHumanAttestationPolicy, scanForAntiLLMPolicy, scanAIDisclosureRequirement } from './anti-llm-policy.js';
 
 describe('scanForAntiLLMPolicy', () => {
   it('returns matched=false for empty text', () => {
@@ -314,5 +314,31 @@ describe('scanAIDisclosureRequirement (#1269)', () => {
       expect(match.excerpt).toContain('disclose');
       expect(match.excerpt.length).toBeLessThan(text.length);
     });
+  });
+});
+
+describe('findHumanAttestationPolicy (#2101)', () => {
+  it.each([
+    "AI tools are fine, but the AI doesn't contribute, you do. Keep a human in the loop.",
+    'You own every line you submit.',
+    'If you use AI, you must personally test and understand the change.',
+    'Contributions written with Copilot should be reviewed by you before you open a PR.',
+  ])('flags %s', (text) => {
+    expect(findHumanAttestationPolicy(text)).not.toBeNull();
+  });
+
+  it.each([
+    'Please test your changes before opening a PR.',
+    'We use AI to label issues. You must run the tests.',
+    'No AI-generated contributions.',
+    '',
+  ])('does not flag %s', (text) => {
+    expect(findHumanAttestationPolicy(text)).toBeNull();
+  });
+
+  it('returns an excerpt around the match', () => {
+    expect(findHumanAttestationPolicy('Intro text. Keep a human in the loop at all times.')).toContain(
+      'human in the loop',
+    );
   });
 });

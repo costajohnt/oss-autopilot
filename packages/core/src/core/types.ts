@@ -215,7 +215,8 @@ export type MaintainerActionHint =
   | 'tests_requested' // See extractMaintainerActionHints() in pr-monitor.ts for full keyword list
   | 'changes_requested' // Generic code changes (from review decision)
   | 'docs_requested' // See extractMaintainerActionHints() in pr-monitor.ts for full keyword list
-  | 'rebase_requested'; // See extractMaintainerActionHints() in pr-monitor.ts for full keyword list
+  | 'rebase_requested' // See extractMaintainerActionHints() in pr-monitor.ts for full keyword list
+  | 'human_verification_requested'; // Asks whether a person tested or looked at the change (#2101)
 
 /**
  * Ephemeral PR data fetched fresh from GitHub on each run (v2 architecture).
