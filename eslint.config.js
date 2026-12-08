@@ -206,6 +206,9 @@ export default tseslint.config(
       'sonarjs/no-duplicate-string': 'off',
       // wants a copyright header in every file — we don't use them
       'sonarjs/file-header': 'off',
+      // sonarjs 4.2.3 added this to recommended, but it reports every file
+      // with no test call in it: all ~195 non-test source files.
+      'sonarjs/no-empty-test-file': 'off',
       // wants explicit `=== undefined` over destructured defaults — noisy
       'sonarjs/no-undefined-assignment': 'off',
       // already covered by typescript-eslint's import resolution
