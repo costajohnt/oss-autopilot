@@ -98,8 +98,35 @@ export async function main() {
     const tokenInfo = await ensureHttpToken();
 
     const { createServer: createHttpServer } = await import('node:http');
-    const { NodeStreamableHTTPServerTransport: StreamableHTTPServerTransport } =
-      await import('@modelcontextprotocol/node');
+    const { createMcpHandler } = await import('@modelcontextprotocol/server');
+    const { toNodeHandler } = await import('@modelcontextprotocol/node');
+
+    // Stateless mode: a fresh server per request, so concurrent requests
+    // never share an instance (no race between concurrent connect() calls).
+    // createMcpHandler serves protocol 2026-07-28, where every request
+    // carries the host's capabilities, so a host that can show a form is
+    // asked before a write (#2083). Older revisions get the same stateless
+    // per-request serving as before: those servers never see the host's
+    // initialize, know no capabilities, and refuse writes.
+    //
+    // Measurement (#1118, hey -n 1000 -c 10): createServer() costs ~0.87ms
+    // per call (~30 registerTool/Resource/Prompt calls into the MCP SDK).
+    // Average request latency is 16-19ms (initialize / tools/list), so the
+    // registration overhead is 4.6%-5.4% of avg latency and <3% of p95.
+    // Real-world MCP HTTP traffic is paced by LLM thinking time and lands
+    // far below 500 req/s, so this is not a meaningful bottleneck.
+    // Keeping the per-request pattern intact: memoizing the McpServer would
+    // either require sharing the instance (the race condition this guards
+    // against) or rebuilding wrappers around a cached registry, which adds
+    // complexity for ~1ms savings on a request already dominated by I/O.
+    const onerror = (err: Error) => console.error('[MCP] Request error:', err);
+    const handleMcp = toNodeHandler(
+      createMcpHandler(() => createServer(), { onerror }),
+      {
+        onerror,
+        maxRequestBodySize: MAX_BODY_BYTES,
+      },
+    );
 
     const httpServer = createHttpServer(async (req, res) => {
       // DNS-rebinding defense: reject Host headers outside the loopback
@@ -141,34 +168,14 @@ export async function main() {
         return;
       }
 
-      // Stateless mode: fresh server + transport per request to avoid
-      // race conditions from concurrent connect() calls on a shared instance.
-      //
-      // Measurement (#1118, hey -n 1000 -c 10): createServer() costs ~0.87ms
-      // per call (~30 registerTool/Resource/Prompt calls into the MCP SDK).
-      // Average request latency is 16-19ms (initialize / tools/list), so the
-      // registration overhead is 4.6%-5.4% of avg latency and <3% of p95.
-      // Real-world MCP HTTP traffic is paced by LLM thinking time and lands
-      // far below 500 req/s, so this is not a meaningful bottleneck.
-      // Keeping the per-request pattern intact: memoizing the McpServer would
-      // either require sharing the instance (the race condition this guards
-      // against) or rebuilding wrappers around a cached registry, which adds
-      // complexity for ~1ms savings on a request already dominated by I/O.
-      const server = createServer();
       try {
-        const transport = new StreamableHTTPServerTransport({
-          sessionIdGenerator: undefined,
-        });
-        await server.connect(transport);
-        await transport.handleRequest(req, res);
+        await handleMcp(req, res);
       } catch (err) {
-        console.error('[MCP] Request error:', err);
+        onerror(err as Error);
         if (!res.headersSent) {
           res.writeHead(500);
           res.end('Internal Server Error');
         }
-      } finally {
-        await server.close();
       }
     });
 
