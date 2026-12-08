@@ -31,7 +31,8 @@ const SURFACE =
 const DIRECT =
   /\b(?:did|have|has) (?:you|anyone|someone) (?:\w+ )?(?:test(?:ed)?|run|ran|tr(?:y|ied)|check(?:ed)?|verif(?:y|ied)|used?) (?:this|it|these|that|the (?:change|changes|fix|feature)|this (?:change|fix|feature)|your (?:change|changes|fix))\b/;
 /** "was this tested?", "is this tested in a real browser?" */
-const PASSIVE = /\b(?:was|were|has|have|is|are) (?:this|it|these|that|the change|this change)(?: been)? (?:\w+ )?tested\b/;
+const PASSIVE =
+  /\b(?:was|were|has|have|is|are) (?:this|it|these|that|the change|this change)(?: been)? (?:\w+ )?tested\b/;
 const REPRODUCED = /\breproduc\w*\b.*\b(?:fixed|confirm)\b/;
 const UNDERSTANDS = /\b(?:do|did) you (?:fully |really )?understand\b/;
 
@@ -44,7 +45,11 @@ function isHumanCheckQuestion(question: string): boolean {
 
 /** The comment asks whether a person tested, ran, looked at or understands the change. */
 export function asksForHumanCheck(commentBody: string): boolean {
-  const text = commentBody.replaceAll(QUOTED_LINE, ' ').replaceAll(CODE, ' ').toLowerCase().replaceAll(/[ \t]+/g, ' ');
+  const text = commentBody
+    .replaceAll(QUOTED_LINE, ' ')
+    .replaceAll(CODE, ' ')
+    .toLowerCase()
+    .replaceAll(/[ \t]+/g, ' ');
   return (text.match(QUESTION) ?? []).some((question) => isHumanCheckQuestion(question));
 }
 

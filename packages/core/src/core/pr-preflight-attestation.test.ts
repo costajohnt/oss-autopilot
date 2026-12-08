@@ -5,7 +5,11 @@ import type { RepoPolicy } from './repo-policy.js';
 
 const FILLED = '## Description\nThe parser now returns an empty list for blank input.\n\n## Checklist\n';
 
-function facts(prBody: string, prTemplate: string | null = null, policy: Partial<RepoPolicy> | null = null): PreflightFacts {
+function facts(
+  prBody: string,
+  prTemplate: string | null = null,
+  policy: Partial<RepoPolicy> | null = null,
+): PreflightFacts {
   const partial: Partial<PreflightFacts> = { prBody, prTemplate, prTitle: null, isDraft: false };
   return { ...partial, policy } as PreflightFacts;
 }
