@@ -5,6 +5,19 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [3.45.0](https://github.com/costajohnt/oss-autopilot/compare/core-v3.44.0...core-v3.45.0) (2026-12-08)
+
+
+### Features
+
+* hand maintainer asks for a human check to the user ([#2102](https://github.com/costajohnt/oss-autopilot/issues/2102)) ([758a2a4](https://github.com/costajohnt/oss-autopilot/commit/758a2a4416433da6b278e765c9b77a244a950f51))
+
+
+### Bug Fixes
+
+* bump chart.js ([#2082](https://github.com/costajohnt/oss-autopilot/issues/2082)) ([82d32e0](https://github.com/costajohnt/oss-autopilot/commit/82d32e06a11a3196ee2071ddcc37db728c52cef3))
+* **mcp:** offer protocol 2026-07-28 over HTTP so form-capable hosts can approve writes ([#2099](https://github.com/costajohnt/oss-autopilot/issues/2099)) ([1412a10](https://github.com/costajohnt/oss-autopilot/commit/1412a103cb4cfad3d0deb21db5f4c5454096dcba)), closes [#2083](https://github.com/costajohnt/oss-autopilot/issues/2083)
+
 ## [3.44.0](https://github.com/costajohnt/oss-autopilot/compare/core-v3.43.0...core-v3.44.0) (2026-12-06)
 
 

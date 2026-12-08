@@ -1,5 +1,12 @@
 # Changelog
 
+## [5.13.1](https://github.com/costajohnt/oss-autopilot/compare/mcp-v5.13.0...mcp-v5.13.1) (2026-12-08)
+
+
+### Bug Fixes
+
+* **mcp:** offer protocol 2026-07-28 over HTTP so form-capable hosts can approve writes ([#2099](https://github.com/costajohnt/oss-autopilot/issues/2099)) ([1412a10](https://github.com/costajohnt/oss-autopilot/commit/1412a103cb4cfad3d0deb21db5f4c5454096dcba)), closes [#2083](https://github.com/costajohnt/oss-autopilot/issues/2083)
+
 ## [5.13.0](https://github.com/costajohnt/oss-autopilot/compare/mcp-v5.12.0...mcp-v5.13.0) (2026-12-06)
 
 
