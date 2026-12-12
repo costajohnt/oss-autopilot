@@ -23,6 +23,8 @@ const mockFetchRecentlyClosedPRs = vi.fn();
 const mockFetchRecentlyMergedPRs = vi.fn();
 const mockFetchPRClosedBy = vi.fn();
 const mockFetchMergedPRActivity = vi.fn<(prUrl: string) => Promise<ActivityResult>>();
+// Phase 3.9 searches the user's own repos; empty unless a test says otherwise.
+const mockFetchMergedContributions = vi.fn();
 const mockGenerateDigest = vi.fn();
 const mockFetchCommentedIssues = vi.fn();
 const mockHasUserCommentSince = vi.fn();
@@ -48,6 +50,7 @@ vi.mock('../core/index.js', async (importOriginal) => {
     fetchPRClosedBy = mockFetchPRClosedBy;
     fetchMergedPRActivity = mockFetchMergedPRActivity;
     fetchReviewedOpenPRs = vi.fn().mockResolvedValue({ prs: [], warnings: [] });
+    fetchMergedContributions = mockFetchMergedContributions;
     fetchReviewedPRActivity = vi.fn();
     fetchCompareStatus = vi.fn();
     generateDigest = mockGenerateDigest;
@@ -229,6 +232,7 @@ beforeEach(() => {
   mockFetchRecentlyClosedPRs.mockResolvedValue([]);
   mockFetchRecentlyMergedPRs.mockResolvedValue([]);
   mockFetchMergedPRActivity.mockResolvedValue(activity());
+  mockFetchMergedContributions.mockResolvedValue({ contributions: [] });
   mockGenerateDigest.mockReturnValue(makeDigest());
   mockFetchCommentedIssues.mockResolvedValue({ issues: [], failures: [], lookupFailures: 0, warnings: [] });
   mockHasUserCommentSince.mockResolvedValue(false);
@@ -249,6 +253,39 @@ afterEach(() => {
 // ---------------------------------------------------------------------------
 // Tests
 // ---------------------------------------------------------------------------
+
+describe('executeDailyCheck() — merged contributions to thank', () => {
+  const contribution = {
+    prUrl: `https://github.com/${USER}/app/pull/3`,
+    repo: `${USER}/app`,
+    number: 3,
+    title: 'Fix the parser',
+    author: 'someone',
+    mergedAt: MERGED_AT,
+  };
+
+  it('lists an outside PR merged into an own repo with no thanks from the user, fences its title, and adds the menu item', async () => {
+    mockFetchMergedContributions.mockResolvedValue({ contributions: [contribution] });
+
+    const result = await executeDailyCheck('test-token');
+
+    expect(mockFetchMergedPRActivity).toHaveBeenCalledWith(contribution.prUrl);
+    const title = wrapUntrustedContent('Fix the parser', `${USER}/app#3`, { author: 'someone', source: 'pr-title' });
+    expect(result.contributionsToThank).toEqual([{ ...contribution, title }]);
+    expect(result.actionMenu.items.find((i) => i.key === 'thank_contributors')?.label).toBe('Thank contributors (1)');
+    expect(result.warnings).toEqual([]);
+  });
+
+  it('leaves the field out once the user thanked the contributor', async () => {
+    mockFetchMergedContributions.mockResolvedValue({ contributions: [contribution] });
+    mockFetchMergedPRActivity.mockResolvedValue(activity({ comments: [userReply(NOTE_AT, 'Thanks, merged!')] }));
+
+    const result = await executeDailyCheck('test-token');
+
+    expect(JSON.stringify(result)).not.toContain('contributionsToThank');
+    expect(result.actionMenu.items.find((i) => i.key === 'thank_contributors')).toBeUndefined();
+  });
+});
 
 describe('executeDailyCheck() — merged-PR maintainer notes (#1861)', () => {
   it('lists a merged PR whose last word is a maintainer thanks, fences the excerpt, and adds the menu item', async () => {

@@ -50,6 +50,10 @@
       "purpose": "Re-review the changes and answer the questions on PRs the user reviewed after the author pushed or replied, via review-panel, posting approved draft files (#1857)"
     },
     {
+      "file": "workflows/contributor-thanks.md",
+      "purpose": "Thank the author of a PR merged into one of the user's own repos, as a draft file posted after approval"
+    },
+    {
       "file": "workflows/plan-review.md",
       "purpose": "Plan-phase review convergence loop — design critique before any code is written (companion to pre-commit-review)"
     },

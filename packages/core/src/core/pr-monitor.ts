@@ -34,6 +34,10 @@ import { getHttpCache, cachedRequest } from './http-cache.js';
 import { getCIStatus } from './ci-analysis.js';
 import { type ActivityEvent, type ReviewComment, getChangesRequestedCommitSha } from './review-analysis.js';
 import type { MergedPRActivity, MergedPRActivityList } from './merged-pr-notes.js';
+import {
+  type MergedContributionSearch,
+  fetchMergedContributions as fetchMergedContributionsImpl,
+} from './contributor-thanks.js';
 import type { ReviewedPRActivity, ReviewedPRActivityList } from './reviewed-prs.js';
 import {
   type CompareStatus,
@@ -884,6 +888,14 @@ export class PRMonitor {
       reviewComments: reviewComments.items,
       commits: commits.items,
     };
+  }
+
+  /**
+   * Outside contributors' PRs merged into the user's own repos in the last
+   * N days; see `fetchMergedContributions` in contributor-thanks.ts.
+   */
+  async fetchMergedContributions(days: number = 7): Promise<MergedContributionSearch> {
+    return fetchMergedContributionsImpl(this.octokit, this.stateManager.getState().config.githubUsername, days);
   }
 
   /**

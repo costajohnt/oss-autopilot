@@ -52,6 +52,7 @@ vi.mock('../core/index.js', async (importOriginal) => {
       truncatedLists: [],
     });
     fetchReviewedOpenPRs = vi.fn().mockResolvedValue({ prs: [], warnings: [] });
+    fetchMergedContributions = vi.fn().mockResolvedValue({ contributions: [] });
     fetchReviewedPRActivity = vi.fn();
     fetchCompareStatus = vi.fn();
     // The real digest reads getStats() here; capture what it would report.
