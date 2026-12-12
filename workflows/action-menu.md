@@ -150,6 +150,16 @@ Review follow-ups (PRs you reviewed):
 
 The item routes to `workflows/review-follow-ups.md` via the Phase Routing Table in `commands/oss.md`; the field is absent when there is nothing to follow up on.
 
+**Contributors to thank:** this is the one list about the user's own repos. When a PR by a non-bot account other than the user was merged into a repo the user owns in the last seven days, and none of the user's comments, review bodies or inline comments posted after the last commit someone else authored on it reads as thanks (keyword match), the CLI lists it in `data.daily.contributionsToThank` (`prUrl`, `repo`, `number`, fenced `title`, `author`, `mergedAt`; most recently merged first) and adds a `thank_contributors` item to the action menu ("Thank contributors (N)"). Not listed: PRs whose URL was dismissed (the workflow's "Skip"; hidden for good), PRs that failed to fetch, whose activity could not be read, or whose activity hit the pagination cap (one `contributor-thanks` warning each; a partial search warns once), and PRs beyond the per-run cap of 30 most recently merged (one warning with the count). Nothing is written to state, and these PRs never count toward capacity or `needsAddressingPRs`. Display the entries after the review follow-ups section:
+
+```
+Merged into your repos, not thanked yet:
+- {repo}#{number} — {title} by @{author} (merged {mergedAt date})
+  {url}
+```
+
+The item routes to `workflows/contributor-thanks.md` via the Phase Routing Table in `commands/oss.md`; the field is absent when there is nobody to thank.
+
 ### Auto-Marked List Entries (Informational)
 
 If `data.daily.listUpdates` is present (#1463), the CLI detected merged PRs and automatically marked the matching curated-list entries done (same transform as `list-mark-done`). Display them after the recently-closed section so the user knows their list was updated without being asked:

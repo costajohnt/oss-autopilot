@@ -21,7 +21,7 @@ import { isRateLimitOrAuthError } from '../core/errors.js';
 import { DEFAULT_CONCURRENCY, runWorkerPool } from '../core/concurrency.js';
 import { debug, warn } from '../core/logger.js';
 import { wrapUntrustedContent } from '../core/untrusted-content.js';
-import type { DailyWarning } from '../formatters/json.js';
+import type { DailyWarning, DailyWarningPhase } from '../formatters/json.js';
 import { describeError, httpStatusLabel, isGoneError, recordWarning } from './daily-warnings.js';
 
 const MODULE = 'daily';
@@ -66,12 +66,14 @@ function isDismissed(prUrl: string, notes: MergedPRNotes, dismissedAt: string | 
  * run: on a fetch error, or when any of the four lists hit the pagination
  * cap (the cap cuts the newest items, which is where the user's own reply
  * would be, so an incomplete thread would nag about an answered note).
- * Rate-limit/auth errors propagate.
+ * Rate-limit/auth errors propagate. Shared with the contributor-thanks
+ * phase, which passes its own warning `phase`.
  */
-async function fetchActivity(
-  prMonitor: PRMonitor,
-  pr: MergedPR,
+export async function fetchActivity(
+  prMonitor: Pick<PRMonitor, 'fetchMergedPRActivity'>,
+  pr: Pick<MergedPR, 'url'>,
   warnings: DailyWarning[],
+  phase: DailyWarningPhase = 'merged-pr-notes',
 ): Promise<MergedPRActivityResult | undefined> {
   const operation = `fetch activity on ${pr.url}`;
   let activity: MergedPRActivityResult;
@@ -82,13 +84,13 @@ async function fetchActivity(
     const detail = isGoneError(error)
       ? `PR no longer reachable (${httpStatusLabel(error)}); dropped`
       : `${describeError(error)}; dropped`;
-    recordWarning(warnings, 'merged-pr-notes', operation, error, detail);
+    recordWarning(warnings, phase, operation, error, detail);
     return undefined;
   }
   if (activity.truncatedLists.length > 0) {
     recordWarning(
       warnings,
-      'merged-pr-notes',
+      phase,
       operation,
       null,
       `pagination cap reached on ${activity.truncatedLists.join(', ')}; the newest activity (including any reply of yours) may be missing; dropped`,

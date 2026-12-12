@@ -185,6 +185,7 @@ export {
   type ReviewedPRSearchConfig,
   type ReviewedPRSearchResult,
 } from './reviewed-prs-fetch.js';
+export { hasThankedContributor, type MergedContribution, type MergedContributionSearch } from './contributor-thanks.js';
 export { fetchPRTemplate, type PRTemplateResult } from './pr-template.js';
 export {
   classifyLinkedPR,

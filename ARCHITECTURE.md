@@ -54,6 +54,7 @@ Workflows contain delegated logic that commands read on demand. They are not sta
 | `closed-pr-status-update.md` | Own PR closed unmerged, linked issue not updated | Draft a status comment on the linked issue as a draft file, posted after the user approves it; `daily` released the claim if it was tracked, "skip" dismisses the issue URL (#1863) |
 | `merged-pr-notes.md` | Maintainer note (thanks, follow-up, commit on top) on a recently merged PR, unanswered | Classify the note, draft one ack per thanks-only repo group or a reply naming the change, as draft files posted after approval; "skip" dismisses the PR URL (#1861) |
 | `review-follow-ups.md` | A PR the user reviewed (not authored) where the author pushed or replied since | Show the compare range since the review (or the commit list after a rebase), re-review via `review-panel`, answer the questions addressed to the user as draft files posted after approval; "skip" dismisses the PR URL (#1857) |
+| `contributor-thanks.md` | Someone else's PR merged into one of the user's own repos, no thanks from the user since the contributor's last commit | Read the thread, draft a short thank-you naming what the PR did, as a draft file posted after approval; "skip" dismisses the PR URL |
 | `extract-learnings.md` | After PR merge | Distill maintainer feedback into per-repo guidelines via `guidelines fetch-corpus` + extract-learnings prompt (#867) |
 | `edit-guidelines.md` | `/oss-guidelines` edit action | Manual edit path for stored per-repo guidelines (no corpus fetch or extraction) (#1283) |
 | `plan-review.md` | `/plan-ready` | Plan-phase review convergence loop — catches design problems before code exists (#1249) |
@@ -230,6 +231,7 @@ ETag-based caching for GitHub API responses:
 | `engaged-issue-lookup.ts` | `lookupEngagedIssues` — one aliased GraphQL query per 50 engaged issues the comment search missed: still open, updated since the engagement, gone, or a pull request (#1862) |
 | `reviewed-prs.ts` | `scanReviewedPR` — for an open PR the user reviewed but did not author, what the author pushed or asked since the user's last review, and the head SHA that review was of (#1857) |
 | `reviewed-prs-fetch.ts` | The reviewed-PR searches (`reviewed-by:` + `commenter:`), per-PR activity fetch and compare-status call behind `PRMonitor`'s wrappers (#1857) |
+| `contributor-thanks.ts` | `fetchMergedContributions` — PRs by other non-bot accounts merged into the user's own repos in the last seven days; `hasThankedContributor` — whether the user posted thanks after the contributor's last commit |
 | `status-determination.ts` | Compute `FetchedPRStatus` from CI, review, conflict, and dormancy signals |
 | `state-schema.ts` | Zod schemas for all persisted types (`AgentState`, `AgentConfig`, etc.) |
 | `state-persistence.ts` | Low-level file I/O: read/write state.json with locking and backups |

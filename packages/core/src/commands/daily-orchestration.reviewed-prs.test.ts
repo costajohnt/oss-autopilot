@@ -53,6 +53,7 @@ vi.mock('../core/index.js', async (importOriginal) => {
     fetchPRClosedBy = mockFetchPRClosedBy;
     fetchMergedPRActivity = mockFetchMergedPRActivity;
     fetchReviewedOpenPRs = mockFetchReviewedOpenPRs;
+    fetchMergedContributions = vi.fn().mockResolvedValue({ contributions: [] });
     fetchReviewedPRActivity = mockFetchReviewedPRActivity;
     fetchCompareStatus = mockFetchCompareStatus;
     generateDigest = mockGenerateDigest;

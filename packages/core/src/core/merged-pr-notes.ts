@@ -93,8 +93,8 @@ export interface MergedPRActivity {
     committer?: { login?: string; type?: string | null } | null;
     commit: {
       message?: string | null;
-      author?: { date?: string | null } | null;
-      committer?: { date?: string | null } | null;
+      author?: { date?: string | null; email?: string | null } | null;
+      committer?: { date?: string | null; email?: string | null } | null;
     };
     /** More than one parent marks a merge commit ("Update branch"), which carries no new work. */
     parents?: Array<{ sha?: string }>;
@@ -109,7 +109,7 @@ interface RawNote extends MergedPRNote {
   body: string;
 }
 
-const THANKS_PATTERN =
+export const THANKS_PATTERN =
   /\b(?:thanks|thank you|thank u|thx|appreciate[ds]?|kudos|nice work|great work|good work|well done|great job|nice job|good job)\b/i;
 
 /**
@@ -182,7 +182,7 @@ function toMergedPRNote({ author, createdAt, kind, excerpt }: RawNote): MergedPR
   return { author, createdAt, kind, excerpt };
 }
 
-interface ThreadEntry {
+export interface ThreadEntry {
   actor: Actor;
   body: string | null | undefined;
   at: string | null | undefined;
@@ -190,7 +190,7 @@ interface ThreadEntry {
 }
 
 /** The comment-shaped activity (issue comments, reviews, inline comments) as one stream. */
-function* threadEntries(activity: MergedPRActivity): Generator<ThreadEntry> {
+export function* threadEntries(activity: MergedPRActivity): Generator<ThreadEntry> {
   for (const comment of activity.comments) {
     yield { actor: comment, body: comment.body, at: comment.created_at, kind: 'comment' };
   }

@@ -29,6 +29,7 @@ import type { PRCheckFailure } from '../core/pr-monitor.js';
 import type { ClosedPRStatusUpdate } from '../core/closed-pr-status.js';
 import type { MergedPRNotes } from '../core/merged-pr-notes.js';
 import type { ReviewedPRFollowUp } from '../core/reviewed-prs.js';
+import type { MergedContribution } from '../core/contributor-thanks.js';
 import type { CIFormatterDiagnosis, FormatterDetectionResult } from '../core/formatter-detection.js';
 import type { IssueAvailabilityVerdict, IssueVerification, VerifiedLinkedPR } from '../core/issue-verification.js';
 
@@ -140,6 +141,7 @@ export type DailyWarningPhase =
   | 'closed-pr-status'
   | 'merged-pr-notes'
   | 'reviewed-prs'
+  | 'contributor-thanks'
   | 'issue-list';
 
 /**
@@ -271,6 +273,15 @@ export interface DailyOutput {
    */
   reviewedPRs?: ReviewedPRFollowUp[];
   /**
+   * Other people's PRs merged into the user's own repos in the last seven
+   * days where the user has not thanked the author since their last commit.
+   * Drives the `thank_contributors` action-menu item; the workflow drafts a
+   * short thank-you as a draft file, posted only after approval. Titles
+   * are fenced as untrusted GitHub content. Present only when at least one
+   * entry exists. See {@link MergedContribution}.
+   */
+  contributionsToThank?: MergedContribution[];
+  /**
    * Live work claims (#1856, #1852): implementations running or finished in
    * the background and PRs another session holds. The action menu shows them
    * in its header, offers `collect_implementations` when one is `finished`,
@@ -347,6 +358,8 @@ export interface CompactDailyOutput {
   mergedPRNotes?: MergedPRNotes[];
   /** Reviewed PRs with author activity since the review (#1857). See {@link DailyOutput.reviewedPRs}. */
   reviewedPRs?: ReviewedPRFollowUp[];
+  /** Merged outside contributions not thanked yet. See {@link DailyOutput.contributionsToThank}. */
+  contributionsToThank?: MergedContribution[];
   /** Live work claims (#1856, #1852). See {@link DailyOutput.workClaims}. */
   workClaims?: WorkClaim[];
   /** Pacing counts (#1911). See {@link DailyOutput.pacing}. */
@@ -375,6 +388,7 @@ export function toCompactDailyOutput(output: DailyOutput): CompactDailyOutput {
     closedPRStatusUpdates: output.closedPRStatusUpdates,
     mergedPRNotes: output.mergedPRNotes,
     reviewedPRs: output.reviewedPRs,
+    contributionsToThank: output.contributionsToThank,
     workClaims: output.workClaims,
     pacing: output.pacing,
   };
@@ -446,6 +460,7 @@ const DailyWarningPhaseSchema = z.enum([
   'closed-pr-status',
   'merged-pr-notes',
   'reviewed-prs',
+  'contributor-thanks',
   'issue-list',
 ]);
 
@@ -768,6 +783,16 @@ const ReviewedPRFollowUpSchema = z.object({
   latestCommentAt: z.string().optional(),
 });
 
+/** Mirrors {@link MergedContribution}. */
+const MergedContributionSchema = z.object({
+  prUrl: z.string(),
+  repo: z.string(),
+  number: z.number(),
+  title: z.string(),
+  author: z.string(),
+  mergedAt: z.string(),
+});
+
 export const DailyOutputSchema = z.object({
   digest: DailyDigestCompactSchema,
   capacity: CapacityAssessmentSchema,
@@ -786,6 +811,7 @@ export const DailyOutputSchema = z.object({
   closedPRStatusUpdates: z.array(ClosedPRStatusUpdateSchema).optional(),
   mergedPRNotes: z.array(MergedPRNotesSchema).optional(),
   reviewedPRs: z.array(ReviewedPRFollowUpSchema).optional(),
+  contributionsToThank: z.array(MergedContributionSchema).optional(),
   workClaims: z.array(WorkClaimSchema).optional(),
   pacing: PacingStatusSchema.optional(),
 });
@@ -806,6 +832,7 @@ export const CompactDailyOutputSchema = z.object({
   closedPRStatusUpdates: z.array(ClosedPRStatusUpdateSchema).optional(),
   mergedPRNotes: z.array(MergedPRNotesSchema).optional(),
   reviewedPRs: z.array(ReviewedPRFollowUpSchema).optional(),
+  contributionsToThank: z.array(MergedContributionSchema).optional(),
   workClaims: z.array(WorkClaimSchema).optional(),
   pacing: PacingStatusSchema.optional(),
 });

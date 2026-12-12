@@ -42,6 +42,7 @@ import {
   type ClosedPRStatusUpdate,
   type MergedPRNotes,
   type ReviewedPRFollowUp,
+  type MergedContribution,
   type AttentionSummary,
   type DailyDigest,
   type FetchedPR,
@@ -88,6 +89,7 @@ import { getPacingStatus, type PacingStatus } from '../core/pacing.js';
 import { fenceMergedPRNotes, runMergedPRNotesPhase } from './daily-merged-pr-notes.js';
 import { fetchRecentPRLists } from './daily-recent-prs.js';
 import { fenceReviewedPR, runReviewedPRsPhase } from './daily-reviewed-prs.js';
+import { fenceMergedContribution, runContributorThanksPhase } from './daily-contributor-thanks.js';
 import { batchOnFreshBaseline, filterDismissedIssues, reloadOrWarn } from './daily-dismiss-filter.js';
 import {
   applyRepoMetadata,
@@ -180,6 +182,11 @@ export interface DailyCheckResult {
    * Raw excerpts here; `toDailyOutput` fences them.
    */
   reviewedPRs?: ReviewedPRFollowUp[];
+  /**
+   * Merged outside contributions the user has not thanked the author for.
+   * Set only when at least one exists; see {@link DailyOutput.contributionsToThank}.
+   */
+  contributionsToThank?: MergedContribution[];
   /**
    * Live work claims (#1856, #1852). Set only when at least one exists; see
    * {@link DailyOutput.workClaims}.
@@ -767,6 +774,7 @@ function generateDigestOutput(
   closedPRStatusUpdates: ClosedPRStatusUpdate[] = [],
   mergedPRNotes: MergedPRNotes[] = [],
   reviewedPRs: ReviewedPRFollowUp[] = [],
+  contributionsToThank: MergedContribution[] = [],
 ): DailyCheckResult {
   const stateManager = getStateManager();
 
@@ -829,6 +837,7 @@ function generateDigestOutput(
     // Other people's PRs: a menu item, never a capacity or attention count.
     reviewedPRs.length,
     finishedImplementations(workClaims).length,
+    contributionsToThank.length,
   );
   const repoGroups = groupPRsByRepo(activePRs);
 
@@ -1141,6 +1150,9 @@ export function toDailyOutput(result: DailyCheckResult): DailyOutput {
     ...(result.closedPRStatusUpdates && { closedPRStatusUpdates: result.closedPRStatusUpdates }),
     ...(result.mergedPRNotes && { mergedPRNotes: result.mergedPRNotes.map((entry) => fenceMergedPRNotes(entry)) }),
     ...(result.reviewedPRs && { reviewedPRs: result.reviewedPRs.map((entry) => fenceReviewedPR(entry)) }),
+    ...(result.contributionsToThank && {
+      contributionsToThank: result.contributionsToThank.map((entry) => fenceMergedContribution(entry)),
+    }),
     ...(result.workClaims && { workClaims: result.workClaims }),
     ...(result.pacing && { pacing: result.pacing }),
   };
@@ -1381,6 +1393,9 @@ async function executeDailyCheckInternal(token: string): Promise<DailyCheckResul
   // Phase 3.8: review follow-ups on PRs the user reviewed (#1857). Read-only.
   const reviewedPRs = await runReviewedPRsPhase(prMonitor, warnings);
 
+  // Phase 3.9: merged outside contributions to thank the author for. Read-only.
+  const contributionsToThank = await runContributorThanksPhase(prMonitor, warnings);
+
   // Capture lastDigestAt BEFORE Phase 4 overwrites it with the current run's timestamp.
   // Used by collectActionableIssues to determine which PRs are "new" (created since last digest).
   const previousLastDigestAt = getStateManager().getState().lastDigestAt;
@@ -1407,6 +1422,7 @@ async function executeDailyCheckInternal(token: string): Promise<DailyCheckResul
     closedPRStatusUpdates,
     mergedPRNotes,
     reviewedPRs,
+    contributionsToThank,
   );
   if (listUpdates) {
     result.listUpdates = listUpdates;
@@ -1421,6 +1437,7 @@ async function executeDailyCheckInternal(token: string): Promise<DailyCheckResul
     result.mergedPRNotes = mergedPRNotes;
   }
   if (reviewedPRs.length > 0) result.reviewedPRs = reviewedPRs;
+  if (contributionsToThank.length > 0) result.contributionsToThank = contributionsToThank;
 
   // Checkpoint: push state to Gist if in Gist mode.
   // If getStateManagerAsync was not called before this command ran,

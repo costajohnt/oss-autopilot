@@ -640,6 +640,7 @@ export function collectActionableIssues(prs: FetchedPR[], lastDigestAt?: string)
  * @param mergedPRNotesCount - Recently merged PRs carrying maintainer notes the user has not answered (#1861); non-zero adds a merged_pr_notes item
  * @param reviewedPRCount - PRs the user reviewed where the author pushed or replied since (#1857); non-zero adds a review_follow_ups item
  * @param finishedImplementationCount - Background implementations whose branch is ready to collect (#1856); non-zero adds a collect_implementations item
+ * @param contributionsToThankCount - Other people's PRs merged into the user's own repos and not thanked yet; non-zero adds a thank_contributors item
  * @returns Action menu with context flags for orchestration
  */
 export function computeActionMenu(
@@ -652,6 +653,7 @@ export function computeActionMenu(
   mergedPRNotesCount = 0,
   reviewedPRCount = 0,
   finishedImplementationCount = 0,
+  contributionsToThankCount = 0,
 ): ActionMenu {
   const issueResponses = commentedIssues.filter((i): i is CommentedIssueWithResponse => i.status === 'new_response');
   const items: ActionMenuItem[] = [];
@@ -759,6 +761,20 @@ export function computeActionMenu(
       label: `Review follow-ups (${reviewedPRCount})`,
       description:
         'PRs you reviewed where the author pushed or replied since; re-review the changes and answer their questions',
+    });
+  }
+
+  // Someone else's PR merged into one of the user's own repos and the user
+  // has not thanked them since their last commit. Routes to
+  // workflows/contributor-thanks.md, which drafts a short thank-you as a
+  // draft file, posted only after approval. Self-clears once the user
+  // thanks them on the PR, dismisses its URL, or the PR leaves the seven-day
+  // window. Never counted in capacity.
+  if (contributionsToThankCount > 0) {
+    items.push({
+      key: 'thank_contributors',
+      label: `Thank contributors (${contributionsToThankCount})`,
+      description: 'Contributions merged into your repos with no thanks from you yet; draft a short thank-you',
     });
   }
 
