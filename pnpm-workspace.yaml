@@ -14,16 +14,21 @@ onlyBuiltDependencies:
 overrides:
   # Transitive via @modelcontextprotocol/node. Floor at the lowest
   # non-vulnerable version for the advisory family, currently the
-  # 2026-10 serveStatic double-decode advisory affecting < 4.13.11
-  # (previously < 4.13.5, #1587).
-  hono: '>=4.13.11'
+  # 2026-12 batch (csrf() text/ping, validator('form') multipart, mount()
+  # path forwarding, RegExpRouter wildcard middleware, css helper) affecting
+  # < 4.13.16 (previously < 4.13.11, and < 4.13.5 in #1587). Kept on the 4.x
+  # line the MCP SDK asks for: hono 5 is out, and an open-ended floor would
+  # move to it the next time this entry is re-resolved.
+  hono: '^4.13.16'
   # Moved from the dead package.json `pnpm.overrides` block (ignored by
   # pnpm v10, see note above).
   # Dev-only, transitive via minimatch. ReDoS advisories patched in 5.0.12.
   brace-expansion: '>=5.0.12'
   '@babel/core': '>=7.29.6'
-  # Transitive via @modelcontextprotocol/node. Advisories affect < 1.19.13.
-  '@hono/node-server': '>=2.1.3'
+  # Transitive via @modelcontextprotocol/node. The 2026-12 advisories
+  # (backslash parsed as a path separator, unhandled ECONNRESET during a
+  # WebSocket upgrade) affect 2.x < 2.1.6.
+  '@hono/node-server': '^2.1.6'
   # Dev-only, transitive via eslint -> flat-cache. ReDoS advisory.
   flatted: '>=3.4.2'
   # Dev-only, transitive via typescript-eslint -> tinyglobby. ReDoS advisory.
@@ -42,9 +47,10 @@ overrides:
   # Quadratic-complexity ReDoS advisory GHSA-22p9-wv53-3rq4 in linkify-it
   # <=5.0.0; patched in 5.0.1.
   linkify-it: '>=5.0.1'
-  # Dev-only, transitive via @oss-autopilot/core -> typedoc. Advisory
-  # affects markdown-it <14.3.1. Kept on the 14.x line typedoc expects.
-  markdown-it: '^14.3.1'
+  # Dev-only, transitive via @oss-autopilot/core -> typedoc. Advisories
+  # (quadratic-time inline HTML and link reference parsing) affect
+  # markdown-it <14.3.3. Kept on the 14.x line typedoc expects.
+  markdown-it: '^14.3.3'
   # Dev-only, transitive via eslint-plugin-unicorn -> @eslint/css-tree.
   # Advisory affects source-map-js <1.2.2.
   source-map-js: '>=1.2.2'
@@ -55,4 +61,17 @@ overrides:
   # chain accepts 8.x yet, so Dependabot's security update cannot resolve
   # on its own. Drop this once vite-prerender-plugin moves to a
   # node-html-parser that takes css-select 7.
-  css-what: '>=8.1.0'
+  css-what: '^8.1.0'
+  # Dev-only, transitive via @modelcontextprotocol/client, which only the
+  # MCP server tests import (asks for ^7.0.5; the lockfile held 7.0.6).
+  # Windows command and argument injection advisories
+  # GHSA-ghv9-86vm-4v8m, GHSA-m6qr-m48x-3xhh and GHSA-w3gc-668g-rf8f affect
+  # < 7.1.1. Kept on 7.x: cross-spawn 8 is a new major.
+  cross-spawn: '^7.1.1'
+  # Dev-only, transitive via eslint-plugin-import-x, which had 11.0.9
+  # locked. GHSA-3924-r96c-gp9w affects 11.0.6 to 11.0.9. Scoped to the 11.x
+  # line on purpose: typedoc asks for minimatch ^10 and calls an internal
+  # (`matchOne`) that 11 removed, so forcing it up breaks `docs:check`. Its
+  # 10.2.x copy stays until typedoc supports 11 (GHSA-g3hv-75wg-m249 and
+  # GHSA-c859-jr93-m5j4 have no patched 10.x release).
+  'minimatch@>=11.0.0 <11.0.10': '^11.0.10'
