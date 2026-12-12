@@ -86,13 +86,27 @@ describe('hasThankedContributor', () => {
     // "Update branch" by the user after the thanks, and a rebase that reset
     // the contributor commit's committer date to after the thanks.
     const rebased = commit(AUTHOR, iso(-5 * HOUR_MS), AFTER_LAST_COMMIT);
-    const byUser = commit(USER, iso(-2 * HOUR_MS));
+    const byUser = commit('Maintainer', iso(-2 * HOUR_MS));
     expect(hasThanks({ commits: [rebased, byUser], comments: [thanks] })).toBe(true);
   });
 
   it('reads an amend by the contributor after the thanks as a new push', () => {
     const thanks = comment(USER, 'Thanks! Could you also handle the empty case?', iso(-3 * HOUR_MS));
     const amended = { ...commit(AUTHOR, iso(-5 * HOUR_MS), AFTER_LAST_COMMIT), committer: { login: AUTHOR } };
+    expect(hasThanks({ commits: [amended], comments: [thanks] })).toBe(false);
+  });
+
+  it('counts a commit with no linked GitHub account as the contributor, and dates its amend by email', () => {
+    const thanks = comment(USER, 'Thanks! One more case please.', iso(-3 * HOUR_MS));
+    const unlinked = { ...commit(AUTHOR, AFTER_LAST_COMMIT), author: null };
+    expect(hasThanks({ commits: [unlinked], comments: [thanks] })).toBe(false);
+    const amended = {
+      author: null,
+      commit: {
+        author: { date: iso(-5 * HOUR_MS), email: 'dev@example.com' },
+        committer: { date: AFTER_LAST_COMMIT, email: 'Dev@example.com' },
+      },
+    };
     expect(hasThanks({ commits: [amended], comments: [thanks] })).toBe(false);
   });
 
@@ -168,6 +182,23 @@ describe('fetchMergedContributions', () => {
     const { octokit } = octokitReturning([{ items, total_count: 1 }]);
     const result = await fetchMergedContributions(octokit, USER);
     expect(result.contributions.map((pr) => pr.mergedAt)).toEqual([closedAt]);
+  });
+
+  it('names the page cap when more results exist than were read', async () => {
+    const items = [searchItem(`${USER}/app`, 1, AUTHOR, iso(-HOUR_MS))];
+    const { octokit } = octokitReturning([{ items, total_count: 2 }]);
+    const result = await fetchMergedContributions(octokit, USER);
+    expect(result.warning).toContain('read 1 of 2 result(s)');
+  });
+
+  it('names a failed page ahead of an incomplete flag', async () => {
+    const items = Array.from({ length: 100 }, (_, index) => searchItem(`${USER}/app`, index + 1, AUTHOR, null));
+    const firstPage = { data: { items, total_count: 150, incomplete_results: true } };
+    const badGateway = Object.assign(new Error('Bad Gateway'), { status: 502 });
+    const search = vi.fn().mockResolvedValueOnce(firstPage).mockRejectedValueOnce(badGateway);
+    const octokit = { search: { issuesAndPullRequests: search } } as unknown as Octokit;
+    const result = await fetchMergedContributions(octokit, USER);
+    expect(result.warning).toContain('page 2 failed (HTTP 502: Bad Gateway)');
   });
 
   it('warns when the search is partial', async () => {

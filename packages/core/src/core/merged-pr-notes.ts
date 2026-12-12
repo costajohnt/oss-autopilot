@@ -93,8 +93,8 @@ export interface MergedPRActivity {
     committer?: { login?: string; type?: string | null } | null;
     commit: {
       message?: string | null;
-      author?: { date?: string | null } | null;
-      committer?: { date?: string | null } | null;
+      author?: { date?: string | null; email?: string | null } | null;
+      committer?: { date?: string | null; email?: string | null } | null;
     };
     /** More than one parent marks a merge commit ("Update branch"), which carries no new work. */
     parents?: Array<{ sha?: string }>;

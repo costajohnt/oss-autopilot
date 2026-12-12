@@ -133,6 +133,9 @@ function commitMs(entry: Commit): number {
     committerLogin: entry.committer?.login,
     authorDate: entry.commit.author?.date,
     committerDate: entry.commit.committer?.date,
+    // An author whose email is linked to no GitHub account has no login; the emails tell an amend apart.
+    authorEmail: entry.commit.author?.email,
+    committerEmail: entry.commit.committer?.email,
   });
   return Date.parse(date ?? '');
 }
