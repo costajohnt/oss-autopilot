@@ -365,6 +365,7 @@ rejected with a did-you-mean suggestion.
 | `workflows/closed-pr-status-update.md` | Draft a status comment on the linked issue after an own PR closed unmerged (#1863) |
 | `workflows/merged-pr-notes.md` | Acknowledge or reply to maintainer notes left on recently merged PRs, one per thanks-only repo group (#1861) |
 | `workflows/review-follow-ups.md` | Re-review the changes and answer the questions on PRs the user reviewed after the author pushed or replied, via review-panel, posting approved draft files (#1857) |
+| `workflows/contributor-thanks.md` | Thank the author of a PR merged into one of the user's own repos, as a draft file posted after approval |
 | `workflows/plan-review.md` | Plan-phase review convergence loop — design critique before any code is written (companion to pre-commit-review) |
 | `workflows/extract-learnings.md` | Distill per-repo contribution guidelines from merged/closed PR feedback (#867) |
 | `workflows/edit-guidelines.md` | Manual edit path for stored per-repo guidelines (load → edit → store, no extraction) |

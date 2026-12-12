@@ -50,6 +50,7 @@ Some situations require the human contributor, not an AI tool:
 
 - **Maintainer frustration or AI accusations** — respond honestly and personally
 - **Visual/subjective tasks** — screenshots, design opinions, UX judgments
+- **"Did you check this yourself?"** — a maintainer asking whether a person tested, ran or understands the change gets the user's own answer, never an automated run presented as one
 - **Heated discussions** — any thread about AI ethics, contribution policies, or governance
 - **Process questions with obvious answers** — look at existing examples instead of asking
 

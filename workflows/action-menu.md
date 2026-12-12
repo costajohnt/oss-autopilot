@@ -87,7 +87,7 @@ Then show the enriched format using the resolved PR's fields:
 
 Such a PR is never re-dispatched by "Work through all issues" or a specific-PR selection without asking: offer "Leave it to session {claim.session}" (default) / "Take it over here" (re-claims it for this session with `work claim ... --takeover`; without the flag the CLI refuses a claim another session holds, and the other session sees the takeover on its next menu refresh). A claim by this session's own `sessionName` (a PR this session already started on) needs no line.
 
-**Maintainer hints line**: Only show if `pr.lastMaintainerComment` exists. Label mapping for `pr.maintainerActionHints`: `demo_requested` → "demo/screenshot requested", `tests_requested` → "tests requested", `changes_requested` → "code changes requested", `docs_requested` → "documentation requested", `rebase_requested` → "rebase requested". If no hints, show just the maintainer name.
+**Maintainer hints line**: Only show if `pr.lastMaintainerComment` exists. Label mapping for `pr.maintainerActionHints`: `demo_requested` → "demo/screenshot requested", `tests_requested` → "tests requested", `changes_requested` → "code changes requested", `docs_requested` → "documentation requested", `rebase_requested` → "rebase requested", `human_verification_requested` → "human verification requested". If no hints, show just the maintainer name. A `needs_response` PR with `human_verification_requested` sorts first: the maintainer may be asking whether a person checked the change, and pr-responder hands it to the user when the comment really asks that (see "Human Verification Rule" in `agents/pr-responder.md`).
 
 **Effort estimate**: pick the first row whose condition matches the item.
 
@@ -149,6 +149,16 @@ Review follow-ups (PRs you reviewed):
 ```
 
 The item routes to `workflows/review-follow-ups.md` via the Phase Routing Table in `commands/oss.md`; the field is absent when there is nothing to follow up on.
+
+**Contributors to thank:** this is the one list about the user's own repos. When a PR by a non-bot account other than the user was merged into a repo the user owns in the last seven days, and none of the user's comments, review bodies or inline comments posted after the last commit someone else authored on it reads as thanks (keyword match), the CLI lists it in `data.daily.contributionsToThank` (`prUrl`, `repo`, `number`, fenced `title`, `author`, `mergedAt`; most recently merged first) and adds a `thank_contributors` item to the action menu ("Thank contributors (N)"). Not listed: PRs whose URL was dismissed (the workflow's "Skip"; hidden for good), PRs that failed to fetch, whose activity could not be read, or whose activity hit the pagination cap (one `contributor-thanks` warning each; a partial search warns once), and PRs beyond the per-run cap of 30 most recently merged (one warning with the count). Nothing is written to state, and these PRs never count toward capacity or `needsAddressingPRs`. Display the entries after the review follow-ups section:
+
+```
+Merged into your repos, not thanked yet:
+- {repo}#{number} — {title} by @{author} (merged {mergedAt date})
+  {url}
+```
+
+The item routes to `workflows/contributor-thanks.md` via the Phase Routing Table in `commands/oss.md`; the field is absent when there is nobody to thank.
 
 ### Auto-Marked List Entries (Informational)
 

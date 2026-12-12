@@ -32,7 +32,7 @@ The flow, every time:
 Before drafting any comment for the user to post, run `<prefix> policy get --repo <owner/repo> --json`. Draft nothing and hand the thread to the user (link it, say why) when:
 
 - `data.policy.aiPolicy` is `banned` (a repo in `aiPolicyBlocklist` reads as banned), or
-- the thread hits a case in "When to Defer to the Human Contributor" (`skills/contribution-ethics/SKILL.md`): maintainer frustration or AI accusations, a visual or subjective call, a heated discussion about AI, ethics, policy or governance.
+- the thread hits a case in "When to Defer to the Human Contributor" (`skills/contribution-ethics/SKILL.md`): maintainer frustration or AI accusations, a visual or subjective call, a question whether a person tested, ran or understands the change (#2101), a heated discussion about AI, ethics, policy or governance.
 
 If `policy get` fails, say so and continue; the defer cases above still apply.
 

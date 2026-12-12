@@ -58,6 +58,11 @@ This command (`oss.md`) is the **core router** that orchestrates the entire flow
  │   │   range since the review (or the commit list after a rebase), re-review
  │   │   via review-panel, answer questions as draft files posted after approval
  │   │
+ │   ├─ "Thank contributors" ──► workflows/contributor-thanks.md
+ │   │   Someone else's PR merged into one of the user's own repos and the user
+ │   │   has not thanked them: draft a short thank-you naming what the PR did,
+ │   │   as a draft file posted only after the user approves it
+ │   │
  │   ├─ "Collect finished implementations" ──► workflows/draft-first-workflow.md
  │   │   A background implementation reported its branch ready: enter the
  │   │   review cycle at Step 3 in that worktree, then push + PR as usual
@@ -304,6 +309,7 @@ When the user selects an action from the menu above, **read the relevant workflo
 | "Post status update on linked issue" (`closed_pr_status`) | `${CLAUDE_PLUGIN_ROOT}/workflows/closed-pr-status-update.md` | "Steps" |
 | "Merged PRs with maintainer notes" (`merged_pr_notes`) | `${CLAUDE_PLUGIN_ROOT}/workflows/merged-pr-notes.md` | "Steps" |
 | "Review follow-ups" (`review_follow_ups`) | `${CLAUDE_PLUGIN_ROOT}/workflows/review-follow-ups.md` | "Steps" |
+| "Thank contributors" (`thank_contributors`) | `${CLAUDE_PLUGIN_ROOT}/workflows/contributor-thanks.md` | "Steps" |
 | "Collect finished implementations" (`collect_implementations`) | `${CLAUDE_PLUGIN_ROOT}/workflows/draft-first-workflow.md` | "Collecting a Finished Implementation" (enters at Step 3) |
 | "Search for new issues" | Handled in core (below) | "Handle Find New Issues" |
 | "Done for now" | Handled in core (below) | "Session End" |
