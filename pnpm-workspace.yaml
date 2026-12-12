@@ -48,3 +48,11 @@ overrides:
   # Dev-only, transitive via eslint-plugin-unicorn -> @eslint/css-tree.
   # Advisory affects source-map-js <1.2.2.
   source-map-js: '>=1.2.2'
+  # Dev-only, transitive via @oss-autopilot/dashboard -> @preact/preset-vite
+  # -> vite-prerender-plugin -> node-html-parser 6 -> css-select 5, which
+  # asks for css-what ^6. Advisories GHSA-4x64-245j-54h4, GHSA-2xp8-p559-r942
+  # and GHSA-9j36-46c5-8qff affect css-what <8.1.0, and no release in that
+  # chain accepts 8.x yet, so Dependabot's security update cannot resolve
+  # on its own. Drop this once vite-prerender-plugin moves to a
+  # node-html-parser that takes css-select 7.
+  css-what: '>=8.1.0'
