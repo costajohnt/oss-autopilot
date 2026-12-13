@@ -173,25 +173,96 @@ const ATTESTATION_PATTERNS: readonly RegExp[] = [
 ];
 /** An AI noun and a personal-verification ask in one sentence: "if you use AI, you must test and understand the change". */
 const AI_NOUN = /\b(?:ai|llms?|copilot|chatgpt|claude)\b/i;
-const MODAL = /\b(?:must|should|need\s+to|have\s+to|are\s+expected\s+to)\s/i;
-/** A check verb within a few words after the modal: "must personally test", "should be reviewed". */
-const CHECK_WORD = /\b(?:test|tested|review|reviewed|understand|understood|explain|explained|verify|verified)\b/i;
+const MODAL = /\b(?:must|should|need\s+to|have\s+to|are\s+expected\s+to)\s/gi;
+/** "you are responsible for understanding every line": an obligation without a modal verb. */
+const RESPONSIBLE = /\b(?:are|is)\s+(?:\w+\s+)?(?:responsible|accountable)\s+for\s/gi;
+/** A check verb within a few words after the modal: "must personally test", "should be reviewed", "responsible for understanding". Not "tests" or "reviewers". */
+const CHECK_WORD = /\b(?:(?:test|review|explain|understand)(?:ed|ing)?|understood|verif(?:y|ied|ying))\b/i;
 const CHECK_WINDOW = 30;
+/** The sentence speaks to the person sending the change: "you", "contributors", "the author", "a human", "before submission". */
+const TO_CONTRIBUTOR = /\b(?:you|your|yourself|contributors?|authors?|humans?|submi\w+)\b/i;
+/** The check is the project's own job: "maintainers should review ...", "... reviewed by the maintainers". */
+const MAINTAINERS_BEFORE = /\b(?:maintainers?|reviewers?|committers?|we|the\s+team)\s+(?:\w+\s+)?$/i;
+/**
+ * From the check word on: "reviewed carefully by maintainers", "reviewed and
+ * tested by the team". A passive check, not "review by a maintainer" later
+ * on, and not "reviewed by you before maintainers look at it".
+ */
+const PASSIVE_BY = /^\w*ed\s+(?:\w+\s+){0,3}?by\s+/i;
+const MAINTAINERS_NEXT = /^(?:(?!you)\w+\s+){0,2}?(?:maintainers?|reviewers?|committers?|team|us)\b/i;
+
+function isDoneByMaintainers(fromCheck: string): boolean {
+  const by = PASSIVE_BY.exec(fromCheck);
+  return by !== null && MAINTAINERS_NEXT.test(fromCheck.slice(by[0].length));
+}
+/** How far {@link isMaintainersJob} looks before and after the obligation: bounded, so a long sentence stays linear. */
+const SUBJECT_WINDOW = 80;
+const CLAUSE_WINDOW = 200;
+/** A line that starts a new block: blank, a list item, a quote, a heading, a code fence or a table row. */
+const BLOCK_START = /^[ \t\r]*(?:$|[-*+]\s|\d+[.)]\s|[#>|`])/;
+/** A line the next one does not continue: a heading, a label ("**Copilot setup**", "Rules:"), a code fence, a table row. */
+const LABEL_START = /^[ \t]*[#|`]/;
+const LABEL_ONLY = /^[ \t]*(?:\*\*|__)[^*_]+(?:\*\*|__):?\s*$|:\s*$/;
+
+/**
+ * `text` with each line break inside a paragraph (a hard-wrapped sentence)
+ * turned into a space: not after a blank line or a heading, and not before a
+ * line that starts a new block. One character for one, so offsets into the
+ * result point at the same text.
+ */
+function joinWrappedLines(text: string): string {
+  const lines = text.split('\n');
+  const parts = lines.map((line, at) => {
+    const previous = lines[at - 1] ?? '';
+    const isLabel = LABEL_START.test(previous) || LABEL_ONLY.test(previous);
+    const isWrapped = previous.trim() !== '' && !isLabel && !BLOCK_START.test(line);
+    return (isWrapped ? ' ' : '\n') + line;
+  });
+  return parts.join('').slice(1);
+}
+
+/**
+ * The check after the obligation at `at` is the project's own job: the
+ * maintainers are its subject ("we should review"), or it is done by them
+ * ("must be reviewed by two maintainers"). "we need to see that you tested
+ * it" is the contributor's: "you" stands between the obligation and the
+ * check. So is "you must test it before it is reviewed by maintainers".
+ */
+function isMaintainersJob(sentence: string, at: number, ask: string): boolean {
+  const check = CHECK_WORD.exec(ask);
+  if (!check || /\byou\b/i.test(ask.slice(0, check.index))) return false;
+  const fromCheck = sentence.slice(at + check.index, at + check.index + CLAUSE_WINDOW);
+  const subject = sentence.slice(Math.max(0, at - SUBJECT_WINDOW), at);
+  return MAINTAINERS_BEFORE.test(subject) || isDoneByMaintainers(fromCheck);
+}
+
+/** The first match of `obligation` in `sentence` that a check word follows and that is not the maintainers' job, or null. */
+function contributorAsk(sentence: string, obligation: RegExp): { index: number; length: number } | null {
+  for (const match of sentence.matchAll(obligation)) {
+    const ask = sentence.slice(match.index, match.index + match[0].length + CHECK_WINDOW);
+    const isAsked = CHECK_WORD.test(ask) && !isMaintainersJob(sentence, match.index, ask);
+    if (isAsked) return { index: match.index, length: ask.length };
+  }
+  return null;
+}
+
+/** Where in `sentence` the contributor is asked to personally check their change, or null. */
+function attestationAsk(sentence: string): { index: number; length: number } | null {
+  if (!AI_NOUN.test(sentence) || !TO_CONTRIBUTOR.test(sentence)) return null;
+  return contributorAsk(sentence, MODAL) ?? contributorAsk(sentence, RESPONSIBLE);
+}
 
 /** An excerpt of the first line that asks the contributor to personally check their change, or null. */
 export function findHumanAttestationPolicy(text: string): string | null {
-  const normalized = normalizeText(text);
+  const normalized = joinWrappedLines(normalizeText(text));
   for (const regex of ATTESTATION_PATTERNS) {
     const hit = regex.exec(normalized);
     if (hit) return makeExcerpt(normalized, hit.index, hit[0].length);
   }
   let at = 0;
   for (const sentence of normalized.split(/[.!?\n]/)) {
-    const modal = MODAL.exec(sentence);
-    if (modal && AI_NOUN.test(sentence)) {
-      const ask = sentence.slice(modal.index, modal.index + modal[0].length + CHECK_WINDOW);
-      if (CHECK_WORD.test(ask)) return makeExcerpt(normalized, at + modal.index, ask.length);
-    }
+    const ask = attestationAsk(sentence);
+    if (ask) return makeExcerpt(normalized, at + ask.index, ask.length);
     at += sentence.length + 1;
   }
   return null;
