@@ -877,6 +877,16 @@ export const PolicyGetOutputSchema = z.object({
   gistSyncWarning: z.string().optional(),
 });
 
+const AttestationPRSchema = z.object({ number: z.number().int(), url: z.string(), title: z.string() });
+const AttestationRepoSchema = z.object({ repo: z.string(), source: z.string(), prs: z.array(AttestationPRSchema) });
+/** `attestation-prs --json` (#2101). Mirrors `AttestationPRsOutput` in commands/attestation-prs.ts; `source` and `title` arrive in `<github-content>` fences. */
+export const AttestationPRsOutputSchema = z.object({
+  repos: z.array(AttestationRepoSchema),
+  reposChecked: z.number().int().nonnegative(),
+  unreadRepos: z.array(z.string()),
+  warning: z.string().optional(),
+});
+
 /** `dashboard launch --json` (#2039). Mirrors `DashboardLaunchOutput` in commands/dashboard-lifecycle.ts. */
 export const DashboardLaunchOutputSchema = z.object({
   status: z.enum(['launched', 'already_running']),

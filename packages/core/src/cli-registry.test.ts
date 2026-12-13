@@ -75,6 +75,7 @@ vi.mock('./formatters/json.js', () => ({
   WorkReleaseOutputSchema: { name: 'WorkReleaseOutputSchema' },
   WorkListOutputSchema: { name: 'WorkListOutputSchema' },
   PolicyGetOutputSchema: { name: 'PolicyGetOutputSchema' },
+  AttestationPRsOutputSchema: { name: 'AttestationPRsOutputSchema' },
   DashboardLaunchOutputSchema: { name: 'DashboardLaunchOutputSchema' },
 }));
 
@@ -235,6 +236,9 @@ vi.mock('./commands/pr-template.js', () => ({ runPRTemplate: mockRunPRTemplate }
 
 const mockRunRepoVet = vi.fn();
 vi.mock('./commands/repo-vet.js', () => ({ runRepoVet: mockRunRepoVet }));
+
+const mockRunAttestationPRs = vi.fn();
+vi.mock('./commands/attestation-prs.js', () => ({ runAttestationPRs: mockRunAttestationPRs }));
 
 const mockRunDetectFormatters = vi.fn();
 vi.mock('./commands/detect-formatters.js', () => ({ runDetectFormatters: mockRunDetectFormatters }));
@@ -3622,6 +3626,67 @@ describe('work subcommands', () => {
     await program.parseAsync(['node', 'cli', 'work', 'list']);
     expect(consoleLogSpy).toHaveBeenCalledWith('No live work claims.');
     expect(consoleLogSpy).toHaveBeenCalledWith('Warning (may be stale): Operating on cache state');
+  });
+});
+
+// ─── attestation-prs (#2101) ────────────────────────────────────────────────
+
+describe('attestation-prs command', () => {
+  const SOURCE = '<github-content label="octo/alpha">CONTRIBUTING.md: keep a human in the loop</github-content>';
+  const PR = { number: 7, url: 'https://github.com/octo/alpha/pull/7', title: 'fenced title' };
+
+  it('prints each flagged repo with its source line and PRs, then the repos not judged', async () => {
+    mockRunAttestationPRs.mockResolvedValue({
+      repos: [{ repo: 'octo/alpha', source: SOURCE, prs: [PR] }],
+      reposChecked: 3,
+      unreadRepos: ['octo/beta'],
+      warning: 'Search for your open PRs is partial.',
+    });
+
+    await buildProgram('attestation-prs').parseAsync(['node', 'cli', 'attestation-prs']);
+
+    const out = consoleLogSpy.mock.calls.map((c: unknown[]) => c.join(' ')).join('\n');
+    expect(out).toContain('Warning: Search for your open PRs is partial.');
+    expect(out).toContain('octo/alpha: contributors must personally test, review or explain their change');
+    expect(out).toContain(`  ${SOURCE}`);
+    expect(out).toContain('  #7 https://github.com/octo/alpha/pull/7');
+    expect(out).toContain('Not judged (a doc could not be read): octo/beta');
+    expect(out).not.toContain('fenced title');
+  });
+
+  it('says so when no repo states the rule', async () => {
+    mockRunAttestationPRs.mockResolvedValue({ repos: [], reposChecked: 2, unreadRepos: [] });
+
+    await buildProgram('attestation-prs').parseAsync(['node', 'cli', 'attestation-prs']);
+
+    expect(consoleLogSpy).toHaveBeenCalledWith(
+      'No personal-check rule found: 2 of 2 repo(s) with your open PRs were read in full.',
+    );
+    const out = consoleLogSpy.mock.calls.map((c: unknown[]) => c.join(' ')).join('\n');
+    expect(out).not.toContain('Not judged');
+    expect(out).not.toContain('Warning');
+  });
+
+  it('counts only the repos read in full, and says when there are no open PRs', async () => {
+    mockRunAttestationPRs.mockResolvedValueOnce({ repos: [], reposChecked: 3, unreadRepos: ['octo/a', 'octo/b'] });
+    await buildProgram('attestation-prs').parseAsync(['node', 'cli', 'attestation-prs']);
+    expect(consoleLogSpy).toHaveBeenCalledWith(
+      'No personal-check rule found: 1 of 3 repo(s) with your open PRs were read in full.',
+    );
+    expect(consoleLogSpy).toHaveBeenCalledWith('\nNot judged (a doc could not be read): octo/a, octo/b');
+
+    mockRunAttestationPRs.mockResolvedValueOnce({ repos: [], reposChecked: 0, unreadRepos: [] });
+    await buildProgram('attestation-prs').parseAsync(['node', 'cli', 'attestation-prs']);
+    expect(consoleLogSpy).toHaveBeenCalledWith('No open PRs found outside your own repos and untracked orgs.');
+  });
+
+  it('--json validates against AttestationPRsOutputSchema', async () => {
+    const data = { repos: [], reposChecked: 0, unreadRepos: [] };
+    mockRunAttestationPRs.mockResolvedValue(data);
+
+    await buildProgram('attestation-prs').parseAsync(['node', 'cli', 'attestation-prs', '--json']);
+
+    expect(mockOutputJsonValidated).toHaveBeenCalledWith({ name: 'AttestationPRsOutputSchema' }, data);
   });
 });
 

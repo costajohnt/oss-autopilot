@@ -234,6 +234,13 @@ The draft protocol, "Before drafting a comment" and "Approval to post" live in [
 <prefix> policy get --repo <owner/repo> --json
 <prefix> policy set --repo <owner/repo> [--ai-policy <v>] [--disclosure-text <line>] [--cla <v>] [--pr-gate <v>] [--gate-label <name>] [--commit-rules <ids>] [--max-open-ai-prs <n>] [--source <quote>] --json
 <prefix> policy reset --repo <owner/repo> --json
+
+# Your open PRs in repos whose docs ask contributors to personally test, review or explain their change
+# (#2101): the scan vet runs (CONTRIBUTING, PR template, README-linked guides) over every repo where you
+# have an open PR (your own repos and untrackedOrgs left out). repos[] has the fenced source line and the
+# PRs (titles fenced); unreadRepos are repos where a doc could not be read and the rest state no rule.
+# Read-only: reads GitHub, stores nothing.
+<prefix> attestation-prs --json
 ```
 
 ### Dashboard

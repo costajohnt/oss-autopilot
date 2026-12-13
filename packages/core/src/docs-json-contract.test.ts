@@ -71,6 +71,7 @@ const SCHEMAS = new Map<string, ZodType>(
     'repo-vet': json.RepoVetOutputSchema,
     'policy get': json.PolicyGetOutputSchema,
     'policy set': json.PolicyGetOutputSchema,
+    'attestation-prs': json.AttestationPRsOutputSchema,
     'compliance-score': json.ComplianceScoreOutputSchema,
     'parse-issue-list': json.ParseIssueListOutputSchema,
     'orphan-files': json.CheckIntegrationOutputSchema,

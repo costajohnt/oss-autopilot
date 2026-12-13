@@ -146,6 +146,7 @@ Debug and warning output goes to stderr via the logger, so it never contaminates
 | `guidelines list/view/store/mark-extracted/mark-proposed/reset/fetch-corpus` | `guidelines.ts` | Per-repo guidelines persistence + raw PR comment corpus for the host's extract-learnings prompt (#867); `mark-extracted` stamps a repo's fetched PRs so `daily` stops reporting them as unextracted (#1696); `mark-proposed` records that a repo's proposal file waits for review on this machine, so other machines do not re-extract it (#2041) |
 | `draft path` / `show` | `draft.ts` | Stage text for the user's approval in the owner-only draft directory (`~/.oss-autopilot/tmp`); `show` returns the text with the SHA-256 to pass back as `--expect-sha256` (#1930) |
 | `policy get` / `set` / `reset` | `policy.ts` | Per-repo contribution policy: AI policy, disclosure, CLA, commit rules, PR gate (#1953) |
+| `attestation-prs` | `attestation-prs.ts` | List the user's open PRs in repos whose docs ask contributors to personally test, review or explain their change (#2101) |
 | `manifest` | `cli-registry.ts` | Print the registered command list + version (used by plugin contract tests) |
 | `pr-template` | `pr-template.ts` | Fetch a repository's PR description template |
 | `ledger-backfill` | `ledger-backfill.ts` | Fill missing outcome-ledger fields: opened date, closing issue, close reason, list vet score (#1824) |

@@ -48,7 +48,7 @@ vi.mock('../core/pr-template.js', () => ({
   fetchPRTemplate: () => mockFetchPRTemplate(),
 }));
 
-import { runVet } from './vet.js';
+import { readExtraDocs, runVet } from './vet.js';
 
 const TEST_ISSUE_URL = 'https://github.com/owner/repo/issues/5';
 
@@ -171,6 +171,20 @@ describe('runVet: PR template and README-linked docs (#2013)', () => {
     await runVet({ issueUrl: TEST_ISSUE_URL });
 
     expect(mockSetRepoPolicy).toHaveBeenCalledWith('owner/repo', expect.objectContaining({ prGate: 'claim-first' }));
+  });
+
+  it('keeps a ban read from the PR template when a linked doc is rate-limited (#2101)', async () => {
+    const template = { template: 'We accept no LLM-generated code.', source: '.github/pull_request_template.md' };
+    mockFetchPRTemplate.mockResolvedValue(template);
+    getContent.mockRejectedValue(Object.assign(new Error('API rate limit exceeded'), { status: 403 }));
+
+    const extra = await readExtraDocs('owner/repo');
+    expect(extra.complete).toBe(false);
+    expect(extra.docs).toEqual([{ file: template.source, content: template.template }]);
+
+    const result = await runVet({ issueUrl: TEST_ISSUE_URL });
+    expect(result.recommendation).toBe('skip');
+    expect(mockSetRepoPolicy).toHaveBeenCalledWith('owner/repo', expect.objectContaining({ aiPolicy: 'banned' }));
   });
 
   it('with a failed read, only fills a gap: a stored reading stays', async () => {

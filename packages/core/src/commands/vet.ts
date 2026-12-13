@@ -154,13 +154,23 @@ export function vetPolicy(candidate: ScoutCandidate, extraDocs: readonly PolicyD
 
 type Octokit = ReturnType<typeof getOctokit>;
 
+/**
+ * Null for a read that failed, after a warning that names it. Never throws,
+ * a rate limit included: the docs that were read (a ban in the PR template,
+ * say) must still reach the caller, with the set marked incomplete.
+ */
+function unreadDoc(error: unknown, what: string): null {
+  warn('vet', `Could not read ${what}: ${errorMessage(error)}`);
+  return null;
+}
+
 /** A doc's text: '' when it does not exist, null when the read failed. */
 async function docText(octokit: Octokit, owner: string, repo: string, path: string): Promise<string | null> {
   let text: string | null;
   try {
     text = await probePath(octokit, owner, repo, path);
-  } catch {
-    return null;
+  } catch (error) {
+    return unreadDoc(error, `${path} of ${owner}/${repo}`);
   }
   return text ?? '';
 }
@@ -171,7 +181,7 @@ async function readmeText(octokit: Octokit, owner: string, repo: string): Promis
   try {
     response = await octokit.repos.getReadme({ owner, repo });
   } catch (error) {
-    return getHttpStatusCode(error) === 404 ? '' : null;
+    return getHttpStatusCode(error) === 404 ? '' : unreadDoc(error, `the README of ${owner}/${repo}`);
   }
   return decodeBase64(response.data.content);
 }
@@ -182,8 +192,12 @@ interface ExtraDocs {
   complete: boolean;
 }
 
-/** The PR template and the README-linked docs. A failed read leaves its doc out and marks the set incomplete. */
-async function readExtraDocs(repoSlug: string): Promise<ExtraDocs> {
+/**
+ * The PR template and the README-linked docs. A failed read leaves its doc out
+ * and marks the set incomplete. Only the template read throws, and only on a
+ * rate-limit or auth error (`fetchPRTemplate`).
+ */
+export async function readExtraDocs(repoSlug: string): Promise<ExtraDocs> {
   const { owner, repo } = splitRepo(repoSlug);
   const octokit = getOctokit(requireGitHubToken());
   const [template, readme] = await Promise.all([
