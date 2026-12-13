@@ -48,7 +48,7 @@ vi.mock('../core/pr-template.js', () => ({
   fetchPRTemplate: () => mockFetchPRTemplate(),
 }));
 
-import { runVet } from './vet.js';
+import { readExtraDocs, runVet } from './vet.js';
 
 const TEST_ISSUE_URL = 'https://github.com/owner/repo/issues/5';
 
@@ -171,6 +171,17 @@ describe('runVet: PR template and README-linked docs (#2013)', () => {
     await runVet({ issueUrl: TEST_ISSUE_URL });
 
     expect(mockSetRepoPolicy).toHaveBeenCalledWith('owner/repo', expect.objectContaining({ prGate: 'claim-first' }));
+  });
+
+  it('throws a rate-limited README read from readExtraDocs; vet treats it as a failed read (#2101)', async () => {
+    mockGetState.mockReturnValue({ config: {}, repoPolicies: { 'owner/repo': STORED_READING } });
+    const rateLimited = Object.assign(new Error('API rate limit exceeded'), { status: 403 });
+    mockOctokit.value = { repos: { getContent, getReadme: vi.fn().mockRejectedValue(rateLimited) } };
+
+    await expect(readExtraDocs('owner/repo')).rejects.toThrow('API rate limit exceeded');
+
+    await runVet({ issueUrl: TEST_ISSUE_URL });
+    expect(mockSetRepoPolicy).not.toHaveBeenCalled();
   });
 
   it('with a failed read, only fills a gap: a stored reading stays', async () => {

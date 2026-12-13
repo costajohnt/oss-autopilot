@@ -2589,6 +2589,24 @@ Load it with:
     },
   },
 
+  // ── Open PRs under a human-check policy (#2101) ──────────────────────
+  {
+    name: 'attestation-prs',
+    register(program) {
+      program
+        .command('attestation-prs')
+        .description(
+          'List your open PRs in repos whose docs ask contributors to personally test, review or explain their change (reads GitHub; stores nothing)',
+        )
+        .option('--json', 'Output as JSON')
+        .action(async (options: { json?: boolean }) => {
+          const { AttestationPRsOutputSchema } = await import('./formatters/json.js');
+          const { runAttestationPRs } = await import('./commands/attestation-prs.js');
+          await executeAction(options, runAttestationPRs, printAttestationPRs, AttestationPRsOutputSchema);
+        });
+    },
+  },
+
   // ── Repo contribution policy (#1953) ─────────────────────────────────
   {
     name: 'policy',
@@ -2729,6 +2747,26 @@ async function readGuidelinesContent(options: GuidelinesStoreCliOptions): Promis
     });
   }
   return options.content ?? readStdin();
+}
+
+/** Text mode for `attestation-prs`. The quoted repo line stays fenced; PR titles are left to `--json`. */
+function printAttestationPRs(data: import('./commands/attestation-prs.js').AttestationPRsOutput): void {
+  if (data.warning) console.log(`Warning: ${data.warning}`);
+  const judged = data.reposChecked - data.unreadRepos.length;
+  if (data.reposChecked === 0) console.log('No open PRs found outside your own repos and untracked orgs.');
+  if (data.reposChecked > 0 && data.repos.length === 0) {
+    console.log(
+      `No personal-check rule found: ${judged} of ${data.reposChecked} repo(s) with your open PRs were read in full.`,
+    );
+  }
+  for (const entry of data.repos) {
+    console.log(`\n${entry.repo}: contributors must personally test, review or explain their change`);
+    console.log(`  ${entry.source}`);
+    for (const pr of entry.prs) console.log(`  #${pr.number} ${pr.url}`);
+  }
+  if (data.unreadRepos.length > 0) {
+    console.log(`\nNot judged (a doc could not be read): ${data.unreadRepos.join(', ')}`);
+  }
 }
 
 /** Text mode for `policy get` / `policy set`. Quoted repo text stays fenced. */

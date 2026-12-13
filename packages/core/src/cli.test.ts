@@ -145,6 +145,7 @@ describe('LOCAL_ONLY_COMMANDS (derived from registry)', () => {
     'pr-template',
     'repo-cap',
     'state',
+    'attestation-prs',
   ];
 
   it.each(expectedLocalOnly)('should contain local-only command "%s"', (cmd) => {
@@ -454,6 +455,7 @@ describe('Command registration', () => {
       'work',
       'draft',
       'policy',
+      'attestation-prs',
     ];
 
     for (const name of expectedCommands) {

@@ -32,6 +32,7 @@ Run these in a terminal with the `oss-autopilot` CLI (the README lists the ways 
 |---------|---------|
 | `doctor` | **Health check**: token, CLI bundle, state file, rate limit, stale data counts |
 | `cleanup` | **Stale data**: lists overnight worktrees and old rejected state copies; `--apply` removes only clean, pushed, idle worktrees |
+| `attestation-prs` | **Human-check repos**: your open PRs in repos whose docs ask contributors to personally test, review or explain their change, so you can do that check before a maintainer asks |
 | `policy get --repo <owner/repo>` | **Repo policy**: the AI policy, disclosure, CLA, commit rules and PR gate recorded for a repo; `policy set` records one you confirmed |
 
 ## Agents

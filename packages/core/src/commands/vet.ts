@@ -36,6 +36,7 @@ import {
   splitRepo,
   getHttpStatusCode,
   errorMessage,
+  isRateLimitOrAuthError,
   warn,
   workClaimVetFields,
   type PickSnapshot,
@@ -154,13 +155,24 @@ export function vetPolicy(candidate: ScoutCandidate, extraDocs: readonly PolicyD
 
 type Octokit = ReturnType<typeof getOctokit>;
 
+/**
+ * Null for a read that failed, after a warning that names it. A rate-limit or
+ * auth error is thrown, as `fetchPRTemplate` does: the caller must not report
+ * a throttled read as a doc that says nothing (#2101).
+ */
+function unreadDoc(error: unknown, what: string): null {
+  if (isRateLimitOrAuthError(error)) throw error;
+  warn('vet', `Could not read ${what}: ${errorMessage(error)}`);
+  return null;
+}
+
 /** A doc's text: '' when it does not exist, null when the read failed. */
 async function docText(octokit: Octokit, owner: string, repo: string, path: string): Promise<string | null> {
   let text: string | null;
   try {
     text = await probePath(octokit, owner, repo, path);
-  } catch {
-    return null;
+  } catch (error) {
+    return unreadDoc(error, `${path} of ${owner}/${repo}`);
   }
   return text ?? '';
 }
@@ -171,7 +183,7 @@ async function readmeText(octokit: Octokit, owner: string, repo: string): Promis
   try {
     response = await octokit.repos.getReadme({ owner, repo });
   } catch (error) {
-    return getHttpStatusCode(error) === 404 ? '' : null;
+    return getHttpStatusCode(error) === 404 ? '' : unreadDoc(error, `the README of ${owner}/${repo}`);
   }
   return decodeBase64(response.data.content);
 }
@@ -182,8 +194,11 @@ interface ExtraDocs {
   complete: boolean;
 }
 
-/** The PR template and the README-linked docs. A failed read leaves its doc out and marks the set incomplete. */
-async function readExtraDocs(repoSlug: string): Promise<ExtraDocs> {
+/**
+ * The PR template and the README-linked docs. A failed read leaves its doc out
+ * and marks the set incomplete; a rate-limit or auth error is thrown.
+ */
+export async function readExtraDocs(repoSlug: string): Promise<ExtraDocs> {
   const { owner, repo } = splitRepo(repoSlug);
   const octokit = getOctokit(requireGitHubToken());
   const [template, readme] = await Promise.all([
