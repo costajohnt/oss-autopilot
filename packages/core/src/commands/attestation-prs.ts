@@ -140,8 +140,9 @@ async function readOr<T>(what: string, read: () => Promise<T>, fallback: T): Pro
 
 /**
  * Scan the docs vet reads (CONTRIBUTING, PR template, README-linked guides)
- * for a personal-check rule. A rate-limit or auth error from any of the reads
- * is thrown; any other failed read makes the reading incomplete.
+ * for a personal-check rule. A rate-limit or auth error from a CONTRIBUTING
+ * or PR template read is thrown. Any other failed read, a throttled README or
+ * linked doc included, makes the reading incomplete.
  */
 async function readAttestation(octokit: Octokit, repoSlug: string): Promise<Reading> {
   const contributing = await readOr(`CONTRIBUTING of ${repoSlug}`, () => contributingDocs(octokit, repoSlug), null);
@@ -160,7 +161,7 @@ async function readAttestation(octokit: Octokit, repoSlug: string): Promise<Read
  * personally test, review or explain the change.
  *
  * @throws {ConfigurationError} If no GitHub username is configured
- * @throws Any error from the first search page, and a rate-limit or auth error from a later page or a doc read, unchanged
+ * @throws Any error from the first search page, and a rate-limit or auth error from a later page, a CONTRIBUTING read or a PR template read, unchanged
  */
 export async function runAttestationPRs(): Promise<AttestationPRsOutput> {
   const { githubUsername: username, untrackedOrgs } = getStateManager().getState().config;

@@ -175,7 +175,7 @@ describe('runAttestationPRs', () => {
   it.each([
     ['an auth error', 'Bad credentials', 401],
     ['a rate limit', 'API rate limit exceeded', 403],
-  ])('lets %s from the PR template or linked-doc reads end the run', async (_name, message, status) => {
+  ])('lets %s thrown by readExtraDocs (its PR template read) end the run', async (_name, message, status) => {
     searchReturns([pr('acme/ui', 9), pr('acme/api', 2)]);
     mockExtraDocs.mockRejectedValue(Object.assign(new Error(message), { status }));
 

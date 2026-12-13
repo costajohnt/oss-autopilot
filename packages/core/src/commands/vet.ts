@@ -36,7 +36,6 @@ import {
   splitRepo,
   getHttpStatusCode,
   errorMessage,
-  isRateLimitOrAuthError,
   warn,
   workClaimVetFields,
   type PickSnapshot,
@@ -156,12 +155,11 @@ export function vetPolicy(candidate: ScoutCandidate, extraDocs: readonly PolicyD
 type Octokit = ReturnType<typeof getOctokit>;
 
 /**
- * Null for a read that failed, after a warning that names it. A rate-limit or
- * auth error is thrown, as `fetchPRTemplate` does: the caller must not report
- * a throttled read as a doc that says nothing (#2101).
+ * Null for a read that failed, after a warning that names it. Never throws,
+ * a rate limit included: the docs that were read (a ban in the PR template,
+ * say) must still reach the caller, with the set marked incomplete.
  */
 function unreadDoc(error: unknown, what: string): null {
-  if (isRateLimitOrAuthError(error)) throw error;
   warn('vet', `Could not read ${what}: ${errorMessage(error)}`);
   return null;
 }
@@ -196,7 +194,8 @@ interface ExtraDocs {
 
 /**
  * The PR template and the README-linked docs. A failed read leaves its doc out
- * and marks the set incomplete; a rate-limit or auth error is thrown.
+ * and marks the set incomplete. Only the template read throws, and only on a
+ * rate-limit or auth error (`fetchPRTemplate`).
  */
 export async function readExtraDocs(repoSlug: string): Promise<ExtraDocs> {
   const { owner, repo } = splitRepo(repoSlug);
