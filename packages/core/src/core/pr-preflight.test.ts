@@ -847,6 +847,17 @@ describe('checkRepoPolicy: disclosure-required against the staged body (#2040)',
     expect(checkRepoPolicy({ ...recorded, prBody }).status).toBe('pass');
   });
 
+  it('reads a recorded line that carries a box marker as the statement after it (#2103)', () => {
+    const marked = {
+      ...recorded,
+      policy: { ...recorded.policy, disclosureText: '- [x] I reviewed all AI-generated code' },
+    };
+    expect(checkRepoPolicy({ ...marked, prBody: 'Fixes the crash.\n\nI reviewed all AI-generated code.' }).status).toBe(
+      'pass',
+    );
+    expect(checkRepoPolicy({ ...marked, prBody: 'Fixes the crash.' }).status).toBe('warn');
+  });
+
   it('warns when the body lacks the recorded line', () => {
     const result = checkRepoPolicy({ ...recorded, prBody: 'Fixes the crash.' });
     expect(result.status).toBe('warn');

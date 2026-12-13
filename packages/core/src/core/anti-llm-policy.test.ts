@@ -323,6 +323,22 @@ describe('findHumanAttestationPolicy (#2101)', () => {
     'You own every line you submit.',
     'If you use AI, you must personally test and understand the change.',
     'Contributions written with Copilot should be reviewed by you before you open a PR.',
+    // #2103: "responsible for" as the ask, a sentence wrapped over two lines, a human named as the checker.
+    'If you used an LLM, you are responsible for understanding every line.',
+    'If you use AI to write code,\nyou must test it yourself before opening a PR.',
+    'All AI-generated code must be reviewed by a human before it is submitted.',
+    // A rule that names nobody but speaks of submitting, and the contributor's duty beside the project's.
+    'Any AI-generated code must be thoroughly reviewed and tested before submission.',
+    'If you use AI, you must test and understand your change, and it will then be reviewed by maintainers.',
+    'If you used AI, we also need to see that you tested it yourself.',
+    'If you use AI, maintainers should review it more closely, and you must test it yourself.',
+    'AI-generated code must be reviewed by a human first.',
+    'If you use AI to write code,\r\nyou must test it yourself before opening a PR.',
+    // The contributor's check comes first; a maintainer's review is only mentioned after it.
+    'You must self-review any AI output before requesting review by a maintainer.',
+    'If you use AI, you must test the code yourself before it is reviewed by maintainers.',
+    'AI-generated code must be reviewed by you before maintainers look at it.',
+    'Copilot output should be reviewed by yourself and other reviewers.',
   ])('flags %s', (text) => {
     expect(findHumanAttestationPolicy(text)).not.toBeNull();
   });
@@ -332,8 +348,39 @@ describe('findHumanAttestationPolicy (#2101)', () => {
     'We use AI to label issues. You must run the tests.',
     'No AI-generated contributions.',
     '',
+    // #2103: a check that is the project's job, and "ai" as a module name.
+    'AI-generated PRs should be reviewed carefully by maintainers.',
+    'We use AI to triage issues; maintainers should review the labels.',
+    'The ai module must be tested with the integration suite.',
+    'If you use AI, maintainers should review your PR more carefully.',
+    '- We use AI to label issues\n- You must test your change',
+    '## Copilot setup\nYou must test your change locally',
+    'We use AI to label issues\n\nYou must test your change',
+    'Your AI-assisted PR must be reviewed by two maintainers before merge.',
+    'If you use AI, you must make sure the tests pass.',
+    'If you use AI, you must say so in the PR so reviewers know.',
+    'AI-generated code from a human contributor must be reviewed and tested by the maintainers.',
+    '**Copilot setup**\nYou must test your change locally.',
+    'Notes on AI:\nYou must test your change locally.',
   ])('does not flag %s', (text) => {
     expect(findHumanAttestationPolicy(text)).toBeNull();
+  });
+
+  it('points the excerpt at the rule when the sentence is wrapped over two lines, deep in a longer text', () => {
+    const filler = 'This project welcomes patches of every size from everyone.\n';
+    const rule = 'If you use AI to write code,\nyou must test it yourself before opening a PR.';
+    const excerpt = findHumanAttestationPolicy(`${filler.repeat(4)}\n${rule}\n\n${filler.repeat(4)}`) ?? '';
+    expect(excerpt).toContain('you must test it yourself');
+    expect(excerpt.startsWith('…')).toBe(true);
+    expect(excerpt.endsWith('…')).toBe(true);
+    expect(excerpt.length).toBeLessThan(140);
+  });
+
+  it('stays linear on whitespace-only lines and on one long repeating sentence', () => {
+    const started = performance.now();
+    expect(findHumanAttestationPolicy(`a${'\r\n'.repeat(200_000)}`)).toBeNull();
+    expect(findHumanAttestationPolicy(`If you use AI ${'we must test '.repeat(40_000)}`)).toBeNull();
+    expect(performance.now() - started).toBeLessThan(2000);
   });
 
   it('returns an excerpt around the match', () => {

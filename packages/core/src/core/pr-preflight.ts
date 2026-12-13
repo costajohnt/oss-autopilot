@@ -407,6 +407,18 @@ function normalized(text: string): string {
   return text.replaceAll(/\s+/g, ' ').trim().toLowerCase();
 }
 
+/** A task-box marker in front of a line: `- [x] `, `> * [ ] `, `1. [x] `. */
+const BOX_MARKER = /^(?:>\s*)*(?:[-*+]|\d{1,9}[.)])\s+\[[ x]\]\s+/i;
+
+/**
+ * A recorded disclosure line without the box marker it may have been copied
+ * with ("- [x] I used AI ..."): the statement itself. The body can then state
+ * it as plain text, which the ticked-attestation check asks for (#2103).
+ */
+function disclosureStatement(line: string): string {
+  return line.trim().replace(BOX_MARKER, '');
+}
+
 /** HTML comments (a closed one, or an unclosed one to the end) and unchecked task-list lines: template text, not a statement. */
 const HTML_COMMENT = /<!--[\s\S]*?(?:-->|$)/g;
 // A list item (bullet or number), also inside a blockquote, whose box is not ticked.
@@ -429,8 +441,9 @@ function hasWholeMatch(text: string, wanted: string, isOpenEnded: boolean): bool
  * cut short is matched up to the cut.
  */
 function hasDisclosure(body: string, line: string): boolean {
-  const isCut = line.endsWith('…');
-  const wanted = normalized(isCut ? line.slice(0, -1) : line);
+  const statement = disclosureStatement(line);
+  const isCut = statement.endsWith('…');
+  const wanted = normalized(isCut ? statement.slice(0, -1) : statement);
   if (wanted === '') return false;
   const lines = body.replaceAll(HTML_COMMENT, ' ').split('\n');
   const stated = normalized(lines.filter((l) => !UNCHECKED_TASK.test(l)).join('\n'));
@@ -814,9 +827,11 @@ function emptyLabelLines(lines: readonly string[], dropped: readonly boolean[]):
   return empty;
 }
 
-const TICKED_TASK = /^>?\s*(?:[-*+]|\d{1,9}[.)])\s+\[x\]\s+(\S.*)$/i;
-/** "I tested", "I've read": the pronoun and a word after it, so "I/O" and "Part I" are not first person. */
-const ATTESTATION_FIRST_PERSON = /\bI(?:'m|'ve|’m|’ve)?\s+[a-z]/;
+/** A ticked task item, at any blockquote depth (`> > - [x] ...`). */
+const TICKED_TASK = /^(?:>\s*)*(?:[-*+]|\d{1,9}[.)])\s+\[x\]\s+(\S.*)$/i;
+const LIST_ITEM = /^(?:>\s*)*(?:[-*+]|\d{1,9}[.)])\s/;
+/** "I tested", "I Have Read": the pronoun and a word after it, so "I/O" and "Part I" are not first person. */
+const ATTESTATION_FIRST_PERSON = /\bI(?:'m|'ve|’m|’ve)?\s+[A-Za-z]/;
 const ATTESTATION_PHRASE =
   /\b(?:my|myself)\b|\btested\s+(?:\w+\s+){0,2}?locally\b|\bself[- ]?review|\bcan\s+explain\b/i;
 /** An AI-use disclosure ("I used AI tools to help write this PR"): a disclosure-required repo wants it ticked. */
@@ -824,17 +839,28 @@ const AI_USE_VERB = /\b(?:used?|using|assisted|generated|written)\b/i;
 const AI_NOUN = /\b(?:ai|llm|copilot|chatgpt|claude)\b/i;
 /** A claim to have checked the work: never part of a disclosure, so never exempt. */
 const CHECK_CLAIM = /\b(?:test|tested|review|reviewed|verify|verified|checked|understand|explain|ran)\b/i;
-/** "Part I", "Phase I": a roman numeral, not the pronoun. */
-const ROMAN_ONE = /\b(?:part|phase|step|chapter|section|stage)\s+I\b/gi;
+/** "Part I", "Phase I", "Type I": a roman numeral, not the pronoun. */
+const ROMAN_ONE = /\b(?:part|phase|step|chapter|section|stage|type|class|tier|level|category|appendix|volume)\s+I\b/gi;
 const CODE_SPAN = /`[^`\n]*`/g;
 const INDENTED = /^(?: {4}|\t)/;
 
-/** Lines of an indented code block: an indented run that starts after a blank line. */
+/**
+ * Lines of an indented code block: an indented run that starts after a blank
+ * line, outside a list. Under a list item an indented line is that item's
+ * content (a continuation paragraph, or a nested item of a loose list), so a
+ * ticked box there is a real one. A line that is not indented ends the list
+ * unless it is an item itself.
+ */
 function indentedCodeLines(raw: readonly string[]): Set<number> {
   const code = new Set<number>();
+  let isInList = false;
   for (const [at, line] of raw.entries()) {
+    const text = line.trim();
+    if (text === '') continue;
     const isOpening = at === 0 || raw[at - 1].trim() === '' || code.has(at - 1);
-    if (isOpening && line.trim() !== '' && INDENTED.test(line)) code.add(at);
+    const isIndented = INDENTED.test(line);
+    if (isOpening && isIndented && !isInList) code.add(at);
+    if (!isIndented) isInList = LIST_ITEM.test(text);
   }
   return code;
 }
@@ -862,12 +888,20 @@ function attestationProblem(facts: PreflightFacts): string | null {
   const raw = facts.prBody.replaceAll(HTML_COMMENT, ' ').split('\n');
   const lines = raw.map((line) => line.trim());
   const code = new Set([...fencedLines(lines), ...indentedCodeLines(raw)]);
-  const count = lines.filter((line, index) => {
-    const text = code.has(index) || shipped.has(normalized(line)) ? undefined : TICKED_TASK.exec(line)?.[1];
-    return text !== undefined && isAttestation(text, facts.policy);
-  }).length;
-  if (count === 0) return null;
-  return `ticked attestation: ${count} checkbox(es) in the body speak for the contributor (tested locally, understand and can explain, self-reviewed); leave them unticked for the user`;
+  const boxes = lines.map((line, index) =>
+    code.has(index) || shipped.has(normalized(line)) ? undefined : TICKED_TASK.exec(line)?.[1],
+  );
+  const ticked = boxes
+    .filter((text): text is string => text !== undefined && isAttestation(text, facts.policy))
+    .map((text) => normalized(text));
+  if (ticked.length === 0) return null;
+  // The recorded disclosure line can itself claim a check ("I reviewed all AI-generated code"). Ticking it is still
+  // the user's to do; as plain text in the body it meets the repo's disclosure rule (#2103).
+  const isDisclosure = ticked.includes(normalized(disclosureStatement(facts.policy?.disclosureText ?? '')));
+  const hint = isDisclosure
+    ? '; state the recorded disclosure line as plain text in the body, not as a ticked box'
+    : '';
+  return `ticked attestation: ${ticked.length} checkbox(es) in the body speak for the contributor (tested locally, understand and can explain, self-reviewed); leave them unticked for the user${hint}`;
 }
 
 /**

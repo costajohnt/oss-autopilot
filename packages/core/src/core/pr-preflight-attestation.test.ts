@@ -26,6 +26,11 @@ describe('checkPrDescription: ticked attestation boxes (#2101)', () => {
     '* [X] Self-reviewed the diff',
     '- [x] My code follows the AI contribution guidance',
     '> - [x] I have read the contributing guide',
+    // #2103: nested blockquotes, Title Case, a nested item in a loose list.
+    '> > - [x] I tested this change locally',
+    '- [x] I Have Read The Contributing Guide',
+    '- [x] Bug fix\n\n    - [x] I tested this change locally',
+    '- [x] Bug fix\n\n    More detail here.\n\n    - [x] I tested this change locally',
   ])('denies %j', (box) => {
     expect(checkPrDescription(facts(`${FILLED}${box}\n`)).status).toBe('fail');
   });
@@ -66,6 +71,28 @@ describe('checkPrDescription: ticked attestation boxes (#2101)', () => {
     expect(checkPrDescription(facts(`${FILLED}${box}\n`, null, policy)).status).toBe('fail');
   });
 
+  it('still denies the recorded disclosure line as a ticked box when it claims a check, and says to state it as text (#2103)', () => {
+    const line = 'I reviewed all AI-generated code in this PR';
+    const policy = { aiPolicy: 'disclosure-required' as const, disclosureText: line };
+    const ticked = checkPrDescription(facts(`${FILLED}- [x] ${line}\n`, null, policy));
+    expect(ticked.status).toBe('fail');
+    expect(ticked.summary).toMatch(
+      /state the recorded disclosure line as plain text in the body, not as a ticked box$/,
+    );
+    // As plain text it is not an attestation box, and another ticked box gets no such hint.
+    expect(checkPrDescription(facts(`${FILLED}${line}\n`, null, policy)).status).toBe('pass');
+    const other = checkPrDescription(facts(`${FILLED}- [x] I tested this change locally\n`, null, policy));
+    expect(other.summary).toMatch(/leave them unticked for the user$/);
+    // A recorded line that carries its own box marker gets the hint too.
+    const marked = { ...policy, disclosureText: `- [x] ${line}` };
+    const fromMarked = checkPrDescription(facts(`${FILLED}- [x] ${line}\n`, null, marked));
+    expect(fromMarked.summary).toMatch(/not as a ticked box$/);
+    // Compared without case, and counted with any other ticked attestation.
+    const both = `${FILLED}- [x] ${line.toUpperCase()}\n- [x] I tested this change locally\n`;
+    const summary = checkPrDescription(facts(both, null, policy)).summary;
+    expect(summary).toMatch(/^ticked attestation: 2 checkbox.*not as a ticked box$/);
+  });
+
   it('denies a box that is only part of the recorded disclosure line', () => {
     const policy = {
       aiPolicy: 'disclosure-required' as const,
@@ -80,7 +107,16 @@ describe('checkPrDescription: ticked attestation boxes (#2101)', () => {
     ['a roman numeral', '- [x] Part I'],
     ['a roman numeral before a word', '- [x] Part I of the migration'],
     ['a phase numeral', '- [x] Phase I complete'],
+    ['a Title Case numeral', '- [x] Type I Error Handling'],
+    [
+      'indented code after a paragraph that follows a list',
+      '- [x] Bug fix\n\nExample:\n\n    - [x] I tested it locally',
+    ],
     ['an indented code block', '\n    - [x] I tested it locally'],
+    [
+      'two list-like lines in one indented code block',
+      'Example:\n\n    - [x] sample step\n\n    - [x] I tested it locally',
+    ],
   ])('passes %s', (_name, box) => {
     expect(checkPrDescription(facts(`${FILLED}${box}\n`)).status).toBe('pass');
   });
