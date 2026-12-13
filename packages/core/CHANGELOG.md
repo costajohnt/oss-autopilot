@@ -5,6 +5,17 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [3.45.1](https://github.com/costajohnt/oss-autopilot/compare/core-v3.45.0...core-v3.45.1) (2026-12-13)
+
+
+### Bug Fixes
+
+* bump chart.js to 4.6.3 and preact to 11.3.0 ([#2113](https://github.com/costajohnt/oss-autopilot/issues/2113)) ([3c82c36](https://github.com/costajohnt/oss-autopilot/commit/3c82c36f18917d4dd749487e67b255cecb7d7024))
+* **deps:** lock hono at 4.13.22 so Dependabot can update again ([#2112](https://github.com/costajohnt/oss-autopilot/issues/2112)) ([aabd350](https://github.com/costajohnt/oss-autopilot/commit/aabd350fa9e5b098dc0487425f178e311f5f51b2))
+* **deps:** override css-what to 8.1.0 so the security update can resolve ([#2109](https://github.com/costajohnt/oss-autopilot/issues/2109)) ([34302b0](https://github.com/costajohnt/oss-autopilot/commit/34302b064bf6cab8a6ce8044ba11a54ba1c4a5e6))
+* **deps:** raise the hono, node-server, markdown-it floors and pin cross-spawn and minimatch ([#2111](https://github.com/costajohnt/oss-autopilot/issues/2111)) ([b05cb44](https://github.com/costajohnt/oss-autopilot/commit/b05cb445d9980a3699c3cc2c4986dea15b556025))
+* **mcp:** bump the MCP SDK server and client to 2.5.0 with the dev dependency group ([#2114](https://github.com/costajohnt/oss-autopilot/issues/2114)) ([09d1710](https://github.com/costajohnt/oss-autopilot/commit/09d171006a8685ab645c9f30b889dfd341ddfd35))
+
 ## [3.45.0](https://github.com/costajohnt/oss-autopilot/compare/core-v3.44.0...core-v3.45.0) (2026-12-12)
 
 
