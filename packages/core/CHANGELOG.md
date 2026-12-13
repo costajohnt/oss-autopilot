@@ -5,6 +5,13 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [3.46.0](https://github.com/costajohnt/oss-autopilot/compare/core-v3.45.1...core-v3.46.0) (2026-12-13)
+
+
+### Features
+
+* add attestation-prs to list open PRs in repos that ask for a personal check ([#2115](https://github.com/costajohnt/oss-autopilot/issues/2115)) ([78e88ec](https://github.com/costajohnt/oss-autopilot/commit/78e88ec1467a2df75dd255124870fb077894f915)), closes [#2101](https://github.com/costajohnt/oss-autopilot/issues/2101)
+
 ## [3.45.1](https://github.com/costajohnt/oss-autopilot/compare/core-v3.45.0...core-v3.45.1) (2026-12-13)
 
 
