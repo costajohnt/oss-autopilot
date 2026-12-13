@@ -1,5 +1,12 @@
 # Changelog
 
+## [5.13.2](https://github.com/costajohnt/oss-autopilot/compare/mcp-v5.13.1...mcp-v5.13.2) (2026-12-13)
+
+
+### Bug Fixes
+
+* **mcp:** bump the MCP SDK server and client to 2.5.0 with the dev dependency group ([#2114](https://github.com/costajohnt/oss-autopilot/issues/2114)) ([09d1710](https://github.com/costajohnt/oss-autopilot/commit/09d171006a8685ab645c9f30b889dfd341ddfd35))
+
 ## [5.13.1](https://github.com/costajohnt/oss-autopilot/compare/mcp-v5.13.0...mcp-v5.13.1) (2026-12-12)
 
 
