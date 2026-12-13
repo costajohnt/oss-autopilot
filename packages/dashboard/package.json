@@ -28,8 +28,8 @@
   "dependencies": {
     "@oss-autopilot/core": "workspace:*",
     "canvas-confetti": "^1.9.4",
-    "chart.js": "^4.6.2",
-    "preact": "^11.2.0",
+    "chart.js": "^4.6.3",
+    "preact": "^11.3.0",
     "preact-iso": "^2.12.2"
   },
   "devDependencies": {
