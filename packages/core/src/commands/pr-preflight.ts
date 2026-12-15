@@ -40,7 +40,13 @@ import { runRepoCap } from './repo-cap.js';
 import { effectivePolicy } from '../core/repo-policy.js';
 import { getPacingStatus } from '../core/pacing.js';
 import { isFirstInRepo } from '../core/pick-snapshot.js';
-import { BRANCH_NAME_PATTERN, ISSUE_URL_PATTERN, validateGitHubUrl, validateUrl } from './validation.js';
+import {
+  BRANCH_NAME_PATTERN,
+  ISSUE_URL_PATTERN,
+  validateGitHubUrl,
+  validatePrBody,
+  validateUrl,
+} from './validation.js';
 import { readDraft } from './draft.js';
 import { readRepoScripts, type RepoScripts } from '../core/prose-script.js';
 
@@ -406,8 +412,10 @@ function draftOrNull(file: string | undefined): string | null {
 /** Run every preflight check for the branch checked out in `options.dir`. */
 export async function runPrPreflight(options: PrPreflightOptions): Promise<PrPreflightOutput> {
   // Read before anything else, so a bad path fails before any GitHub read.
+  const prBody = draftOrNull(options.bodyFile);
+  if (prBody !== null) validatePrBody(prBody);
   const staged = {
-    prBody: draftOrNull(options.bodyFile),
+    prBody,
     prTitle: draftOrNull(options.titleFile),
     prTemplate: draftOrNull(options.templateFile),
   };
