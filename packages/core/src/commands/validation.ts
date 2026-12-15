@@ -31,8 +31,10 @@ export const BRANCH_NAME_PATTERN = /^[\w.][\w./-]*$/;
 const MAX_URL_LENGTH = 2048;
 /** Maximum allowed PR/issue number */
 const MAX_PR_NUMBER = 999_999;
-/** Maximum allowed message string length */
+/** Maximum allowed message string length (comment, title) */
 const MAX_MESSAGE_LENGTH = 1000;
+/** GitHub's maximum allowed PR body length */
+const MAX_PR_BODY_LENGTH = 65_536;
 /** Pattern for valid GitHub repository identifiers */
 const REPO_PATTERN = /^[\w.-]+\/[\w.-]+$/;
 
@@ -81,6 +83,24 @@ export function validatePRNumber(num: number): number {
     throw new ValidationError(`PR number must be a positive integer up to ${MAX_PR_NUMBER}`);
   }
   return num;
+}
+
+/**
+ * Validate a PR body: GitHub allows up to 65,536 characters, separate from
+ * the 1,000-character comment limit that validateMessage enforces (#2119).
+ * Also checks for AI attribution, same as validateMessage.
+ */
+export function validatePrBody(body: string): string {
+  if (body.length > MAX_PR_BODY_LENGTH) {
+    throw new ValidationError(`PR body exceeds maximum length of ${MAX_PR_BODY_LENGTH} characters`);
+  }
+  const cleaned = body.replace(/\p{Cf}/gu, '').replace(/```[\s\S]*?```/g, '');
+  if (AI_ATTRIBUTION_PATTERNS.some((pattern) => pattern.test(cleaned))) {
+    throw new ValidationError(
+      'Message contains AI attribution (a Co-Authored-By / Claude-Session trailer or "Generated with Claude Code"); remove it',
+    );
+  }
+  return body;
 }
 
 /**
