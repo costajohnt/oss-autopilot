@@ -10,7 +10,6 @@
 
 import {
   getStateManager,
-  getGitHubToken,
   maybeCheckpoint,
   ensureGistPersistence,
   type StateManager,
@@ -65,8 +64,8 @@ export class GistSyncCoordinator {
   private recoveryLossNotices: string[] = [];
 
   constructor(
-    /** Token from server options; falls back to getGitHubToken() per recovery attempt. */
-    private readonly token: string | null,
+    /** The server's current token, read per recovery attempt: it can be renewed (#2150). */
+    private readonly getToken: () => string | null,
     /** Logger module tag (kept identical to the server's so log output is unchanged). */
     private readonly module: string,
   ) {
@@ -224,7 +223,7 @@ export class GistSyncCoordinator {
     if (this.recoveryHaltedReason !== null) return;
     const now = Date.now();
     if (now - this.lastRecoveryAttemptAt < RECOVERY_RETRY_INTERVAL_MS) return;
-    const currentToken = this.token || getGitHubToken();
+    const currentToken = this.getToken();
     // A token-less probe is free (the auth cache answers instantly) and must
     // not burn the retry window — stamp only when a real attempt starts.
     if (!currentToken) return;

@@ -22,7 +22,6 @@ let currentToken: string | null = null;
 
 vi.mock('../core/index.js', () => ({
   getStateManager: vi.fn(() => currentManager),
-  getGitHubToken: vi.fn(() => currentToken),
   maybeCheckpoint: (...args: unknown[]) => mockMaybeCheckpoint(...args),
   ensureGistPersistence: (...args: unknown[]) => mockEnsureGistPersistence(...args),
 }));
@@ -82,7 +81,7 @@ function makeDegradedLocalManager(): FakeManager {
 
 function makeCoordinator(token: string | null = null): GistSyncCoordinator {
   currentToken = token;
-  return new GistSyncCoordinator(token, 'dashboard-server');
+  return new GistSyncCoordinator(() => currentToken, 'dashboard-server');
 }
 
 describe('GistSyncCoordinator', () => {

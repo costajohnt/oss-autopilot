@@ -17,7 +17,7 @@ import {
   buildStarFilter,
   type FetchCommentedIssuesResult,
 } from '../core/index.js';
-import { errorMessage, isRateLimitOrAuthError } from '../core/errors.js';
+import { errorMessage, isConcurrencyConflict, isRateLimitOrAuthError } from '../core/errors.js';
 import { warn } from '../core/logger.js';
 import {
   emptyPRCountsResult,
@@ -41,7 +41,9 @@ import {
   type ShelvedPRRef,
   type RepoMetadataEntry,
 } from '../core/types.js';
+import type { PRCheckFailure } from '../core/pr-monitor.js';
 import type { DailyWarning, ParseIssueListOutput } from '../formatters/json.js';
+import { batchOnFreshBaseline } from './daily-dismiss-filter.js';
 import {
   evictNeverTrackedRepos,
   fetchClosedLedgerGap,
@@ -77,6 +79,12 @@ export interface DashboardJsonData {
   monthlyClosed: Record<string, number>;
   activePRs: FetchedPR[];
   shelvedPRUrls: string[];
+  /**
+   * The subset of `shelvedPRUrls` the dormant rule shelves on its own (#2151).
+   * Clearing a manual shelve leaves these shelved, so the page offers no
+   * Unshelve button for them.
+   */
+  dormantShelvedPRUrls?: string[];
   recentlyMergedPRs: MergedPR[];
   recentlyClosedPRs: ClosedPR[];
   autoUnshelvedPRs: ShelvedPRRef[];
@@ -87,6 +95,7 @@ export interface DashboardJsonData {
   repoMetadata: Record<string, RepoMetadataEntry>;
   vettedIssues?: ParseIssueListOutput | null;
   offline?: boolean;
+  /** When the served digest was generated, not when this response was sent (#2150). */
   lastUpdated?: string;
   /**
    * Labels of sub-fetches that degraded to empty fallbacks during this data
@@ -160,6 +169,11 @@ function isShelvedForDisplay(pr: ShelvePartitionPR, config: ShelveConfig): boole
   const key = issueRefKey(pr.url);
   const isExplicit = (config.shelvedPRUrls || []).some((url) => (key ? issueRefKey(url) === key : url === pr.url));
   if (isExplicit) return !shouldAutoUnshelve(pr as FetchedPR, config.shelvedPRInfo);
+  return isDormantShelved(pr);
+}
+
+/** The dormant-auto-shelve rule on its own: shelved with or without a manual shelve. */
+export function isDormantShelved(pr: ShelvePartitionPR): boolean {
   return pr.stalenessTier === 'dormant' && !CRITICAL_STATUSES.has(pr.status as FetchedPR['status']);
 }
 
@@ -353,6 +367,31 @@ function reportLedgerGap(
 }
 
 /**
+ * `prs` plus the previous digest's row for each open PR whose details could
+ * not be loaded this time (#2148): an older row beats a PR that vanishes. The
+ * daily run saves its digest through this too, since the dashboard adopts it.
+ */
+export function withPreviousRows(
+  prs: FetchedPR[],
+  failures: readonly PRCheckFailure[],
+  previousDigest: DailyDigest | undefined,
+): FetchedPR[] {
+  const failedUrls = new Set(failures.map((failure) => failure.prUrl));
+  return [...prs, ...(previousDigest?.openPRs ?? []).filter((pr) => failedUrls.has(pr.url))];
+}
+
+/** Run `persist`, and once more when another process wrote state first (#2149). */
+function retryOnceOnConflict(persist: () => void): void {
+  try {
+    persist();
+  } catch (error) {
+    if (!isConcurrencyConflict(error)) throw error;
+    warn(MODULE, `State changed while saving the refresh, retrying: ${errorMessage(error)}`);
+    persist();
+  }
+}
+
+/**
  * Fetch fresh dashboard data from GitHub.
  * Returns the digest and commented issues, updating state as a side effect.
  * Throws if the fetch fails entirely (caller should fall back to cached data).
@@ -430,11 +469,12 @@ export async function fetchDashboardData(token: string): Promise<DashboardFetchR
   // Issue conversations run after the PR lists: the engaged set (#1862)
   // needs the open, recently closed and recently merged PRs. The fetch has
   // custom messaging based on the error content, so it keeps its bespoke catch.
+  const knownPRs = withPreviousRows(prs, failures, stateManager.getState().lastDigest);
   const engaged = collectEngagedIssues({
     recentlyClosedPRs,
     recentlyMergedPRs,
     claims: stateManager.getState().activeIssues,
-    openPRs: prs,
+    openPRs: knownPRs,
     ledgerClosedPRs: stateManager.getClosedPRs(),
     ledgerMergedPRs: stateManager.getMergedPRs(),
   });
@@ -449,7 +489,7 @@ export async function fetchDashboardData(token: string): Promise<DashboardFetchR
     }
     return {
       issues: [] as CommentedIssue[],
-      failures: [{ issueUrl: 'N/A', error: `Issue conversation fetch failed: ${msg}` }],
+      failures: [], // already reported above
       lookupFailures: 0,
       warnings: [] as string[],
     };
@@ -457,12 +497,19 @@ export async function fetchDashboardData(token: string): Promise<DashboardFetchR
 
   const { issues: commentedIssues } = fetchedIssues;
   partialFailures.push(...engagedScanLabels(fetchedIssues));
-  if (fetchedIssues.failures.length > 0) {
-    warn(MODULE, `${fetchedIssues.failures.length} issue conversation check(s) failed`);
+  // Failed lookups are part of `failures` but have their own label above.
+  const failedChecks = fetchedIssues.failures.length - fetchedIssues.lookupFailures;
+  if (failedChecks > 0) {
+    const message = `could not check ${failedChecks} issue conversation(s)`;
+    partialFailures.push(message);
+    warn(MODULE, message);
   }
 
   if (failures.length > 0) {
-    warn(MODULE, `${failures.length} PR fetch(es) failed`);
+    const kept = knownPRs.length - prs.length;
+    const message = `could not load ${failures.length} open PR(s), ${kept} shown from an earlier refresh`;
+    partialFailures.push(message);
+    warn(MODULE, message);
   }
 
   // Surface search-API truncation warnings (#1057 M25) into the dashboard's
@@ -477,10 +524,28 @@ export async function fetchDashboardData(token: string): Promise<DashboardFetchR
   // Same for a recent-list truncation (#1928): the short label here, the full sentence already logged.
   partialFailures.push(...recentListTruncations.map((truncation) => truncation.label));
 
-  // Wrap all state mutations in a batch for a single disk write.
-  // try-catch: save errors should not crash the dashboard data fetch.
-  try {
-    stateManager.batch(() => {
+  // Every PR the search reported open, loaded or not.
+  const openRefs = [...prs, ...failures.map((failure) => ({ url: failure.prUrl }))];
+  // Reset per attempt, so a retried batch does not report twice.
+  let batchFailures: string[] = [];
+  let storeWarnings: DailyWarning[] = [];
+
+  // Wrap all state mutations in a batch for a single disk write. The batch
+  // starts from the state on disk as of now: the CLI may have written while
+  // the fetch above ran (#2149). It must read state live, never from a
+  // snapshot taken before the reload.
+  const persistRefresh = () => {
+    batchFailures = [];
+    storeWarnings = [];
+    batchOnFreshBaseline(stateManager, () => {
+      // Previous run's digest — read BEFORE setLastDigest below replaces it.
+      // Supplies the rows of open PRs that failed to load (#2148) and
+      // best-effort firstMaintainerResponseAt for PRs that were enriched
+      // while open, mirroring daily's Phase 3 (#1461). openedAt is already on
+      // the entries (created_at from the search result).
+      const previousDigest = stateManager.getState().lastDigest;
+      const openPRs = withPreviousRows(prs, failures, previousDigest);
+
       // Apply status overrides BEFORE partitioning, mirroring the daily check
       // (daily.ts partitions overriddenPRs). Partitioning on raw status let a
       // dormant PR with a criticality-flipping override land in a different
@@ -489,7 +554,7 @@ export async function fetchDashboardData(token: string): Promise<DashboardFetchR
       // which must defer to this guarded boundary rather than throw here.
       // Per-PR override failures (#1448) land in partialFailures so the SPA
       // banner flags PRs silently showing their un-overridden status.
-      const overriddenPRs = applyStatusOverrides(prs, stateManager.getState(), partialFailures);
+      const overriddenPRs = applyStatusOverrides(openPRs, stateManager.getState(), batchFailures);
 
       // Re-key transferred repos, drop closed-ledger rows that were reopened
       // or merged (#1923) and rows in untracked organisations (#1924), as the
@@ -497,23 +562,17 @@ export async function fetchDashboardData(token: string): Promise<DashboardFetchR
       // the daily run only: it is the one that reads repository visibility.
       // Separate guards, so one failing does not skip the other.
       try {
-        syncLedgersWithGitHub(stateManager, [...mergedResult.searchedPRs, ...closedResult.searchedPRs], prs);
+        syncLedgersWithGitHub(stateManager, [...mergedResult.searchedPRs, ...closedResult.searchedPRs], openRefs);
       } catch (error) {
-        partialFailures.push('clean up PR ledgers');
+        batchFailures.push('clean up PR ledgers');
         warn(MODULE, `Failed to clean up PR ledgers: ${errorMessage(error)}`);
       }
       try {
         evictNeverTrackedRepos(stateManager, []);
       } catch (error) {
-        partialFailures.push('remove untracked PRs');
+        batchFailures.push('remove untracked PRs');
         warn(MODULE, `Failed to remove untracked PRs: ${errorMessage(error)}`);
       }
-
-      // Previous run's digest — read BEFORE setLastDigest below replaces it.
-      // Supplies best-effort firstMaintainerResponseAt for PRs that were
-      // enriched while open, mirroring daily's Phase 3 (#1461). openedAt is
-      // already on the entries (created_at from the search result).
-      const previousDigest = stateManager.getState().lastDigest;
 
       // Store the gap plus the recent list, only when the gap was fetched
       // whole, as the daily run does (dedupes by URL; re-seen entries upgrade
@@ -524,13 +583,13 @@ export async function fetchDashboardData(token: string): Promise<DashboardFetchR
           allTimeCount: mergedResult.totalCount,
           recentlyMergedPRs,
           previousDigest,
-          warnings: ledgerWarnings,
+          warnings: storeWarnings,
         });
         if (dropped > 0) {
-          partialFailures.push(`Dropped ${dropped} merged PR(s) with invalid URLs before persistence`);
+          batchFailures.push(`Dropped ${dropped} merged PR(s) with invalid URLs before persistence`);
         }
       } catch (error) {
-        partialFailures.push('store merged PRs');
+        batchFailures.push('store merged PRs');
         warn(MODULE, `Failed to store merged PRs: ${errorMessage(error)}`);
       }
 
@@ -540,13 +599,13 @@ export async function fetchDashboardData(token: string): Promise<DashboardFetchR
           allTimeCount: closedResult.totalCount,
           recentlyClosedPRs,
           previousDigest,
-          warnings: ledgerWarnings,
+          warnings: storeWarnings,
         });
         if (dropped > 0) {
-          partialFailures.push(`Dropped ${dropped} closed PR(s) with invalid URLs before persistence`);
+          batchFailures.push(`Dropped ${dropped} closed PR(s) with invalid URLs before persistence`);
         }
       } catch (error) {
-        partialFailures.push('store closed PRs');
+        batchFailures.push('store closed PRs');
         warn(MODULE, `Failed to store closed PRs: ${errorMessage(error)}`);
       }
 
@@ -555,8 +614,8 @@ export async function fetchDashboardData(token: string): Promise<DashboardFetchR
       // never the createdAt/mergedAt dates the monthly counts key off.
       const { monthlyCounts, monthlyOpenedCounts: openedFromMerged } = mergedResult;
       const { monthlyCounts: monthlyClosedCounts, monthlyOpenedCounts: openedFromClosed } = closedResult;
-      partialFailures.push(
-        ...updateMonthlyAnalytics(prs, monthlyCounts, monthlyClosedCounts, openedFromMerged, openedFromClosed),
+      batchFailures.push(
+        ...updateMonthlyAnalytics(openPRs, monthlyCounts, monthlyClosedCounts, openedFromMerged, openedFromClosed),
       );
 
       // The digest keeps RAW statuses in openPRs: this digest becomes the
@@ -565,7 +624,7 @@ export async function fetchDashboardData(token: string): Promise<DashboardFetchR
       // silent no-op until the next full refresh — buildDashboardJson can
       // only apply overrides that still exist, never un-apply baked ones. It
       // re-applies live overrides per request before partitioning.
-      const digest = prMonitor.generateDigest(prs, recentlyClosedPRs, recentlyMergedPRs);
+      const digest = prMonitor.generateDigest(openPRs, recentlyClosedPRs, recentlyMergedPRs);
 
       // Apply shelve partitioning for display (auto-unshelve only runs in daily check).
       // Dormant PRs are treated as shelved unless they need addressing, and a
@@ -579,19 +638,28 @@ export async function fetchDashboardData(token: string): Promise<DashboardFetchR
       // regression tests now guard this line too.
       const freshShelved = overriddenPRs.filter((pr) => isShelvedForDisplay(pr, shelveConfig));
       digest.shelvedPRs = freshShelved.map(toShelvedPRRef);
-      digest.autoUnshelvedPRs = [];
+      // Only the daily run auto-unshelves, so this refresh has no list of its
+      // own: keep the last one for PRs still open and not shelved since (#2151).
+      const openUrls = new Set(openRefs.map((ref) => ref.url));
+      const shelvedUrls = new Set(freshShelved.map((pr) => pr.url));
+      digest.autoUnshelvedPRs = (previousDigest?.autoUnshelvedPRs ?? []).filter(
+        (ref) => openUrls.has(ref.url) && !shelvedUrls.has(ref.url),
+      );
       digest.summary.totalActivePRs = overriddenPRs.length - freshShelved.length;
 
       stateManager.setLastDigest(digest);
     });
+  };
+  // try-catch: save errors should not crash the dashboard data fetch.
+  try {
+    retryOnceOnConflict(persistRefresh);
   } catch (error) {
-    partialFailures.push('persist dashboard state');
+    batchFailures.push('persist dashboard state');
     warn(MODULE, `Failed to persist dashboard state: ${errorMessage(error)}`);
   }
-  // Gap failures were logged where they happened; the short-ledger check was not.
-  for (const warning of ledgerWarnings) {
-    if (warning.phase === 'analytics') warn(MODULE, warning.message);
-  }
+  partialFailures.push(...batchFailures);
+  // The short-ledger check has no banner entry, only this log line.
+  for (const warning of storeWarnings) warn(MODULE, warning.message);
   warn(MODULE, `Refreshed: ${prs.length} PRs fetched`);
 
   // Convert stored PRs to full types (derive repo/number from URL) — read-only, outside batch

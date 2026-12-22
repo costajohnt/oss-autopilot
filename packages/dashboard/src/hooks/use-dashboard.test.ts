@@ -305,6 +305,28 @@ describe('useDashboard', () => {
     });
   });
 
+  describe('lastUpdated is the age of the data (#2150)', () => {
+    it('comes from the payload, for a cached load and for an action alike', async () => {
+      mockFetchOk(makeDashboardData({ lastUpdated: '2025-06-01T00:00:00Z' }));
+      const { result } = renderHook(() => useDashboard());
+      await vi.waitFor(() => expect(result.current.loading).toBe(false));
+      expect(result.current.lastUpdated).toBe(Date.parse('2025-06-01T00:00:00Z'));
+
+      mockFetchOk(makeDashboardData({ lastUpdated: '2025-06-02T00:00:00Z' }));
+      await act(async () => {
+        await result.current.performAction({ action: 'move', url: 'https://github.com/o/r/pull/1', target: 'auto' });
+      });
+      expect(result.current.lastUpdated).toBe(Date.parse('2025-06-02T00:00:00Z'));
+    });
+
+    it.each([undefined, 'not a date'])('claims no age when the payload says %s', async (lastUpdated) => {
+      mockFetchOk(makeDashboardData({ lastUpdated }));
+      const { result } = renderHook(() => useDashboard());
+      await vi.waitFor(() => expect(result.current.loading).toBe(false));
+      expect(result.current.lastUpdated).toBeNull();
+    });
+  });
+
   // ── Staleness signal + auto-refresh failure counter (#1446) ─────────────
 
   describe('staleness signal (#1446)', () => {

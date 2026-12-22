@@ -266,7 +266,7 @@ CLI Layer (startup.ts)
   │  ├── StateManager.load()              → ~/.oss-autopilot/state.json
   │  └── computeActionMenu()              → Pre-computed menu items (daily-logic.ts)
   │
-  │  launchDashboardServer()              → http://localhost:3000 (SPA dashboard)
+  │  launchDashboardServer()              → http://127.0.0.1:3000 (SPA dashboard)
   │
   │  Returns JsonOutput<StartupOutput> to stdout
   │

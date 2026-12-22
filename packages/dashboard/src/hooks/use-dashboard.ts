@@ -104,6 +104,9 @@ export function useDashboard() {
   const applyResult = useCallback((result: JsonResult) => {
     if (result.csrfToken) csrfTokenRef.current = result.csrfToken;
     setData(result.data);
+    // The age of the data, not of this response: a GET can serve yesterday's
+    // cached digest (#2150). No usable timestamp means no claim.
+    setLastUpdated(Date.parse(result.data.lastUpdated ?? '') || null);
     // Track the per-response staleness signal (#1446 item 1). A response
     // without the header clears it — fresh data means the stale window ended.
     setStale(result.stale);
@@ -156,7 +159,6 @@ export function useDashboard() {
       try {
         setLoading(true);
         applyResult(await fetcher());
-        setLastUpdated(Date.now());
         setError(null);
       } catch (e) {
         setError(e instanceof Error ? e.message : String(e));
@@ -174,14 +176,17 @@ export function useDashboard() {
     try {
       setRefreshing(true);
       applyResult(await postWithCsrf('/api/refresh'));
-      setLastUpdated(Date.now());
       setError(null);
     } catch (e) {
       // Background failure stays non-blocking (cached data is still shown),
       // but it must not be console-only (#1446 item 4): count consecutive
       // failures so the UI can surface a staleness indicator at the
       // threshold — a token expiring mid-session previously showed nothing.
-      console.warn('Auto-refresh failed:', e instanceof Error ? e.message : String(e));
+      const message = e instanceof Error ? e.message : String(e);
+      console.warn('Auto-refresh failed:', message);
+      // Kept for the indicator: the server's message says when the cause is
+      // the token or a rate limit (#2150).
+      setStaleReason(message);
       setAutoRefreshFailures((n) => n + 1);
     } finally {
       setRefreshing(false);

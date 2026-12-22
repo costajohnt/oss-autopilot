@@ -61,7 +61,7 @@ import { wrapUntrustedContent } from '../core/untrusted-content.js';
 import { computeStrategy, shouldComputeStrategy, type StrategyResult } from '../core/strategy.js';
 import { debug, warn } from '../core/logger.js';
 import { emptyPRCountsResult } from '../core/github-stats.js';
-import { updateMonthlyAnalytics } from './dashboard-data.js';
+import { updateMonthlyAnalytics, withPreviousRows } from './dashboard-data.js';
 import {
   deduplicateDigest,
   compactActionableIssues,
@@ -654,6 +654,7 @@ function partitionPRs(
   prs: FetchedPR[],
   recentlyClosedPRs: ClosedPR[],
   recentlyMergedPRs: MergedPR[],
+  failures: PRCheckFailure[],
   warnings: DailyWarning[],
 ): PartitionedPRs {
   const stateManager = getStateManager();
@@ -726,7 +727,8 @@ function partitionPRs(
       // target=auto) a silent no-op whenever the dashboard's background
       // refresh fails. Mirrors the raw-digest contract in dashboard-data.ts
       // (which also attaches override-derived shelve info to a raw digest).
-      const rawDigest = prMonitor.generateDigest(prs, recentlyClosedPRs, recentlyMergedPRs);
+      const savedPRs = withPreviousRows(prs, failures, stateManager.getState().lastDigest);
+      const rawDigest = prMonitor.generateDigest(savedPRs, recentlyClosedPRs, recentlyMergedPRs);
       rawDigest.shelvedPRs = shelvedPRs;
       rawDigest.autoUnshelvedPRs = autoUnshelvedPRs;
       rawDigest.summary.totalActivePRs = activePRs.length;
@@ -1406,6 +1408,7 @@ async function executeDailyCheckInternal(token: string): Promise<DailyCheckResul
     prs,
     recentlyClosedPRs,
     recentlyMergedPRs,
+    failures,
     warnings,
   );
 

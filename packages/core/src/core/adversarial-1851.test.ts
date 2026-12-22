@@ -114,7 +114,7 @@ describe('PR #1851 adversarial: forced refresh vs a sibling un-pushed mutation',
 
   it('dashboard: a recovery refresh that drops a pending un-pushed change produces a loss notice (#1443 invariant)', async () => {
     const { manager, pushed } = makeManager(freshRemote());
-    const sync = new GistSyncCoordinator(null, 'test');
+    const sync = new GistSyncCoordinator(() => null, 'test');
     (sync as unknown as { manager: StateManager }).manager = manager;
 
     // Action 1 dismissed X; its push failed (network) -> pending warning,

@@ -265,10 +265,11 @@ function AppContent() {
   // Staleness banner (#1446 items 1 and 4) — the server's X-Dashboard-Stale
   // header finally gets a consumer, and repeated background auto-refresh
   // failures stop being console-only. Non-blocking: cached data still renders.
+  const staleCause = staleReason ? ` (${staleReason})` : '';
   const staleMessage = stale
-    ? `Dashboard data may be stale${staleReason ? ` (${staleReason})` : ''} — the server is serving cached data. Try refreshing.`
+    ? `Dashboard data may be stale${staleCause} — the server is serving cached data. Try refreshing.`
     : autoRefreshFailures >= AUTO_REFRESH_FAILURE_THRESHOLD
-      ? `Background refresh failed ${autoRefreshFailures} times in a row — data may be out of date. Try refreshing.`
+      ? `Background refresh failed ${autoRefreshFailures} times in a row${staleCause} — data may be out of date. Try refreshing.`
       : null;
   const staleBanner = staleMessage ? (
     <div class="partial-banner stale-banner" role="status" aria-live="polite">
@@ -473,6 +474,7 @@ function AppContent() {
             <PRDetail
               pr={selectedPR}
               isShelved={shelvedUrls.has(selectedPR.url)}
+              isDormantShelved={data.dormantShelvedPRUrls?.includes(selectedPR.url) ?? false}
               onAction={performAction}
               onClose={() => setSelectedUrl(null)}
             />

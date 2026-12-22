@@ -5,6 +5,7 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import type { DailyDigest, ShelvedPRRef, StoredMergedPR, StoredClosedPR } from '../core/types.js';
 import { makeDailyDigest, makeAgentState as makeState, makeFetchedPR } from '../core/test-utils.js';
+import { ConcurrencyError, StateLockTimeoutError } from '../core/errors.js';
 
 // ── Mock function declarations (vi.hoisted so they are available in vi.mock factories) ──
 const {
@@ -197,6 +198,16 @@ import {
 
 function makeDigest(overrides: Partial<DailyDigest> = {}): DailyDigest {
   return makeDailyDigest({ generatedAt: new Date().toISOString(), ...overrides });
+}
+
+/** Make the first `count` batches fail at the save, after their mutations ran. */
+function failBatches(count: number, makeError: () => Error): void {
+  let calls = 0;
+  mockBatch.mockImplementation((fn: () => void) => {
+    fn();
+    calls++;
+    if (calls <= count) throw makeError();
+  });
 }
 
 // ---------------------------------------------------------------------------
@@ -1649,6 +1660,138 @@ describe('fetchDashboardData', () => {
 
       expect(result.partialFailures).toEqual([]);
     });
+  });
+
+  describe('open PRs whose details could not be loaded (#2148)', () => {
+    const loaded = makeFetchedPR({ repo: 'o/r', number: 1 });
+    const failed = makeFetchedPR({
+      repo: 'o/r',
+      number: 2,
+      title: 'row from the last refresh',
+      issueUrl: 'https://github.com/o/r/issues/20',
+    });
+    const closedSince = makeFetchedPR({ repo: 'o/r', number: 3 });
+
+    beforeEach(() => {
+      mockGetState.mockReturnValue(makeDefaultState({ lastDigest: makeMockDigest([failed, closedSince]) }));
+      mockGenerateDigest.mockImplementation((prs: never[]) => makeMockDigest(prs));
+      mockFetchUserOpenPRs.mockResolvedValue({
+        prs: [loaded],
+        failures: [{ prUrl: failed.url, error: 'HTTP 502' }],
+      });
+    });
+
+    it('keeps the previous row, saves it, and says so on the banner', async () => {
+      const result = await fetchDashboardData('test-token');
+
+      expect(result.digest.openPRs.map((pr) => pr.url)).toEqual([loaded.url, failed.url]);
+      expect(result.digest.summary.totalActivePRs).toBe(2);
+      expect(mockSetLastDigest).toHaveBeenCalledWith(result.digest);
+      expect(result.partialFailures).toEqual(['could not load 1 open PR(s), 1 shown from an earlier refresh']);
+    });
+
+    it('still reports a PR no earlier digest knows', async () => {
+      mockGetState.mockReturnValue(makeDefaultState());
+
+      const result = await fetchDashboardData('test-token');
+
+      expect(result.digest.openPRs.map((pr) => pr.url)).toEqual([loaded.url]);
+      expect(result.partialFailures).toEqual(['could not load 1 open PR(s), 0 shown from an earlier refresh']);
+    });
+
+    it('treats it as open for the closed ledger and as engaged for its issue', async () => {
+      await fetchDashboardData('test-token');
+
+      expect(mockEvictClosedPRs).toHaveBeenCalledWith([loaded.url, failed.url]);
+      const { engaged } = mockFetchCommentedIssues.mock.calls[0][0] as { engaged: Map<string, unknown> };
+      expect(Array.from(engaged, ([key]) => key)).toEqual(['o/r#20']);
+    });
+
+    it('reports failed issue conversation checks, without counting failed lookups twice', async () => {
+      mockFetchUserOpenPRs.mockResolvedValue({ prs: [], failures: [] });
+      mockFetchCommentedIssues.mockResolvedValue({
+        issues: [],
+        failures: [
+          { issueUrl: 'https://github.com/o/r/issues/5', error: 'lookup' },
+          { issueUrl: 'https://github.com/o/r/issues/6', error: 'comments' },
+          { issueUrl: 'https://github.com/o/r/issues/7', error: 'comments' },
+        ],
+        lookupFailures: 1,
+        warnings: [],
+      });
+
+      const result = await fetchDashboardData('test-token');
+
+      expect(result.partialFailures).toEqual(['look up engaged issues', 'could not check 2 issue conversation(s)']);
+    });
+  });
+
+  describe('state written while the refresh was fetching (#2149)', () => {
+    it('reloads right before the batch', async () => {
+      await fetchDashboardData('test-token');
+
+      const [reloadOrder] = mockReloadIfChanged.mock.invocationCallOrder;
+      expect(reloadOrder).toBeGreaterThan(mockFetchCommentedIssues.mock.invocationCallOrder[0]);
+      expect(reloadOrder).toBeLessThan(mockBatch.mock.invocationCallOrder[0]);
+    });
+
+    it('reloads and saves again after one conflict, and reports nothing', async () => {
+      failBatches(1, () => new ConcurrencyError(1000, 2000));
+      mockAddMergedPRs.mockReturnValue({ dropped: 1 });
+      mockFetchMergedPRsSince.mockResolvedValue({
+        truncated: false,
+        prs: [{ url: 'https://github.com/a/b/pull/1', title: 'New merged', mergedAt: '2026-01-01T00:00:00Z' }],
+      });
+
+      const result = await fetchDashboardData('test-token');
+
+      expect(mockBatch).toHaveBeenCalledTimes(2);
+      expect(mockReloadIfChanged).toHaveBeenCalledTimes(2);
+      // The label from the discarded first attempt does not appear twice.
+      expect(result.partialFailures).toEqual(['Dropped 1 merged PR(s) with invalid URLs before persistence']);
+    });
+
+    it('reports the save as failed after a second conflict', async () => {
+      failBatches(2, () => new ConcurrencyError(1000, 2000));
+
+      const result = await fetchDashboardData('test-token');
+
+      expect(mockBatch).toHaveBeenCalledTimes(2);
+      expect(result.partialFailures).toEqual(['persist dashboard state']);
+    });
+
+    it('does not retry a lock timeout: the lock is still held (#2187)', async () => {
+      failBatches(1, () => new StateLockTimeoutError('/data/state.json.lock', 1000));
+
+      const result = await fetchDashboardData('test-token');
+
+      expect(mockBatch).toHaveBeenCalledTimes(1);
+      expect(result.partialFailures).toEqual(['persist dashboard state']);
+    });
+  });
+
+  it('keeps the last auto-unshelved list for PRs still open and not shelved since (#2151)', async () => {
+    const open = makeFetchedPR({ repo: 'o/r', number: 1, status: 'needs_addressing' });
+    const unloaded = makeFetchedPR({ repo: 'o/r', number: 2 });
+    const dormantNow = makeFetchedPR({ repo: 'o/r', number: 3, stalenessTier: 'dormant' });
+    const closedSince = makeFetchedPR({ repo: 'o/r', number: 4 });
+    const autoUnshelvedPRs = [open, unloaded, dormantNow, closedSince].map((pr): ShelvedPRRef => ({
+      number: pr.number,
+      url: pr.url,
+      title: pr.title,
+      repo: pr.repo,
+      daysSinceActivity: pr.daysSinceActivity,
+      status: pr.status,
+    }));
+    mockGetState.mockReturnValue(makeDefaultState({ lastDigest: { ...makeMockDigest(), autoUnshelvedPRs } }));
+    mockFetchUserOpenPRs.mockResolvedValue({
+      prs: [open, dormantNow],
+      failures: [{ prUrl: unloaded.url, error: 'HTTP 502' }],
+    });
+
+    const result = await fetchDashboardData('test-token');
+
+    expect(result.digest.autoUnshelvedPRs.map((ref) => ref.url)).toEqual([open.url, unloaded.url]);
   });
 
   it('warns and continues when state batch fails', async () => {

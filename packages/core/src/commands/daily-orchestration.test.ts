@@ -1892,6 +1892,22 @@ describe('executeDailyCheck() — status overrides (#644)', () => {
     expect(result.actionableIssues.map((i) => i.prUrl)).not.toContain(overriddenPR.url);
   });
 
+  it('saves the previous row of a PR whose details failed to load, for the dashboard to show (#2148)', async () => {
+    const loaded = makePR({ repo: 'owner/repo', number: 1 });
+    const failed = makePR({ repo: 'owner/repo', number: 2 });
+    mockFetchUserOpenPRs.mockResolvedValue({ prs: [loaded], failures: [{ prUrl: failed.url, error: 'HTTP 502' }] });
+    mockIsPRShelved.mockReturnValue(false);
+    mockGetState.mockReturnValue({ ...stateWithOverrides({}), lastDigest: makeDigest([failed]) });
+    mockGenerateDigest.mockImplementation((prs: FetchedPR[]) => makeDigest(prs));
+
+    const result = await executeDailyCheck('test-token');
+
+    const persisted = mockSetLastDigest.mock.calls[0][0] as DailyDigest;
+    expect(persisted.openPRs.map((pr) => pr.url)).toEqual([loaded.url, failed.url]);
+    // This run's own output still lists what it loaded; `failures` has the rest.
+    expect(result.digest.openPRs.map((pr) => pr.url)).toEqual([loaded.url]);
+  });
+
   it('PR overridden to needs_addressing appears in actionable issues', async () => {
     const overriddenPR = makePR({
       repo: 'owner/repo',

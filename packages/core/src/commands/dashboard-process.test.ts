@@ -190,7 +190,7 @@ describe('liveness probe (#1927)', () => {
   it('keeps a live server whose health reply names the recorded PID', async () => {
     stubProbe(JSON.stringify({ ok: true, pid: otherPid }));
 
-    expect(await findRunningDashboardServer()).toEqual({ port: 3000, url: 'http://oss.localhost:3000' });
+    expect(await findRunningDashboardServer()).toEqual({ port: 3000, url: 'http://127.0.0.1:3000' });
     expect(readDashboardServerInfo()?.pid).toBe(otherPid);
   });
 
