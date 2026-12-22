@@ -21,5 +21,7 @@ export async function runRepoCap(options: { repo: string }): Promise<RepoCapStat
     q: `is:pr is:open author:${username} repo:${repo}`,
     per_page: 1,
   });
+  // A search GitHub cut short undercounts, which would read as below the cap.
+  if (data.incomplete_results) throw new Error('GitHub returned an incomplete count of your open PRs; try again');
   return getRepoCapStatus(state, repo, { openPRCount: data.total_count });
 }

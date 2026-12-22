@@ -33,6 +33,11 @@ export interface PreflightCheck {
   summary: string;
   /** The facts behind the status. Commit subjects in it arrive inside a `<github-content>` fence. */
   details?: Record<string, unknown>;
+  /**
+   * The `<id>:<state>` keys that together accept this check in `pr-create` (#2130): every one is needed, and each
+   * covers only the state it names. Set by {@link runPreflightChecks} on a check the user may accept.
+   */
+  acceptKeys?: string[];
 }
 
 /** What GitHub says about the upstream repository; absent without a token. */
@@ -77,6 +82,12 @@ export interface PreflightFacts {
   /** Remote whose URL owner is `login`. */
   pushRemote: string | null;
   issueUrl: string | null;
+  /** `issueUrl` was read from a closing keyword in the staged body, not named by the caller. */
+  isIssueFromBody: boolean;
+  /** Other issues the staged body closes, as URLs: nothing checked them for competing work. */
+  uncheckedIssues: string[];
+  /** The run is about a PR that does not exist yet (an issue, title or body was given), so the caps apply (#2130). */
+  isNewPr: boolean;
   /** Why GitHub was not consulted at all (`--local`, no token, no GitHub remote); null when it was. */
   networkSkip: string | null;
   /** Why one GitHub read failed; that check degrades and the others still run. */
@@ -220,7 +231,8 @@ function baseTargetProblem(repo: string, base: string, github: PreflightGitHubFa
 
 /** The clone does not line up with the upstream repository: wrong repository, renamed default branch. */
 function baseCloneProblem(facts: PreflightFacts, repo: string, github: PreflightGitHubFacts): string | null {
-  if (github.parent && !facts.issueUrl) {
+  // An issue read from the body was resolved against this same repository, so it confirms nothing.
+  if (github.parent && (!facts.issueUrl || facts.isIssueFromBody)) {
     return `${repo} is a fork of ${github.parent}; add a remote for the parent or pass the issue URL so the checks run against it`;
   }
   const remote = facts.remote ?? '(none)';
@@ -285,8 +297,32 @@ const COMPETING_STATUS: Record<IssueAvailabilityVerdict, PreflightStatus> = {
   closed: 'fail',
 };
 
+/** The warn state for issues the body closes that were not verified. */
+const OTHER_ISSUES = 'other-issues';
+
+/** `result`, turned into at least a warn when the body closes issues this run did not verify. */
+function withUncheckedIssues(result: PreflightCheck, uncheckedIssues: readonly string[]): PreflightCheck {
+  if (uncheckedIssues.length === 0) return result;
+  const isOpen = result.status === 'warn' || result.status === 'fail';
+  const verdict = result.details?.verdict;
+  return {
+    id: result.id,
+    status: isOpen ? result.status : 'warn',
+    summary: `${result.summary}; the body also closes ${uncheckedIssues.join(', ')}, not checked here: look for competing work there by hand`,
+    details: {
+      ...result.details,
+      uncheckedIssues,
+      states: [...(isOpen && typeof verdict === 'string' ? [verdict] : []), OTHER_ISSUES],
+    },
+  };
+}
+
 /** Someone else's open closing PR, an assignment, or a closed issue, from the same verification `verify-issue` runs. */
 export function checkCompetingWork(facts: PreflightFacts): PreflightCheck {
+  return withUncheckedIssues(competingWork(facts), facts.uncheckedIssues);
+}
+
+function competingWork(facts: PreflightFacts): PreflightCheck {
   const id = 'competing-work';
   if (!facts.issueUrl) return check(id, 'skipped', 'no issue given');
   const { issue } = facts;
@@ -309,11 +345,11 @@ export function checkCompetingWork(facts: PreflightFacts): PreflightCheck {
 }
 
 function capSkipReason(facts: PreflightFacts): string {
-  if (!facts.issueUrl) return 'no issue given (the cap gates a new PR)';
+  if (!facts.isNewPr) return 'no issue, title or body given (the cap gates a new PR)';
   return skipReason(facts, facts.capError, 'githubUsername is not configured; run setup');
 }
 
-/** The user's own open-PR cap and `excludeRepos`, as `repo-cap` reports them. Runs only for an issue: it gates a new PR. */
+/** The user's own open-PR cap and `excludeRepos`, as `repo-cap` reports them. Runs only for a new PR. */
 export function checkRepoCap(facts: PreflightFacts): PreflightCheck {
   const id = 'repo-cap';
   const { cap } = facts;
@@ -347,7 +383,9 @@ function pacingCounts(pacing: PacingStatus): string {
 function pacingSkip(facts: PreflightFacts): PreflightCheck | null {
   const id = 'pacing';
   if (!facts.pacing) return check(id, 'pass', 'no pacing cap set');
-  if (!facts.issueUrl) return check(id, 'skipped', 'no issue given (the pacing caps gate a new PR)');
+  if (!facts.isNewPr) {
+    return check(id, 'skipped', 'no issue, title or body given (the pacing caps gate a new PR)');
+  }
   const owner = facts.repo?.split('/', 1)[0];
   if (owner && facts.login && isOwnRepo(owner, facts.login)) {
     return check(id, 'pass', 'PRs to your own repos do not count against the pacing caps');
@@ -356,8 +394,8 @@ function pacingSkip(facts: PreflightFacts): PreflightCheck | null {
 }
 
 /**
- * The optional pacing caps (#1911). Runs only for an issue, like `repo-cap`:
- * it gates a new PR, never a push to an existing one. The fork cap applies
+ * The optional pacing caps (#1911). Runs only for a new PR, like `repo-cap`,
+ * never for a push to an existing one. The fork cap applies
  * when the PR needs a new fork: no remote of the user's and no push access.
  * A `fail` here defers the PR: the branch stays local and nothing is lost.
  */
@@ -379,27 +417,40 @@ export function checkPacing(facts: PreflightFacts): PreflightCheck {
   return check('pacing', 'pass', pacingCounts(pacing), details);
 }
 
-/** Each rule the policy states that this PR has not met, as the action that meets it. */
-function policyAsks(facts: PreflightFacts, policy: RepoPolicy, repo: string): string[] {
+/** A policy rule: whether this PR has yet to meet it, its id (the state in `repo-policy:<id>`), and the action that meets it. */
+type PolicyAsk = [applies: boolean, id: string, ask: string];
+
+/** Each rule the policy states that this PR has not met. */
+function policyAsks(facts: PreflightFacts, policy: RepoPolicy, repo: string): Array<{ id: string; text: string }> {
   const isFirst = facts.isFirstContribution;
   const login = facts.login?.toLowerCase();
   const isAssigned = (facts.issue?.assignees ?? []).some((a) => a.toLowerCase() === login);
-  const rules: Array<[boolean, string]> = [
+  const rules: PolicyAsk[] = [
     ...disclosureAsk(facts, policy, repo),
     [
       isFirst && policy.aiPolicy === 'unknown',
+      'ai-policy-unknown',
       `${repo}'s AI policy is unknown and this is your first PR there: read its CONTRIBUTING and README, then record it with policy set --repo ${repo} --ai-policy <value>`,
     ],
     [
       !isAssigned && policy.prGate === 'claim-first',
+      'claim-first',
       `${repo} wants the issue claimed first: comment on it and get assigned before opening the PR`,
     ],
     ...maintainerLabelAsk(facts, policy, repo),
-    [isFirst && policy.cla === 'required', `${repo} requires a signed CLA: sign it when the CLA bot asks on the PR`],
-    [policy.prGate === 'collaborators-only' && facts.github?.canPush !== true, collaboratorsAsk(facts, policy, repo)],
+    [
+      isFirst && policy.cla === 'required',
+      'cla',
+      `${repo} requires a signed CLA: sign it when the CLA bot asks on the PR`,
+    ],
+    [
+      policy.prGate === 'collaborators-only' && facts.github?.canPush !== true,
+      'collaborators-only',
+      collaboratorsAsk(facts, policy, repo),
+    ],
     ...maxOpenAsk(facts, policy, repo),
   ];
-  return rules.filter(([applies]) => applies).map(([, ask]) => ask);
+  return rules.filter(([applies]) => applies).map(([, id, text]) => ({ id, text }));
 }
 
 /** Text compared case-insensitively with whitespace collapsed, as {@link quote} stores the recorded line. */
@@ -456,7 +507,7 @@ function hasDisclosure(body: string, line: string): boolean {
  * recorded line there is nothing to match: the agent writes one from the rule
  * quoted in `details.sources`, and recording it lets the next run check it.
  */
-function disclosureAsk(facts: PreflightFacts, policy: RepoPolicy, repo: string): Array<[boolean, string]> {
+function disclosureAsk(facts: PreflightFacts, policy: RepoPolicy, repo: string): PolicyAsk[] {
   if (policy.aiPolicy !== 'disclosure-required') return [];
   const required = `${repo} requires an AI-use disclosure`;
   const line = policy.disclosureText;
@@ -465,16 +516,24 @@ function disclosureAsk(facts: PreflightFacts, policy: RepoPolicy, repo: string):
     return [
       [
         true,
+        'disclosure-unrecorded',
         `${required}: write one in the PR body that meets the rule quoted in details.sources, then record the line with ${record} so preflight can check the body for it`,
       ],
     ];
   }
   if (facts.prBody === null) {
-    return [[true, `${required}: add the line in details.disclosureText to the PR body and pass it with --body-file`]];
+    return [
+      [
+        true,
+        'disclosure-missing',
+        `${required}: add the line in details.disclosureText to the PR body and pass it with --body-file`,
+      ],
+    ];
   }
   return [
     [
       !hasDisclosure(facts.prBody, line),
+      'disclosure-missing',
       `${required}: the PR body does not contain the line in details.disclosureText`,
     ],
   ];
@@ -532,34 +591,40 @@ function labelProblem(labels: readonly string[], policy: RepoPolicy, repo: strin
  * text: a false pass skips the question and gets the PR closed, a false warn
  * costs one question.
  */
-function maintainerLabelAsk(facts: PreflightFacts, policy: RepoPolicy, repo: string): Array<[boolean, string]> {
+function maintainerLabelAsk(facts: PreflightFacts, policy: RepoPolicy, repo: string): PolicyAsk[] {
   if (policy.prGate !== 'maintainer-label') return [];
+  const id = 'maintainer-label';
   const wants = `${repo} wants a maintainer to accept the issue first`;
   if (!facts.issueUrl) {
     return [
-      [true, `${wants}: pass the issue so preflight can read its labels, or confirm it carries their approval label`],
+      [
+        true,
+        id,
+        `${wants}: pass the issue so preflight can read its labels, or confirm it carries their approval label`,
+      ],
     ];
   }
   const labels = facts.issueLabels;
   if (labels === null) {
     const why = skipReason(facts, facts.labelsError, 'the labels were not read');
     return [
-      [true, `${wants} and the issue's labels could not be read (${why}): confirm it carries their approval label`],
+      [true, id, `${wants} and the issue's labels could not be read (${why}): confirm it carries their approval label`],
     ];
   }
   const problem = labelProblem(labels, policy, repo);
-  return [[problem !== null, `${wants} and ${problem}: confirm a maintainer accepted it before opening the PR`]];
+  return [[problem !== null, id, `${wants} and ${problem}: confirm a maintainer accepted it before opening the PR`]];
 }
 
 /** The open AI-PR limit when it cannot fail: the count is unknown, or the limit was read from the docs and not reviewed. */
-function maxOpenAsk(facts: PreflightFacts, policy: RepoPolicy, repo: string): Array<[boolean, string]> {
+function maxOpenAsk(facts: PreflightFacts, policy: RepoPolicy, repo: string): PolicyAsk[] {
   const max = policy.maxOpenAiPRs;
   if (max === undefined) return [];
+  const id = 'max-open-ai-prs';
   if (!facts.cap)
-    return [[true, `${repo} allows ${max} open AI-assisted PR(s): count yours there before opening another`]];
+    return [[true, id, `${repo} allows ${max} open AI-assisted PR(s): count yours there before opening another`]];
   const isOver = !policy.reviewedByUser && facts.cap.openPRCount >= max;
   const ask = `${repo}'s docs read as allowing ${max} open AI-assisted PR(s) and you have ${facts.cap.openPRCount}: wait for one to close, or record the limit with policy set --repo ${repo} --ai-policy <value> --max-open-ai-prs <n|0> if the docs were misread`;
-  return [[isOver, ask]];
+  return [[isOver, id, ask]];
 }
 
 /** The warn for `collaborators-only` when it cannot fail: push access unknown, or the rule not reviewed. */
@@ -594,6 +659,7 @@ function noPolicyCheck(id: string, repo: string, isFirst: boolean): PreflightChe
     id,
     'warn',
     `no contribution policy recorded for ${repo} and this is your first PR there: vet the issue or read its CONTRIBUTING, then record it with policy set --repo ${repo}`,
+    { states: ['no-policy'] },
   );
 }
 
@@ -617,7 +683,11 @@ export function checkRepoPolicy(facts: PreflightFacts): PreflightCheck {
   const stop = policyStop(facts, policy, repo);
   if (stop) return check(id, 'fail', stop, details);
   const asks = policyAsks(facts, policy, repo);
-  if (asks.length > 0) return check(id, 'warn', asks.join('; '), details);
+  if (asks.length > 0) {
+    // One state per ask, so agreeing to one never covers another that turns up later (#2130).
+    const states = asks.map((ask) => ask.id);
+    return check(id, 'warn', asks.map((ask) => ask.text).join('; '), { ...details, states });
+  }
   return check(id, 'pass', `${repo}: AI policy ${policy.aiPolicy}, PR gate ${policy.prGate}`, details);
 }
 
@@ -992,7 +1062,24 @@ export function preflightVerdict(checks: readonly PreflightCheck[]): PreflightVe
   return checks.some((c) => c.status === 'warn') ? 'warn' : 'pass';
 }
 
+/** The one check whose `fail` the user may accept: they checked the competing work and chose to open anyway. */
+export const ACCEPTABLE_FAIL = 'competing-work';
+
+/**
+ * `result` with its {@link PreflightCheck.acceptKeys} when the user may accept it: any warn, and an
+ * {@link ACCEPTABLE_FAIL} fail. The state is each of `details.states`, else the competing-work verdict
+ * (`own-open-pr`, `at-risk`, `taken`, `closed`), else the status.
+ */
+function withAcceptKeys(result: PreflightCheck): PreflightCheck {
+  const isAcceptable = result.status === 'warn' || (result.status === 'fail' && result.id === ACCEPTABLE_FAIL);
+  if (!isAcceptable) return result;
+  const { states, verdict } = result.details ?? {};
+  const single = typeof verdict === 'string' ? verdict : result.status;
+  const all = Array.isArray(states) ? states.map(String) : [single];
+  return { ...result, acceptKeys: all.map((state) => `${result.id}:${state}`) };
+}
+
 export function runPreflightChecks(facts: PreflightFacts): { verdict: PreflightVerdict; checks: PreflightCheck[] } {
-  const checks = PREFLIGHT_CHECKS.map((run) => run(facts));
+  const checks = PREFLIGHT_CHECKS.map((run) => withAcceptKeys(run(facts)));
   return { verdict: preflightVerdict(checks), checks };
 }

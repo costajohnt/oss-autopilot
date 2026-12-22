@@ -49,6 +49,7 @@ import {
 } from './validation.js';
 import { readDraft } from './draft.js';
 import { readRepoScripts, type RepoScripts } from '../core/prose-script.js';
+import { findClosingRefs, issueRefKey } from '../core/urls.js';
 
 export interface PrPreflightOptions {
   /** Local clone or worktree; defaults to the current directory. */
@@ -86,6 +87,9 @@ export interface PrPreflightOutput {
   issueUrl: string | null;
   branch: string | null;
   remote: string | null;
+  /** `owner/repo` that `remote` points at; differs from `repo` when the clone has no remote for it. */
+  remoteRepo: string | null;
+  /** The branch the PR targets. Always matches BRANCH_NAME_PATTERN, so it is safe in a shell command (#2174). */
   base: string | null;
   mergeBase: string | null;
   ahead: number | null;
@@ -172,7 +176,10 @@ async function fetchGitHubFacts(
   };
 }
 
-type TargetFacts = Pick<PreflightFacts, 'repo' | 'remote' | 'remoteRepo' | 'issueUrl'>;
+type TargetFacts = Pick<
+  PreflightFacts,
+  'repo' | 'remote' | 'remoteRepo' | 'issueUrl' | 'isIssueFromBody' | 'uncheckedIssues' | 'isNewPr'
+>;
 type NetworkFacts = Pick<
   PreflightFacts,
   | 'networkSkip'
@@ -215,12 +222,15 @@ interface Attempt<T> {
 
 const NOT_RUN = { value: null, error: null };
 
-/** One GitHub read. A failure is recorded for its check; bad input (an issue that does not exist) still throws. */
-async function attempt<T>(read: () => Promise<T>): Promise<Attempt<T>> {
+/**
+ * One GitHub read. A failure is recorded for its check; bad input from the caller (an issue that does not exist)
+ * still throws, unless the input was derived: then it is recorded too, so the other checks can say what is wrong.
+ */
+async function attempt<T>(read: () => Promise<T>, isInputDerived = false): Promise<Attempt<T>> {
   try {
     return { value: await read(), error: null };
   } catch (err) {
-    if (err instanceof ValidationError) throw err;
+    if (!isInputDerived && err instanceof ValidationError) throw err;
     return { value: null, error: errorMessage(err).split('\n', 1)[0] };
   }
 }
@@ -248,10 +258,10 @@ async function gatherNetworkFacts(
   const parsed = issueUrl ? parseGitHubUrl(issueUrl) : null;
   const github = await attempt(() => fetchGitHubFacts(octokit, repo, options.base));
   const issue: Attempt<IssueVerification> = parsed
-    ? await attempt(() => fetchIssueVerification(octokit, parsed))
+    ? await attempt(() => fetchIssueVerification(octokit, parsed), target.isIssueFromBody)
     : NOT_RUN;
-  // The cap gates a new PR, so it runs only for an issue; its search needs the username.
-  const cap: Attempt<RepoCapStatus> = parsed && login ? await attempt(() => runRepoCap({ repo })) : NOT_RUN;
+  // The cap gates a new PR, with or without an issue (#2130); its search needs the username.
+  const cap: Attempt<RepoCapStatus> = login && target.isNewPr ? await attempt(() => runRepoCap({ repo })) : NOT_RUN;
   // One more read only where the recorded policy waits for a maintainer's label (#2040).
   const labels: Attempt<string[]> =
     parsed && shouldReadLabels ? await attempt(() => fetchIssueLabels(octokit, parsed)) : NOT_RUN;
@@ -364,13 +374,41 @@ function repoRoot(dir: string): string {
   return root;
 }
 
-/** Which repository the PR goes to and which remote stands for it. */
-function resolveTarget(remotes: GitRemote[], issue: string | undefined): TargetFacts {
+/** URLs of the issues the staged body closes, once each; a bare `#N` is in `repo`, the PR's target. */
+function closedIssueUrls(body: string | null, repo: string | null): string[] {
+  const refs = findClosingRefs(body ?? '', { markdown: true });
+  const byKey = new Map<string, string>();
+  for (const ref of refs) {
+    const url = `https://github.com/${ref.repo ?? repo ?? ''}/issues/${ref.number}`;
+    const key = issueRefKey(url);
+    if (key !== null && !byKey.has(key)) byKey.set(key, url);
+  }
+  return Array.from(byKey.values());
+}
+
+/**
+ * Which repository the PR goes to, which remote stands for it, and which issue it is for: the given one, else the
+ * first issue of that repository the staged body closes (#2130). The body never picks the repository.
+ */
+function resolveTarget(remotes: GitRemote[], issue: string | undefined, staged: StagedPrText): TargetFacts {
   const fromIssue = issueRepo(issue);
   const remote = pickRemote(remotes, fromIssue);
   const remoteRepo = repoName(remote);
   const repo = fromIssue ?? remoteRepo;
-  return { repo, remoteRepo, remote: remote?.name ?? null, issueUrl: issueUrlFor(issue, repo) };
+  const closed = closedIssueUrls(staged.prBody, repo);
+  const inRepo = `https://github.com/${repo ?? ''}/`.toLowerCase();
+  const fromBody = issue === undefined ? closed.find((url) => url.toLowerCase().startsWith(inRepo)) : undefined;
+  const issueUrl = fromBody ?? issueUrlFor(issue, repo);
+  const checkedKey = issueUrl === null ? null : issueRefKey(issueUrl);
+  return {
+    repo,
+    remoteRepo,
+    issueUrl,
+    remote: remote?.name ?? null,
+    isIssueFromBody: fromBody !== undefined,
+    uncheckedIssues: closed.filter((url) => issueRefKey(url) !== checkedKey),
+    isNewPr: issue !== undefined || staged.prTitle !== null || staged.prBody !== null,
+  };
 }
 
 type HeadFacts = Pick<PreflightFacts, 'branch' | 'dirtyCount' | 'login' | 'pushRemote'>;
@@ -432,6 +470,17 @@ export interface PreflightRun {
   headSha: string | null;
 }
 
+/**
+ * Refuse a branch name the upstream repository or the clone supplied that is not a plain one: it is returned to
+ * agents that put it in shell commands, where double quotes do not stop `$(...)` (#2174).
+ */
+function assertPlainBranch(name: string | null | undefined, source: string): void {
+  if (name === null || name === undefined || BRANCH_NAME_PATTERN.test(name)) return;
+  throw new ValidationError(
+    `${source} is named ${JSON.stringify(name)}: only letters, digits, ".", "_", "/" and "-" are accepted, because the name is used in shell commands. Do not run a command with it`,
+  );
+}
+
 /** Run every preflight check against staged text already read; `pr-create` sends exactly the text it checked (#2085). */
 export async function runPreflightOnText(options: PreflightRunOptions, staged: StagedPrText): Promise<PreflightRun> {
   if (options.base !== undefined && !BRANCH_NAME_PATTERN.test(options.base)) {
@@ -440,13 +489,15 @@ export async function runPreflightOnText(options: PreflightRunOptions, staged: S
   const dir = repoRoot(options.dir ?? process.cwd());
   const headSha = tryGit(dir, ['rev-parse', '--verify', '--quiet', 'HEAD']);
   const remotes = parseRemotesOutput(git(dir, ['remote', '-v']));
-  const target = resolveTarget(remotes, options.issue);
+  const target = resolveTarget(remotes, options.issue, staged);
   const sm = getStateManager();
   const login = sm.getState().config.githubUsername || null;
   const policy = policyFacts(sm.getState(), target.repo);
   const shouldReadLabels = policy.policy?.prGate === 'maintainer-label';
   const network = await gatherNetworkFacts(target, options, login, shouldReadLabels, staged);
   const localDefault = localDefaultBranch(dir, target.remote);
+  assertPlainBranch(network.github?.defaultBranch, `The default branch of ${target.repo ?? 'the repository'}`);
+  assertPlainBranch(localDefault, 'The default branch the clone records');
   const base = options.base ?? network.github?.defaultBranch ?? localDefault;
   const facts: PreflightFacts = {
     ...target,
@@ -461,9 +512,9 @@ export async function runPreflightOnText(options: PreflightRunOptions, staged: S
     isDraft: options.draft === true,
     allowScriptMismatch: options.allowScriptMismatch === true,
   };
-  const { repo, remote, issueUrl, branch, mergeBase, ahead, behind } = facts;
+  const { repo, remote, remoteRepo, issueUrl, branch, mergeBase, ahead, behind } = facts;
   const result = runPreflightChecks(facts);
-  const output = { ...result, dir, repo, issueUrl, branch, remote, base, mergeBase, ahead, behind };
+  const output = { ...result, dir, repo, issueUrl, branch, remote, remoteRepo, base, mergeBase, ahead, behind };
   return { output, facts, remotes, headSha };
 }
 

@@ -162,6 +162,7 @@ describe('runPrPreflight: a ready branch', () => {
       issueUrl: ISSUE_URL,
       branch: 'fix/thing',
       remote: 'upstream',
+      remoteRepo: 'up/proj',
       base: 'main',
       mergeBase: upstreamHead(),
       ahead: 1,
@@ -338,7 +339,8 @@ describe('runPrPreflight: base and head', () => {
 
     const data = await runPrPreflight({ dir: ctx.clone, issue: ISSUE_URL, fetch: true, local: false });
 
-    expect(data).toMatchObject({ repo: 'up/proj', remote: 'origin', behind: 0 });
+    // How a caller sees that the clone has no remote for the upstream repository (#2142).
+    expect(data).toMatchObject({ repo: 'up/proj', remote: 'origin', remoteRepo: 'me/proj', behind: 0 });
     expect(summaryOf(data, 'upstream-drift')).toBe(
       'no remote points at up/proj, so drift was measured against origin/main instead (0 behind); add a remote for up/proj',
     );
@@ -417,11 +419,22 @@ describe('runPrPreflight: competing work and repo cap', () => {
     );
   });
 
-  it('runs the cap check only for an issue', async () => {
+  it('runs the cap check only for a new PR', async () => {
     const data = await runPrPreflight({ dir: ctx.clone, fetch: false, local: false });
 
-    expect(summaryOf(data, 'repo-cap')).toBe('no issue given (the cap gates a new PR)');
+    expect(summaryOf(data, 'repo-cap')).toBe('no issue, title or body given (the cap gates a new PR)');
     expect(mocks.search).not.toHaveBeenCalled();
+  });
+
+  it('a staged body makes it a new PR: the cap runs without an issue, as in pr-create (#2130)', async () => {
+    mocks.search.mockResolvedValue({ data: { total_count: 2 } });
+    const bodyFile = stageBody('The parser now returns an empty list for blank input.');
+
+    const data = await runPrPreflight({ bodyFile, dir: ctx.clone, fetch: false, local: false });
+
+    expect(summaryOf(data, 'repo-cap')).toContain('at the cap of 2');
+    expect(statusOf(data, 'competing-work')).toBe('skipped');
+    fs.rmSync(path.join(os.homedir(), '.oss-autopilot'), { recursive: true, force: true });
   });
 
   it('warns at the open-PR cap', async () => {
@@ -573,6 +586,22 @@ describe('runPrPreflight: input validation', () => {
     await expect(
       runPrPreflight({ dir: ctx.clone, base: '--upload-pack=x', fetch: true, local: false }),
     ).rejects.toThrow(/Invalid base branch name/);
+  });
+
+  it('rejects a default branch GitHub names with shell syntax, before returning or fetching it (#2174)', async () => {
+    mocks.reposGet.mockResolvedValue({ data: { default_branch: '$(touch${IFS}x)' } });
+    for (const base of [undefined, 'main']) {
+      await expect(runPrPreflight({ base, dir: ctx.clone, fetch: true, local: false })).rejects.toThrow(
+        /The default branch of up\/proj is named .*only letters, digits/,
+      );
+    }
+  });
+
+  it('rejects a default branch the clone records with shell syntax (#2174)', async () => {
+    git(ctx.clone, ['symbolic-ref', 'refs/remotes/upstream/HEAD', 'refs/remotes/upstream/$(id)']);
+    await expect(runPrPreflight({ dir: ctx.clone, fetch: false, local: true })).rejects.toThrow(
+      /The default branch the clone records is named "\$\(id\)"/,
+    );
   });
 
   it('rejects a pull request URL as the issue', async () => {

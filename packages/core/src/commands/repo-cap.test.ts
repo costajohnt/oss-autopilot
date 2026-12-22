@@ -16,6 +16,11 @@ vi.mock('../core/index.js', async () => {
 import { runRepoCap } from './repo-cap.js';
 
 describe('runRepoCap', () => {
+  it('refuses a count GitHub marks incomplete instead of reading it as below the cap', async () => {
+    mockSearch.mockResolvedValueOnce({ data: { total_count: 0, incomplete_results: true } });
+    await expect(runRepoCap({ repo: 'owner/repo' })).rejects.toThrow(/incomplete count/);
+  });
+
   beforeEach(() => {
     vi.clearAllMocks();
     mockGetState.mockReturnValue({

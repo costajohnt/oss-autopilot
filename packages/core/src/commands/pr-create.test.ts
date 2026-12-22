@@ -9,6 +9,8 @@ import * as os from 'node:os';
 import path from 'node:path';
 
 const mocks = vi.hoisted(() => ({
+  token: vi.fn(),
+  issuesGet: vi.fn(),
   getState: vi.fn(),
   reposGet: vi.fn(),
   getBranch: vi.fn(),
@@ -23,12 +25,13 @@ vi.mock('../core/index.js', async () => {
   return {
     ...actual,
     getStateManager: () => ({ getState: mocks.getState }),
-    getGitHubTokenAsync: () => Promise.resolve('token'),
+    getGitHubTokenAsync: mocks.token,
     requireGitHubToken: () => 'token',
     getOctokit: () => ({
       repos: { get: mocks.reposGet, getBranch: mocks.getBranch },
       graphql: mocks.graphql,
       search: { issuesAndPullRequests: mocks.search },
+      issues: { get: mocks.issuesGet },
       pulls: { create: mocks.pullsCreate, list: mocks.pullsList },
     }),
   };
@@ -42,7 +45,7 @@ vi.mock('../core/prose-script.js', async () => {
 import { UNATTENDED_ENV } from '../core/errors.js';
 import { PrCreateOutputSchema } from '../formatters/json.js';
 import { git } from './overnight-push-prep.js';
-import { printPrCreate, runPrCreate, type PrCreateOptions } from './pr-create.js';
+import { planPrCreate, printPrCreate, runPrCreate, type PrCreateOptions } from './pr-create.js';
 
 const IDENTITY = ['-c', 'user.name=t', '-c', 'user.email=t@example.com', '-c', 'commit.gpgsign=false'];
 const ISSUE_URL = 'https://github.com/up/proj/issues/7';
@@ -125,14 +128,36 @@ function setUpClone(): void {
   ctx.pushedHead = ctx.localHead;
 }
 
+/** Local state with `config` and `rest` on top: a returning contributor to up/proj with no caps in the way. */
+function withState(config: Record<string, unknown> = {}, rest: Record<string, unknown> = {}): void {
+  mocks.getState.mockReturnValue({
+    config: { githubUsername: 'me', maxOpenPRsPerRepo: 2, maxOpenPRsColdRepo: 0, excludeRepos: [], ...config },
+    repoScores: {},
+    mergedPRs: [{ url: 'https://github.com/up/proj/pull/1' }],
+    ...rest,
+  });
+}
+
+/** State with a stored policy for up/proj the user confirmed. */
+function withPolicy(overrides: Record<string, unknown>, rest: Record<string, unknown> = {}): void {
+  const policy = {
+    aiPolicy: 'allowed',
+    cla: 'none',
+    commitRules: [],
+    prGate: 'none',
+    source: [],
+    reviewedByUser: true,
+    updatedAt: '2026-11-01T00:00:00.000Z',
+    ...overrides,
+  };
+  withState({}, { repoPolicies: { 'up/proj': policy }, ...rest });
+}
+
 beforeEach(() => {
   vi.clearAllMocks();
   setUpClone();
-  mocks.getState.mockReturnValue({
-    config: { githubUsername: 'me', maxOpenPRsPerRepo: 2, maxOpenPRsColdRepo: 0, excludeRepos: [] },
-    repoScores: {},
-    mergedPRs: [{ url: 'https://github.com/up/proj/pull/1' }],
-  });
+  mocks.token.mockResolvedValue('token');
+  withState();
   mocks.reposGet.mockImplementation(({ owner }: { owner: string }) =>
     Promise.resolve({
       data:
@@ -256,8 +281,10 @@ describe('runPrCreate (#2085)', () => {
       repoScores: {},
       mergedPRs: [{ url: 'https://github.com/up/proj/pull/1' }],
     });
-    await expect(runPrCreate(options({ head: 'fix/thing', accept: ['repo-cap:skipped'] }))).rejects.toThrow(
-      /githubUsername is not configured/,
+    // The head-branch warn about the same setting is accepted, so only the blind cap is left to block.
+    const accept = ['repo-cap:skipped', 'head-branch:warn'];
+    await expect(runPrCreate(options({ accept, head: 'fix/thing' }))).rejects.toThrow(
+      /No PR was created: githubUsername is not configured, so the open-PR cap was not checked/,
     );
     expect(mocks.pullsCreate).not.toHaveBeenCalled();
   });
@@ -415,6 +442,9 @@ describe('runPrCreate: the head and the create call (#2085)', () => {
 
   it.each([
     ['an empty title', { title: ' \n' }, /title is empty/],
+    ['a title of two lines', { title: 'fix: x\nBase: main' }, /single line/],
+    ['AI attribution in the title', { title: 'Generated with Claude Code' }, /AI attribution/],
+    ['AI attribution in the body', { body: 'Handles it.\n\nClaude-Session: x' }, /AI attribution/],
     ['a head that is not a branch name', { head: 'me:-x' }, /Invalid head/],
   ])('refuses %s before any read', async (_label, overrides, message) => {
     await expect(runPrCreate(options(overrides))).rejects.toThrow(message);
@@ -433,7 +463,7 @@ describe('runPrCreate: the head and the create call (#2085)', () => {
     expect(mocks.reposGet).not.toHaveBeenCalled();
   });
 
-  it('prints the new PR and every check that warned', () => {
+  it('prints the new PR and every check that did not pass, skipped ones included (#2130)', () => {
     const log = vi.spyOn(console, 'log').mockImplementation(() => {});
     printPrCreate({
       prUrl: 'https://github.com/up/proj/pull/12',
@@ -448,11 +478,13 @@ describe('runPrCreate: the head and the create call (#2085)', () => {
       checks: [
         { id: 'upstream-drift', status: 'warn', summary: '3 behind' },
         { id: 'pr-description', status: 'pass', summary: 'ready' },
+        { id: 'competing-work', status: 'skipped', summary: 'no issue given' },
       ],
     });
     expect(log.mock.calls.map(([line]) => line)).toEqual([
       'Draft PR #12 created: https://github.com/up/proj/pull/12',
       '  [warn] upstream-drift: 3 behind',
+      '  [skipped] competing-work: no issue given',
     ]);
   });
 
@@ -462,5 +494,218 @@ describe('runPrCreate: the head and the create call (#2085)', () => {
     await expect(runPrCreate(options())).rejects.toThrow(/unattended/);
     expect(mocks.reposGet).not.toHaveBeenCalled();
     expect(mocks.pullsCreate).not.toHaveBeenCalled();
+  });
+});
+
+describe('runPrCreate: the gates on a PR with no issue given (#2130)', () => {
+  const NO_REF = { issue: undefined, body: 'The parser now returns an empty list for blank input.' };
+
+  it('defers at the pacing cap', async () => {
+    const now = new Date();
+    const createdAt = now.toISOString();
+    const openPRs = [{ createdAt, url: 'https://github.com/other/repo/pull/3', repo: 'other/repo' }];
+    withState({ maxNewPrsPerDay: 1 }, { lastDigest: { openPRs } });
+
+    await expect(runPrCreate(options(NO_REF))).rejects.toThrow(/pacing \(fail\): deferred: 1 new PRs/);
+    expect(mocks.pullsCreate).not.toHaveBeenCalled();
+  });
+
+  it('refuses a repo in excludeRepos and one at the open-PR cap', async () => {
+    withState({ excludeRepos: ['up/proj'] });
+    await expect(runPrCreate(options(NO_REF))).rejects.toThrow(/repo-cap \(warn\): up\/proj is in excludeRepos/);
+
+    withState();
+    mocks.search.mockResolvedValue({ data: { total_count: 2 } });
+    await expect(runPrCreate(options(NO_REF))).rejects.toThrow(/repo-cap \(warn\): .*at the cap of 2/);
+    expect(mocks.pullsCreate).not.toHaveBeenCalled();
+  });
+
+  it('opens a PR that closes no issue, reporting competing-work as skipped', async () => {
+    const data = await runPrCreate(options(NO_REF));
+    const skipped = data.checks.filter((c) => c.status === 'skipped').map((c) => c.id);
+    expect(skipped).toEqual(['competing-work', 'commit-rules']);
+    expect(mocks.graphql).not.toHaveBeenCalled();
+  });
+
+  it.each(['Fixes #7', 'fixes up/proj#7', 'Closes https://github.com/Up/Proj/issues/7'])(
+    'checks the issue the body closes for competing work: %s',
+    async (ref) => {
+      mocks.graphql.mockResolvedValue(issueResponse('rival'));
+      await expect(runPrCreate(options({ issue: undefined, body: `Handles blank input.\n\n${ref}` }))).rejects.toThrow(
+        /competing-work \(fail\): taken/,
+      );
+      expect(mocks.pullsCreate).not.toHaveBeenCalled();
+    },
+  );
+
+  it('asks about every other issue the body closes, given an issue or not', async () => {
+    const body = 'Handles blank input.\n\nFixes #7, fixes #8, closes other/x#3. Fixes #7.';
+    for (const issue of [undefined, ISSUE_URL]) {
+      await expect(runPrCreate(options({ issue, body }))).rejects.toThrow(
+        /competing-work \(warn\): .*also closes https:\/\/github.com\/up\/proj\/issues\/8, https:\/\/github.com\/other\/x\/issues\/3, not checked.*\[competing-work:other-issues\]/,
+      );
+    }
+    const data = await runPrCreate(options({ body, accept: ['competing-work:other-issues'] }));
+    expect(data.accepted).toEqual(['competing-work:other-issues']);
+  });
+
+  it('a closing ref to another repo never changes the target', async () => {
+    const accept = ['competing-work:other-issues'];
+    const data = await runPrCreate(
+      options({ accept, issue: undefined, body: 'Handles blank input now.\n\nFixes other/x#3' }),
+    );
+    expect(data.repo).toBe('up/proj');
+  });
+
+  it('blocks when the issue the body closes cannot be read', async () => {
+    mocks.graphql.mockResolvedValue({ viewer: { login: 'me' }, repository: { issue: null } });
+    await expect(runPrCreate(options({ issue: undefined }))).rejects.toThrow(
+      /No PR was created: could not read the issue: Issue not found: up\/proj#7/,
+    );
+  });
+
+  it('an accepted policy ask does not cover another one', async () => {
+    const first = { mergedPRs: [] };
+    withPolicy({ cla: 'required' }, first);
+    const accept = ['repo-policy:cla'];
+    await expect(runPrCreate(options({ accept: ['repo-policy:warn'] }))).rejects.toThrow(/\[repo-policy:cla\]/);
+    await runPrCreate(options({ accept }));
+
+    withPolicy({ cla: 'required', prGate: 'claim-first' }, first);
+    await expect(runPrCreate(options({ accept }))).rejects.toThrow(/\[repo-policy:claim-first,repo-policy:cla\]/);
+    const data = await runPrCreate(options({ accept: [...accept, 'repo-policy:claim-first'] }));
+    expect(data.accepted).toEqual(['repo-policy:claim-first', 'repo-policy:cla']);
+    expect(mocks.pullsCreate).toHaveBeenCalledTimes(2);
+  });
+});
+
+describe('runPrCreate: a check that could not run blocks (#2186)', () => {
+  it('without a GitHub token for the checks', async () => {
+    mocks.token.mockResolvedValue(null);
+    await expect(runPrCreate(options())).rejects.toThrow(/No PR was created: could not read GitHub: no GitHub token/);
+    expect(mocks.pullsCreate).not.toHaveBeenCalled();
+  });
+
+  it('when the issue labels cannot be read, even with the ask accepted', async () => {
+    withPolicy({ prGate: 'maintainer-label', gateLabel: 'accepted' });
+    mocks.issuesGet.mockRejectedValue(new Error('HTTP 502'));
+    await expect(runPrCreate(options({ accept: ['repo-policy:maintainer-label'] }))).rejects.toThrow(
+      /No PR was created: could not read the issue labels: HTTP 502/,
+    );
+    expect(mocks.pullsCreate).not.toHaveBeenCalled();
+  });
+
+  it('when the branch shares no history with the target', async () => {
+    git(ctx.clone, ['checkout', '-q', '--orphan', 'fresh']);
+    commitFile(ctx.clone, 'unrelated\n');
+    ctx.localHead = git(ctx.clone, ['rev-parse', 'HEAD']).trim();
+    ctx.pushedHead = ctx.localHead;
+    await expect(runPrCreate(options({ head: 'me:fresh' }))).rejects.toThrow(/No PR was created: no branch point/);
+    expect(mocks.pullsCreate).not.toHaveBeenCalled();
+  });
+
+  it('reports a PR GitHub opened from another repo at the checked commit', async () => {
+    mocks.pullsCreate.mockResolvedValue({
+      data: {
+        html_url: 'https://github.com/up/proj/pull/12',
+        number: 12,
+        draft: false,
+        head: { sha: ctx.localHead, repo: { full_name: 'me/elsewhere' } },
+      },
+    });
+    await expect(runPrCreate(options())).rejects.toThrow(/GitHub opened it from me\/elsewhere at/);
+  });
+});
+
+describe('runPrCreate: the default head (#2142)', () => {
+  it('is the checked-out branch in the repo origin points at, not the upstream remote', async () => {
+    const data = await runPrCreate(options({ head: undefined }));
+    expect(data.head).toBe('me:fix/thing');
+    expect(mocks.getBranch).toHaveBeenCalledWith({ owner: 'me', repo: 'proj-fork', branch: 'fix/thing' });
+    expect(mocks.pullsCreate).toHaveBeenCalledWith(expect.objectContaining({ head: 'me:fix/thing' }));
+  });
+
+  it('is refused without an origin on GitHub, and on a detached HEAD', async () => {
+    git(ctx.clone, ['checkout', '-q', '--detach']);
+    await expect(runPrCreate(options({ head: undefined }))).rejects.toThrow(/Detached HEAD/);
+    git(ctx.clone, ['checkout', '-q', 'fix/thing']);
+    git(ctx.clone, ['remote', 'rename', 'origin', 'fork']);
+    await expect(runPrCreate(options({ head: undefined }))).rejects.toThrow(/No origin remote on GitHub/);
+    expect(mocks.pullsCreate).not.toHaveBeenCalled();
+  });
+});
+
+describe('planPrCreate (#2145)', () => {
+  it('reports the target and the real checks, and creates nothing', async () => {
+    mocks.graphql.mockResolvedValue(issueResponse('rival'));
+    const plan = await planPrCreate(options({ issue: undefined, accept: ['competing-work:taken'] }));
+
+    expect(plan).toMatchObject({
+      repo: 'up/proj',
+      base: 'main',
+      head: 'me:fix/thing',
+      issueUrl: ISSUE_URL,
+      accepted: ['competing-work:taken'],
+    });
+    expect(plan.checks.find((c) => c.id === 'competing-work')?.summary).toContain('taken: open PR by rival');
+    expect(mocks.pullsCreate).not.toHaveBeenCalled();
+  });
+
+  it('throws where the create would, before anyone is asked', async () => {
+    mocks.graphql.mockResolvedValue(issueResponse('rival'));
+    await expect(planPrCreate(options())).rejects.toThrow(/competing-work \(fail\): taken/);
+    mocks.graphql.mockResolvedValue(issueResponse(null));
+    ctx.pushedHead = null;
+    await expect(planPrCreate(options())).rejects.toThrow(/push first/);
+  });
+
+  it('refuses an accepted key no current check needs', async () => {
+    await expect(planPrCreate(options({ accept: ['competing-work:taken'] }))).rejects.toThrow(
+      /No check is in the state competing-work:taken/,
+    );
+  });
+});
+
+describe('what the user approved stays what is opened (#2145)', () => {
+  it('opens the PR when the head and commit are still the planned ones', async () => {
+    const { pin } = await planPrCreate(options({ head: undefined }));
+    expect(pin).toBe(`me:fix/thing@${ctx.localHead}`);
+    await runPrCreate(options({ pin, head: undefined }));
+    expect(mocks.pullsCreate).toHaveBeenCalledTimes(1);
+  });
+
+  it.each([
+    ['another branch is checked out', () => git(ctx.clone, ['checkout', '-q', '-b', 'fix/other'])],
+    ['the branch has a new commit', () => commitFile(ctx.clone, 'more\n')],
+  ])('refuses when %s after the approval, even if it is pushed', async (_label, change) => {
+    const { pin } = await planPrCreate(options({ head: undefined }));
+    change();
+    ctx.pushedHead = git(ctx.clone, ['rev-parse', 'HEAD']).trim();
+    await expect(runPrCreate(options({ pin, head: undefined }))).rejects.toThrow(/The user approved me:fix\/thing@/);
+    expect(mocks.pullsCreate).not.toHaveBeenCalled();
+  });
+});
+
+describe('runPrCreate: the default head is the repo origin names (#2142)', () => {
+  it('not another remote of the same owner listed before it', async () => {
+    git(ctx.clone, ['remote', 'add', 'backup', path.join(ctx.tmp, 'backup.git')]);
+    git(ctx.clone, ['remote', 'set-url', '--push', 'backup', 'https://github.com/me/backup.git']);
+    await runPrCreate(options({ head: undefined }));
+    expect(mocks.pullsCreate).toHaveBeenCalledWith(expect.objectContaining({ head_repo: 'me/proj-fork' }));
+  });
+
+  it('also a fork the target owner holds under another name', async () => {
+    git(ctx.clone, ['remote', 'set-url', '--push', 'origin', 'https://github.com/up/proj-fork.git']);
+    mocks.reposGet.mockImplementation(({ repo }: { repo: string }) =>
+      Promise.resolve({
+        data: repo === 'proj' ? { default_branch: 'main' } : { fork: true, parent: { full_name: 'up/proj' } },
+      }),
+    );
+    // Without a fork of the user's own, the head-branch check asks first.
+    await runPrCreate(options({ head: undefined, accept: ['head-branch:warn'] }));
+    expect(mocks.getBranch).toHaveBeenCalledWith({ owner: 'up', repo: 'proj-fork', branch: 'fix/thing' });
+    expect(mocks.pullsCreate).toHaveBeenCalledWith(
+      expect.objectContaining({ head: 'up:fix/thing', head_repo: 'up/proj-fork' }),
+    );
   });
 });

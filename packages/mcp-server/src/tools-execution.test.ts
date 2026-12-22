@@ -42,6 +42,7 @@ vi.mock('@oss-autopilot/core/commands', () => ({
   runPost: vi.fn(),
   runClaim: vi.fn(),
   DEFAULT_CLAIM_MESSAGE: 'default claim text',
+  planPrCreate: vi.fn(async () => ({ checks: [] })),
   runPrCreate: vi.fn(),
   runConfig: vi.fn(),
   runInit: vi.fn(),
@@ -89,6 +90,7 @@ vi.mock('@oss-autopilot/core', async (importOriginal) => {
       isGistMode: vi.fn().mockReturnValue(false),
       reloadIfChanged: vi.fn().mockReturnValue(false),
       refreshFromGist: vi.fn().mockResolvedValue(false),
+      getStateStaleness: vi.fn().mockReturnValue(null),
       runMutation: (fn: () => Promise<unknown>) => fn(),
     }),
     getGitHubTokenAsync: vi.fn().mockResolvedValue(null),
@@ -594,9 +596,9 @@ describe('every registered tool executes through wrapTool (smoke)', () => {
     create.mockResolvedValue({} as never);
     const args = { dir: '/work/wt', repo: REPO, base: 'main', head: 'me:fix', title: 'fix: x', body: 'Fixes it.' };
     await client.callTool({ name: 'pr-create', arguments: args });
-    expect(create).toHaveBeenLastCalledWith({ ...args, draft: false });
+    expect(create).toHaveBeenLastCalledWith({ ...args, draft: false, pin: undefined });
     await client.callTool({ name: 'pr-create', arguments: { ...args, draft: true } });
-    expect(create).toHaveBeenLastCalledWith({ ...args, draft: true });
+    expect(create).toHaveBeenLastCalledWith({ ...args, draft: true, pin: undefined });
     create.mockReset();
   });
 

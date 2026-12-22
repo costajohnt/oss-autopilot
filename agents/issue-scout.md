@@ -176,7 +176,7 @@ gh pr list --repo OWNER/REPO --search "issue:NUMBER" --state all --json number,t
 
 # Guidelines
 gh api repos/OWNER/REPO/contents/CONTRIBUTING.md --jq '.content' | base64 -d 2>/dev/null
-gh api repos/OWNER/REPO/contents/.github/PULL_REQUEST_TEMPLATE.md --jq '.content' | base64 -d 2>/dev/null | head -30
+gh repo view OWNER/REPO --json pullRequestTemplates --jq '.pullRequestTemplates[]?.body' | head -30  # an error means "not read", not "none"
 
 # Repo health
 gh repo view OWNER/REPO --json description,stargazerCount,updatedAt,openIssues
