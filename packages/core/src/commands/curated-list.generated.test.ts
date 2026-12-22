@@ -89,7 +89,7 @@ function generate(seed: number): GeneratedList {
   const fill = (template: string, issue = 0): string => {
     tokens += 1;
     const link = hasChance(0.7) ? `[#${issue}](${issueUrl(issue)})` : issueUrl(issue);
-    return template.replace('%', () => link).replace('$', () => `t${tokens}.`);
+    return template.replaceAll('%', () => link).replaceAll('$', () => `t${tokens}.`);
   };
   const nextIssue = (): number => {
     issues += 1;
