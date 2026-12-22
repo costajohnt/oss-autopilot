@@ -399,6 +399,21 @@ describe('runConfig', () => {
       expect(state.config).toMatchObject(expected);
     });
 
+    it.each([
+      ['remove-exclude-repo', 'owner/repo', { excludeRepos: ['owner/repo'] }],
+      ['remove-exclude-org', 'acme', { excludeOrgs: ['acme'] }],
+    ])('refuses %s in an unattended run', async (key, value, stored) => {
+      vi.stubEnv('OSS_AUTOPILOT_UNATTENDED', '1');
+      const updateConfig = vi.fn();
+      mockGetStateManager.mockReturnValue({
+        getState: () => ({ config: { ...DEFAULT_CONFIG, ...stored } }),
+        updateConfig,
+      } as any);
+      await expect(runConfig({ key, value })).rejects.toThrow(/unattended run/);
+      expect(updateConfig).not.toHaveBeenCalled();
+      vi.unstubAllEnvs();
+    });
+
     it('does not checkpoint when showing the current config', async () => {
       await runConfig({});
 

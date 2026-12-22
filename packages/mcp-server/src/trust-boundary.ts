@@ -30,7 +30,7 @@ const REFUSAL_REASON: Readonly<Record<Exclude<ConfigTrust, 'preference'>, string
   command: 'its value decides which command a later review runs',
   path: 'the tool treats the files it names as ones the user chose, without checking whose checkout they are in',
   safeguard:
-    'it limits what the tool may do (the AI-policy ban list, the pacing caps, the forks fork-prune must keep), and changing it can lift that limit',
+    'it limits what the tool may do (the AI-policy ban list, the pacing caps, the forks fork-prune must keep, the excluded repos and orgs), and changing it can lift that limit',
 };
 
 /** The config keys the MCP `config` tool accepts: every given key whose trust tier is `preference`. */
@@ -45,7 +45,8 @@ export function mcpSettableKeys(keys: readonly string[]): string[] {
  * A `command` value written by an injected tool call turns a config write into
  * command execution on every machine that shares the synced state. A `path`
  * written that way makes a file from a cloned repository the user's own issue
- * list. A `safeguard` write can empty the AI-policy ban list or keepForks, or lift a pacing cap.
+ * list. A `safeguard` write can empty the AI-policy ban list or keepForks, lift a pacing cap, or
+ * bring back an excluded repo or org.
  */
 export function assertMcpSettable(key: string, value: string | undefined): void {
   const trust = getKeyTrust(key, value);
@@ -54,9 +55,11 @@ export function assertMcpSettable(key: string, value: string | undefined): void 
   const setting = isValueOnly ? `${key}=${value}` : key;
   const placeholder = trust === 'command' ? '"<command>"' : '<value>';
   const example = isValueOnly ? setting : `${key}=${placeholder}`;
+  const isConfigKey = CONFIG_KEY_REGISTRY.find((def) => def.key === key)?.settableVia === 'config';
+  const command = isConfigKey ? `config ${key} ${placeholder}` : `setup --set ${example}`;
   throw new Error(
     `${setting} cannot be set through the MCP server: ${REFUSAL_REASON[trust]}. ` +
-      `The user sets it in a terminal: oss-autopilot setup --set ${example}`,
+      `The user sets it in a terminal: oss-autopilot ${command}`,
   );
 }
 

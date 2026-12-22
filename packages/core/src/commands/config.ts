@@ -12,7 +12,7 @@ import {
   maybeCheckpoint,
   type StateManager,
 } from '../core/index.js';
-import { ValidationError } from '../core/errors.js';
+import { ValidationError, assertAttended } from '../core/errors.js';
 import {
   MACHINE_PATH_KEYS,
   getMachinePath,
@@ -246,6 +246,7 @@ function applyConfigKey(stateManager: StateManager, key: string, value: string, 
       break;
     }
     case 'remove-exclude-repo': {
+      assertAttended('remove an excluded repo');
       const valueLower = value.toLowerCase();
       if (!isReapply && !currentConfig.excludeRepos.some((r) => r.toLowerCase() === valueLower)) {
         throw new ValidationError(
@@ -258,6 +259,7 @@ function applyConfigKey(stateManager: StateManager, key: string, value: string, 
       break;
     }
     case 'remove-exclude-org': {
+      assertAttended('remove an excluded org');
       const currentOrgs = currentConfig.excludeOrgs ?? [];
       const valueLower = value.toLowerCase();
       if (!isReapply && !currentOrgs.some((o) => o.toLowerCase() === valueLower)) {
