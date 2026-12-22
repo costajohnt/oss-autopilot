@@ -14,7 +14,7 @@ import { ValidationError, assertAttended } from '../core/errors.js';
 import type { PreflightCheck, PreflightFacts, PreflightVerdict } from '../core/pr-preflight.js';
 import { parseRemoteOwner, type GitRemote } from './overnight-push-prep.js';
 import { runPreflightOnText, type PreflightRun } from './pr-preflight.js';
-import { BRANCH_NAME_PATTERN, validateMessage } from './validation.js';
+import { BRANCH_NAME_PATTERN, validateMessage, validatePrBody } from './validation.js';
 
 export interface PrCreateOptions {
   /** Local clone or worktree whose checked-out branch is the PR's head; defaults to the current directory. */
@@ -225,7 +225,7 @@ function parseRequest(options: PrCreateOptions) {
   const title = options.title.trim();
   if (title === '') throw new ValidationError('The PR title is empty');
   validateMessage(title);
-  validateMessage(options.body);
+  validatePrBody(options.body);
   const [, owner, headBranch = ''] = HEAD_PATTERN.exec(options.head) ?? [];
   if (!BRANCH_NAME_PATTERN.test(headBranch)) throw new ValidationError(`Invalid head: ${options.head}`);
   return { title, owner, headBranch };
