@@ -48,14 +48,6 @@ vi.mock('../core/paths.js', async (importOriginal) => {
       }
       return backupDir;
     },
-    getLegacyStatePath: () => {
-      if (!mockTmpDir) throw new Error('mockTmpDir not set');
-      return path.join(mockTmpDir, 'legacy-data', 'state.json');
-    },
-    getLegacyBackupDir: () => {
-      if (!mockTmpDir) throw new Error('mockTmpDir not set');
-      return path.join(mockTmpDir, 'legacy-data', 'backups');
-    },
   };
 });
 
@@ -129,6 +121,20 @@ describe('buildDashboardJson partitions on post-override status (#1416)', () => 
     // up in the headline bucket instead of vanishing into the shelf.
     expect(data.activePRs[0].status).toBe('needs_addressing');
     expect(data.activePRs[0].attentionBucket).toBe('needs_attention');
+  });
+
+  it('names a shelved PR as dormant only when clearing its override would leave it shelved (#2151)', () => {
+    const sm = getStateManager();
+    const build = (pr: ReturnType<typeof makeDormantPR>) =>
+      buildDashboardJson(makeDailyDigest({ openPRs: [pr] }), sm.getState(), [], [], []);
+    const waiting = makeDormantPR('waiting_on_maintainer');
+    expect(build(waiting).dormantShelvedPRUrls).toEqual([PR_URL]);
+
+    // Moved to Waiting by the user: Unshelve clears that, and it is active again.
+    const needy = makeDormantPR('needs_addressing');
+    sm.setStatusOverride(PR_URL, 'waiting_on_maintainer', needy.updatedAt);
+    expect(build(needy).shelvedPRUrls).toEqual([PR_URL]);
+    expect(build(needy).dormantShelvedPRUrls).toEqual([]);
   });
 
   it('does not mutate the caller-owned cached digest', () => {

@@ -4,6 +4,7 @@
  */
 
 import { z, type ZodType } from 'zod';
+import { peekStateNotices, takeStateNotices } from '../core/state-notices.js';
 import { fenceFetchedPR } from '../core/untrusted-content.js';
 import type { AttentionSummary } from '../core/pr-attention.js';
 import type {
@@ -69,6 +70,11 @@ export interface JsonOutput<T = unknown> {
    * exactly once, there. Consumers should check `data.warnings` first and
    * fall back to this field for commands without a warnings array. */
   gistInitWarning?: string;
+  /** What happened to the user's state since the last JSON result (#2183):
+   * settings restored from a backup or reset, a deleted Gist created again,
+   * local choices merged into a Gist. Every JSON result carries the waiting
+   * notices until `startup`, which shows them to the user, has done so. */
+  stateNotices?: string[];
 }
 
 // Process-level gist degradation warning threaded into every JSON envelope
@@ -1795,7 +1801,7 @@ export interface StartupOutput {
   autoDetected?: boolean;
   authError?: string;
   daily?: DailyOutput;
-  /** URL of the interactive SPA dashboard server, when running (e.g., "http://localhost:3000") */
+  /** URL of the interactive SPA dashboard server, when running (e.g., "http://127.0.0.1:3000") */
   dashboardUrl?: string;
   /**
    * Set when the dashboard launch or refresh failed (assets missing, port
@@ -2198,17 +2204,27 @@ export function jsonError(message: string, errorCode?: ErrorCode): JsonOutput<ne
 }
 
 /**
+ * Print an envelope with the waiting state notices (#2183). Only a command
+ * whose reader shows them to the user may clear them: a subagent or a script
+ * can run any other one first and never mention what it saw.
+ */
+function printEnvelope(envelope: JsonOutput, shouldClearNotices = false): void {
+  const stateNotices = shouldClearNotices ? takeStateNotices() : peekStateNotices();
+  console.log(JSON.stringify({ ...envelope, ...(stateNotices.length > 0 && { stateNotices }) }, null, 2));
+}
+
+/**
  * Output JSON to stdout
  */
-export function outputJson<T>(data: T): void {
-  console.log(JSON.stringify(jsonSuccess(data), null, 2));
+export function outputJson<T>(data: T, options: { clearStateNotices?: boolean } = {}): void {
+  printEnvelope(jsonSuccess(data), options.clearStateNotices);
 }
 
 /**
  * Output error JSON to stdout (sets success: false)
  */
 export function outputJsonError(message: string, errorCode?: ErrorCode): void {
-  console.log(JSON.stringify(jsonError(message, errorCode), null, 2));
+  printEnvelope(jsonError(message, errorCode));
 }
 
 /**
@@ -2244,7 +2260,7 @@ export function formatJson<T>(schema: ZodType<T>, data: unknown): JsonOutput<T> 
  * {@link formatJson}; the validated envelope is what gets printed.
  */
 export function outputJsonValidated<T>(schema: ZodType<T>, data: unknown): void {
-  console.log(JSON.stringify(formatJson(schema, data), null, 2));
+  printEnvelope(formatJson(schema, data));
 }
 
 export {

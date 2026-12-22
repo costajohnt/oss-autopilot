@@ -177,7 +177,7 @@ env -u GITHUB_TOKEN -u GH_TOKEN HOME="$PREFIX/home" node -e '
       child.on("exit", (code, signal) => finish(`exited early (code ${code}, signal ${signal})`));
       child.stderr.on("data", (chunk) => {
         log += chunk;
-        const url = log.match(/\(also: (http:\/\/localhost:\d+)\)/)?.[1];
+        const url = log.match(/Dashboard server running at (http:\/\/\S+)/)?.[1];
         if (!url || requested) return;
         requested = true;
         http

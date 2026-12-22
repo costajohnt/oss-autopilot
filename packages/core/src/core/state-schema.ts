@@ -684,6 +684,12 @@ const DailyDigestObjectSchema = z.object({
   // FetchedPR arrays — ephemeral, regenerated each run. Validated for the
   // identity/status core the dashboard dereferences; loose on the rest.
   openPRs: FetchedPRArraySchema,
+  /**
+   * The `openPRs` rows copied from an earlier digest because this run could
+   * not load them: URL to when GitHub last reported the PR open. Absent when
+   * every row is this run's own, and in digests older releases saved.
+   */
+  carriedPRs: z.record(z.string(), z.string()).optional(),
   needsAddressingPRs: FetchedPRArraySchema,
   waitingOnMaintainerPRs: FetchedPRArraySchema,
 

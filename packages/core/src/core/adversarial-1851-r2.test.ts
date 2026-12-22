@@ -26,6 +26,7 @@ function makeManager() {
   const store = {
     cachedFiles: new Map<string, string>([['state.json', JSON.stringify(remote)]]),
     lastRefreshError: null as Error | null,
+    getGistId: () => 'g1',
     setState(json: string) {
       staged = json;
     },

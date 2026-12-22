@@ -104,6 +104,9 @@ export function useDashboard() {
   const applyResult = useCallback((result: JsonResult) => {
     if (result.csrfToken) csrfTokenRef.current = result.csrfToken;
     setData(result.data);
+    // The age of the data, not of this response: a GET can serve yesterday's
+    // cached digest (#2150). No usable timestamp means no claim.
+    setLastUpdated(Date.parse(result.data.lastUpdated ?? '') || null);
     // Track the per-response staleness signal (#1446 item 1). A response
     // without the header clears it — fresh data means the stale window ended.
     setStale(result.stale);
@@ -113,9 +116,9 @@ export function useDashboard() {
     setAutoRefreshFailures(0);
   }, []);
 
-  const buildPostInit = useCallback((body?: string): RequestInit => {
+  const buildPostInit = useCallback((body?: string, extraHeaders?: Record<string, string>): RequestInit => {
     const init: RequestInit = { method: 'POST' };
-    const headers: Record<string, string> = {};
+    const headers: Record<string, string> = { ...extraHeaders };
     if (body !== undefined) {
       headers['Content-Type'] = 'application/json';
       init.body = body;
@@ -126,9 +129,9 @@ export function useDashboard() {
   }, []);
 
   const postWithCsrf = useCallback(
-    async (url: string, body?: string): Promise<JsonResult> => {
+    async (url: string, body?: string, extraHeaders?: Record<string, string>): Promise<JsonResult> => {
       try {
-        return await fetchJsonWithToken(url, buildPostInit(body));
+        return await fetchJsonWithToken(url, buildPostInit(body, extraHeaders));
       } catch (err) {
         if (!(err instanceof CsrfRejectedError) && !(err instanceof ConflictError)) throw err;
         // Recoverable rejections, both retried the same way:
@@ -145,7 +148,7 @@ export function useDashboard() {
         } catch {
           throw err;
         }
-        return fetchJsonWithToken(url, buildPostInit(body));
+        return fetchJsonWithToken(url, buildPostInit(body, extraHeaders));
       }
     },
     [buildPostInit],
@@ -156,7 +159,6 @@ export function useDashboard() {
       try {
         setLoading(true);
         applyResult(await fetcher());
-        setLastUpdated(Date.now());
         setError(null);
       } catch (e) {
         setError(e instanceof Error ? e.message : String(e));
@@ -173,15 +175,20 @@ export function useDashboard() {
   const silentRefresh = useCallback(async () => {
     try {
       setRefreshing(true);
-      applyResult(await postWithCsrf('/api/refresh'));
-      setLastUpdated(Date.now());
+      // Marked as automatic: the server skips GitHub when it refreshed within
+      // the last minute, as it does at startup.
+      applyResult(await postWithCsrf('/api/refresh', undefined, { 'X-Dashboard-Auto-Refresh': '1' }));
       setError(null);
     } catch (e) {
       // Background failure stays non-blocking (cached data is still shown),
       // but it must not be console-only (#1446 item 4): count consecutive
       // failures so the UI can surface a staleness indicator at the
       // threshold — a token expiring mid-session previously showed nothing.
-      console.warn('Auto-refresh failed:', e instanceof Error ? e.message : String(e));
+      const message = e instanceof Error ? e.message : String(e);
+      console.warn('Auto-refresh failed:', message);
+      // Kept for the indicator: the server's message says when the cause is
+      // the token or a rate limit (#2150).
+      setStaleReason(message);
       setAutoRefreshFailures((n) => n + 1);
     } finally {
       setRefreshing(false);

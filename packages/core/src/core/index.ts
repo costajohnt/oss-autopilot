@@ -23,6 +23,7 @@ export {
   type GistHealthDegradedCause,
   type GistWarningCause,
 } from './gist-health.js';
+export { peekStateNotices, takeStateNotices } from './state-notices.js';
 export { GistStateStore } from './gist-state-store.js';
 export {
   guidelinesFilename,
@@ -84,6 +85,7 @@ export {
   getGitHubTokenAsync,
   requireGitHubToken,
   resetGitHubTokenCache,
+  refetchGitHubToken,
   detectGitHubUsername,
 } from './auth.js';
 export { DEFAULT_CONCURRENCY } from './concurrency.js';

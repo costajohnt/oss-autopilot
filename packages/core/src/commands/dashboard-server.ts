@@ -6,31 +6,32 @@
  * Uses Node's built-in http module — no Express/Fastify.
  *
  * Collaborators (#1457): the gist-sync lifecycle lives in
- * GistSyncCoordinator (dashboard-gist-sync.ts) and the cached-response
- * state in DashboardCache (dashboard-cache.ts); this file is wiring,
- * routing and the HTTP handlers.
+ * GistSyncCoordinator (dashboard-gist-sync.ts), the cached-response state in
+ * DashboardCache (dashboard-cache.ts) and the GitHub refresh in
+ * DashboardRefresher (dashboard-refresh.ts); this file is wiring, routing
+ * and the HTTP handlers.
  */
 
 import * as http from 'node:http';
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 import * as crypto from 'node:crypto';
-import { getGitHubToken, getCLIVersion } from '../core/index.js';
+import { getCLIVersion } from '../core/index.js';
 import {
   errorMessage,
+  isConcurrencyConflict,
   ValidationError,
-  ConcurrencyError,
-  GistConcurrencyError,
   StateLockTimeoutError,
   ConfigurationError,
 } from '../core/errors.js';
 import { warn } from '../core/logger.js';
 import { validateUrl, validateGitHubUrl, PR_URL_PATTERN, ISSUE_URL_PATTERN } from './validation.js';
-import { fetchDashboardData, type ActionRequest } from './dashboard-data.js';
+import type { ActionRequest } from './dashboard-data.js';
 import { openInBrowser } from './startup.js';
-import { writeDashboardServerInfo, removeOwnDashboardServerInfo } from './dashboard-process.js';
+import { dashboardUrl, writeDashboardServerInfo, removeOwnDashboardServerInfo } from './dashboard-process.js';
 import { RateLimiter } from './rate-limiter.js';
 import { GistSyncCoordinator } from './dashboard-gist-sync.js';
+import { DashboardRefresher, DashboardToken, describeRefreshRefusal } from './dashboard-refresh.js';
 import { DashboardCache, clearForeignVerdicts, getIssueListMtimeMs } from './dashboard-cache.js';
 
 // Re-export the payload builder for backward compatibility — it moved to
@@ -120,7 +121,7 @@ function setSecurityHeaders(res: http.ServerResponse): void {
   // silently. Scoped to workers only — safer than widening script-src.
   res.setHeader(
     'Content-Security-Policy',
-    "default-src 'self'; script-src 'self' 'unsafe-inline' https://cdn.jsdelivr.net; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; font-src 'self' https://fonts.gstatic.com; img-src 'self' data:; connect-src 'self'; worker-src 'self' blob:",
+    "default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; font-src 'self'; img-src 'self' data:; connect-src 'self'; worker-src 'self' blob:",
   );
   res.setHeader('Referrer-Policy', 'strict-origin-when-cross-origin');
 }
@@ -199,23 +200,13 @@ function sendError(res: http.ServerResponse, statusCode: number, message: string
 }
 
 /**
- * Collapse CR/LF in a string destined for an HTTP header value — Node's
- * setHeader throws on embedded newlines, and staleness reasons are built
- * from arbitrary error messages (#1446 item 2).
+ * Collapse everything but printable ASCII in a string destined for an HTTP
+ * header value — Node's setHeader throws on newlines and on characters above
+ * U+00FF (our own ConcurrencyError text has a dash there), and staleness
+ * reasons are built from arbitrary error messages (#1446 item 2).
  */
 function sanitizeHeaderValue(value: string): string {
-  return value.replaceAll(/[\r\n]+/g, ' ').trim();
-}
-
-/**
- * True when an error is an optimistic-concurrency conflict on state.json
- * (local mtime CAS) or the state Gist (ETag CAS). Both carry the
- * CONCURRENCY_ERROR code and the same recovery contract: reload, re-apply,
- * save. See state-concurrency.test.ts (#1378) and errors.ts.
- */
-function isConcurrencyConflict(error: unknown): boolean {
-  if (error instanceof StateLockTimeoutError) return false; // a reload cannot help: see didSendStateError
-  return error instanceof ConcurrencyError || error instanceof GistConcurrencyError;
+  return value.replaceAll(/[^\u{20}-\u{7E}]+/gu, ' ').trim();
 }
 
 /**
@@ -258,13 +249,14 @@ function sendConflict(res: http.ServerResponse): void {
 
 export async function startDashboardServer(options: DashboardServerOptions): Promise<void> {
   const { port: requestedPort, assetsDir, token, open } = options;
+  const serverToken = new DashboardToken(token);
 
   // Gist-sync lifecycle state machine (#1457): pending push warnings (#1417),
   // degraded recovery with throttle/halt (#1433), loss notices (#1443). It
   // also owns the live StateManager reference — a degraded gist recovery
   // replaces the core singleton, and this long-lived server must re-resolve
   // its reference (#1433), so always read it via gistSync.stateManager.
-  const gistSync = new GistSyncCoordinator(token, MODULE);
+  const gistSync = new GistSyncCoordinator(() => serverToken.current(), MODULE);
   const resolvedAssetsDir = path.resolve(assetsDir);
 
   // ── CSRF token ──────────────────────────────────────────────────────────
@@ -289,6 +281,7 @@ export async function startDashboardServer(options: DashboardServerOptions): Pro
   }
 
   const cache = new DashboardCache(initialDigest, (failures) => gistSync.withPendingGistWarnings(failures));
+  const refresher = new DashboardRefresher({ cache, gistSync, reloadState, token: serverToken });
 
   // ── Build cached JSON response ───────────────────────────────────────────
   try {
@@ -347,11 +340,11 @@ export async function startDashboardServer(options: DashboardServerOptions): Pro
         // degraded-bootstrap recovery (and its banner-clearing stateChanged
         // signal) lives inside reloadState too — do NOT add a second
         // maybeRecoverGist call here or recovery would double-run per poll.
-        const stateChanged = await reloadState();
+        await reloadState();
         // Also rebuild when the vetted issue list file was edited outside this server (#924)
         const currentIssueListMtimeMs = getIssueListMtimeMs();
         const issueListChanged = currentIssueListMtimeMs !== cache.issueListMtimeMs;
-        if (stateChanged || issueListChanged) {
+        if (issueListChanged || cache.needsRebuild) {
           // Re-check the list's checkout on the same events that rebuild (#2012).
           clearForeignVerdicts();
           try {
@@ -432,24 +425,26 @@ export async function startDashboardServer(options: DashboardServerOptions): Pro
 
   // ── POST /api/action handler ─────────────────────────────────────────────
 
-  /** Re-read state written by external processes (CLI) before mutating.
-   * Returns true when the state source changed (gist pull refreshed, local
-   * file reloaded, or a gist recovery completed) — GET /api/data uses this
-   * to decide whether to rebuild the cached payload (#1446 item 5). */
-  async function reloadState(options: { force?: boolean } = {}): Promise<boolean> {
+  /** Re-read state written by external processes (CLI) before mutating. A
+   * change is seen once, so it is kept on the cache until a rebuild shows it,
+   * even when the request that saw it fails first (#1446 item 5). */
+  async function reloadState(options: { force?: boolean } = {}): Promise<void> {
+    if (await didReloadSources(options)) cache.needsRebuild = true;
+  }
+
+  /** Returns true when the state source changed: gist pull refreshed, local
+   * file reloaded, or a gist recovery completed. Call it through reloadState. */
+  async function didReloadSources(options: { force?: boolean }): Promise<boolean> {
     if (gistSync.stateManager.isGistMode()) {
       await gistSync.flushPendingGistSync();
       // Both post-pull steps consume the same refreshFromGist outcome, in
       // this order: pullFromGist (#1443) settles the LOSS side first —
       // still-pending push warnings become a loss notice at the instant the
-      // pull replaces state — then adoptNewerPulledDigest harvests the GAIN
-      // side (#1446 item 6) by reading the freshly replaced state, so it
-      // cannot run before the pull. Adoption stays out of pullFromGist
-      // because the background-refresh path also pulls but replaces
-      // cachedDigest unconditionally right after — adoption is a
-      // reloadState-path concern only.
+      // pull replaces state — then adoptNewerDigest harvests the GAIN side
+      // (#1446 item 6) by reading the freshly replaced state, so it cannot
+      // run before the pull.
       const refreshed = await gistSync.pullFromGist(options);
-      if (refreshed) cache.adoptNewerPulledDigest(gistSync.stateManager.getState().lastDigest);
+      if (refreshed) cache.adoptNewerDigest(gistSync.stateManager.getState().lastDigest);
       if (gistSync.gistBootstrapDegraded()) {
         // #1443: a degraded bootstrap keeps isGistMode() true while the
         // store is disarmed, so refreshFromGist() short-circuits forever
@@ -465,6 +460,8 @@ export async function startDashboardServer(options: DashboardServerOptions): Pro
     }
     let changed = gistSync.stateManager.reloadIfChanged();
     if (changed) {
+      // A `daily` run in a terminal saved a newer digest (#2149).
+      cache.adoptNewerDigest(gistSync.stateManager.getState().lastDigest);
       // An external config edit may BE the fix for a permanently-halted
       // recovery (new token scope, repaired gist id) — give it one fresh
       // attempt cycle (#1433 pass-2).
@@ -493,23 +490,23 @@ export async function startDashboardServer(options: DashboardServerOptions): Pro
    * Reads the same two probes the GET path used inline: the StateManager's
    * gist-divergence marker (getStateStaleness, #1446 item 2) — set on a
    * refresh failure / invalid payload / degraded bootstrap and cleared on a
-   * successful pull — and the cache's last background-refresh error (#1205).
-   * When both are set the background-refresh reason wins, matching the prior
+   * successful pull — and the cache's last refresh error (#1205, #2150).
+   * When both are set the refresh reason wins, matching the prior
    * GET ordering. The GET path's third, transient source — an inline rebuild
    * failure (#994) — is specific to that handler and stays inline there.
    */
   function applyStalenessHeaders(res: http.ServerResponse): void {
     const staleness = gistSync.stateManager.getStateStaleness();
     if (staleness !== null) {
+      const restartHint = gistSync.needsRestartForToken()
+        ? '. Gist sync still uses the old GitHub token; restart the dashboard to give it the new one'
+        : '';
       res.setHeader('X-Dashboard-Stale', '1');
-      res.setHeader('X-Dashboard-Stale-Reason', sanitizeHeaderValue(`state-stale: ${staleness.reason}`));
+      res.setHeader('X-Dashboard-Stale-Reason', sanitizeHeaderValue(`state-stale: ${staleness.reason}${restartHint}`));
     }
-    if (cache.lastBackgroundRefreshError !== null) {
+    if (cache.lastRefreshError !== null) {
       res.setHeader('X-Dashboard-Stale', '1');
-      res.setHeader(
-        'X-Dashboard-Stale-Reason',
-        sanitizeHeaderValue(`background-refresh-failed: ${cache.lastBackgroundRefreshError}`),
-      );
+      res.setHeader('X-Dashboard-Stale-Reason', sanitizeHeaderValue(`refresh-failed: ${cache.lastRefreshError}`));
     }
   }
 
@@ -645,53 +642,26 @@ export async function startDashboardServer(options: DashboardServerOptions): Pro
   }
 
   // ── POST /api/refresh handler ────────────────────────────────────────────
-  async function refreshFromGitHub(currentToken: string): Promise<void> {
-    // Clear PRE-EXISTING loss notices before the reload: by now they have
-    // been visible across the degraded window. Order matters — this
-    // refresh's own reloadState may RECOVER and produce a fresh notice,
-    // which must survive into the rebuild below, not be wiped 10 lines
-    // after its creation (#1433 pass-2).
-    gistSync.clearRecoveryLossNotices();
-    await reloadState();
-    warn(MODULE, 'Refreshing dashboard data from GitHub...');
-    const result = await fetchDashboardData(currentToken);
-    cache.adoptFetchResult(result);
-    cache.rebuild(gistSync.stateManager.getState(), result.allMergedPRs, result.allClosedPRs);
-    // This refresh just fetched GitHub successfully, so a prior
-    // background-refresh failure is no longer current (#1487) — clear it as
-    // the background success path does.
-    cache.lastBackgroundRefreshError = null;
-  }
-
-  /** Run a refresh nobody awaits; a failure surfaces as staleness on /api/data (#1205). */
-  async function refreshInBackground(currentToken: string): Promise<void> {
-    try {
-      await refreshFromGitHub(currentToken);
-    } catch (error) {
-      cache.lastBackgroundRefreshError = errorMessage(error);
-      warn(MODULE, `Background data refresh failed (serving cached data): ${cache.lastBackgroundRefreshError}`);
-    }
-  }
-
   async function handleRefresh(req: http.IncomingMessage, res: http.ServerResponse): Promise<void> {
-    const currentToken = token || getGitHubToken();
-    if (!currentToken) {
-      sendError(res, 401, 'No GitHub token available. Cannot refresh data.');
-      return;
-    }
-
     // A caller that does not consume the payload (startup's refresh trigger)
     // asks for `Prefer: respond-async` and gets a 202 at once: the refresh is
     // a full GitHub fetch that outlives any sensible client timeout (#1927).
     // The SPA omits the header because it renders the response body.
     if (req.headers['prefer'] === 'respond-async') {
-      void refreshInBackground(currentToken);
+      void refresher.runInBackground();
       sendJson(res, 202, { refreshing: true });
       return;
     }
 
+    // The page's automatic refresh, moments after startup's: serve that one.
+    if (req.headers['x-dashboard-auto-refresh'] === '1' && refresher.hasRefreshedRecently()) {
+      applyStalenessHeaders(res);
+      sendJson(res, 200, cache.jsonData);
+      return;
+    }
+
     try {
-      await refreshFromGitHub(currentToken);
+      await refresher.run();
       // Emit the staleness headers: a gist-divergence marker that survived a
       // failed pull inside reloadState still surfaces via getStateStaleness,
       // so the SPA stays honest even when the GitHub fetch succeeds but the
@@ -709,7 +679,12 @@ export async function startDashboardServer(options: DashboardServerOptions): Pro
         return;
       }
       warn(MODULE, `Dashboard refresh failed: ${errorMessage(error)}`);
-      sendError(res, 500, 'Refresh failed');
+      const refusal = describeRefreshRefusal(error);
+      if (refusal) {
+        sendJson(res, refusal.status, { error: refusal.message, code: refusal.code });
+        return;
+      }
+      sendError(res, 500, `Refresh failed: ${errorMessage(error)}`);
     }
   }
 
@@ -831,40 +806,14 @@ export async function startDashboardServer(options: DashboardServerOptions): Pro
     version: getCLIVersion(),
   });
 
-  const serverUrl = `http://oss.localhost:${actualPort}`;
-  warn(MODULE, `Dashboard server running at ${serverUrl} (also: http://localhost:${actualPort})`);
+  const serverUrl = dashboardUrl(actualPort);
+  warn(MODULE, `Dashboard server running at ${serverUrl}`);
 
   // ── Background refresh ─────────────────────────────────────────────────
   // Port is bound and PID file written — now fetch fresh data from GitHub
   // so subsequent /api/data requests get live data instead of cached state.
-  if (token) {
-    fetchDashboardData(token)
-      .then(async (result) => {
-        // Same clear-before-recover ordering as handleRefresh (#1433 pass-2).
-        gistSync.clearRecoveryLossNotices();
-        if (gistSync.stateManager.isGistMode()) {
-          await gistSync.flushPendingGistSync();
-          await gistSync.pullFromGist();
-          // Heal a degraded bootstrap from the background refresh too (#1443).
-          if (gistSync.gistBootstrapDegraded()) await gistSync.maybeRecoverGist();
-        } else {
-          gistSync.stateManager.reloadIfChanged();
-          await gistSync.maybeRecoverGist();
-        }
-        cache.adoptFetchResult(result);
-        cache.rebuild(gistSync.stateManager.getState(), result.allMergedPRs, result.allClosedPRs);
-        // Successful refresh clears any prior failure signal (#1205).
-        cache.lastBackgroundRefreshError = null;
-        warn(MODULE, 'Background data refresh complete');
-        return;
-      })
-      .catch((error) => {
-        // Capture so /api/data can surface staleness via X-Dashboard-Stale
-        // header — previously the catch only logged to stderr (#1205).
-        cache.lastBackgroundRefreshError = errorMessage(error);
-        warn(MODULE, `Background data refresh failed (serving cached data): ${cache.lastBackgroundRefreshError}`);
-      });
-  }
+  // The page's own refresh, seconds after it loads, joins this one (#2149).
+  if (token) void refresher.runInBackground();
 
   // ── Open browser ─────────────────────────────────────────────────────────
   if (open) {

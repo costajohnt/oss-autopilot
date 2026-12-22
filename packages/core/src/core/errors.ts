@@ -199,6 +199,17 @@ export class GistConcurrencyError extends OssAutopilotError {
 }
 
 /**
+ * True when an error is an optimistic-concurrency conflict on state.json
+ * (file identity check) or the state Gist, so reloading and re-applying the
+ * change can succeed. A lock timeout is not one: the lock is still held, and
+ * a reload cannot help.
+ */
+export function isConcurrencyConflict(error: unknown): boolean {
+  if (error instanceof StateLockTimeoutError) return false;
+  return error instanceof ConcurrencyError || error instanceof GistConcurrencyError;
+}
+
+/**
  * A Gist file is too large to round-trip: the Gist API truncated it (over
  * 1 MB inline) and `raw_url` is missing, off-host, or refused (404/413), or
  * a push would exceed the 10 MB `raw_url` limit. A {@link ConfigurationError}

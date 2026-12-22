@@ -5,6 +5,8 @@ import { ActionBar } from './action-bar';
 interface PRDetailProps {
   pr: FetchedPR;
   isShelved: boolean;
+  /** Shelved by the dormant rule, which clearing a manual shelve does not undo. */
+  isDormantShelved?: boolean;
   onAction: (action: ActionRequest) => Promise<void>;
   onClose: () => void;
 }
@@ -103,7 +105,7 @@ function categoryBadge(category: string): string {
   }
 }
 
-export function PRDetail({ pr, isShelved, onAction, onClose }: PRDetailProps) {
+export function PRDetail({ pr, isShelved, isDormantShelved, onAction, onClose }: PRDetailProps) {
   const ciDot = ciDotClass(pr.ciStatus);
   const reviewDot = reviewDotClass(pr.reviewDecision);
 
@@ -222,7 +224,7 @@ export function PRDetail({ pr, isShelved, onAction, onClose }: PRDetailProps) {
         </div>
       </div>
 
-      <ActionBar pr={pr} isShelved={isShelved} onAction={onAction} />
+      <ActionBar pr={pr} isShelved={isShelved} isDormantShelved={isDormantShelved} onAction={onAction} />
     </div>
   );
 }
