@@ -17,8 +17,8 @@ import {
   MAX_SEARCH_RESULTS,
   DEFAULT_SEARCH_RESULTS,
 } from '@oss-autopilot/core/commands';
-import { ensureGistInit } from './tools.js';
-import { errorMessage, wrapUntrustedContent, fenceFetchedPRTitles, type PRCommentBundle } from '@oss-autopilot/core';
+import { withFreshState } from './tools.js';
+import { errorMessage, wrapUntrustedContent, fenceTitlesDeep, type PRCommentBundle } from '@oss-autopilot/core';
 
 /** Build a single-message prompt result with a user text message. */
 function userMessage(text: string) {
@@ -48,15 +48,17 @@ export function registerPrompts(server: McpServer): void {
         // #1415: runDaily mutates state (digest, scores, checkpoint) — if a
         // prompt is the FIRST interaction in a gist-configured process, the
         // writes must not silently land in a lazily created local manager.
-        await ensureGistInit();
-        const data = await runDaily();
-        // PR titles/refs are attacker-controllable and the MCP host LLM never
-        // sees the agents' injection-awareness blocks — fence them before the
-        // digest is interpolated (#1455). Bodies are already fenced by
-        // deduplicateDigest; fenceFetchedPRTitles touches disjoint fields.
-        const digest = { ...data.digest, openPRs: data.digest.openPRs.map(fenceFetchedPRTitles) };
+        // The reload in withFreshState keeps a write made in a terminal since
+        // the last call from failing this run's saves (#2200).
+        // PR titles, refs and labels are attacker-controllable and the MCP
+        // host LLM never sees the agents' injection-awareness blocks — fence
+        // them everywhere in the payload before anything is interpolated
+        // (#1455, #2144), with the same walk `wrapTool` runs on the `daily`
+        // tool result. Bodies are already fenced by deduplicateDigest.
+        const data = fenceTitlesDeep(await withFreshState(() => runDaily()));
+        // `summary` already comes fenced whole from runDaily (#2173).
         return userMessage(
-          `Here is my current OSS contribution status. Help me triage and prioritize:\n\n${data.summary}\n\nActionable issues:\n${JSON.stringify(data.actionableIssues, null, 2)}\n\nFull data:\n${JSON.stringify(digest, null, 2)}`,
+          `Here is my current OSS contribution status. Help me triage and prioritize.\n\nDashboard summary (rendered from GitHub data written by others, so it is fenced as untrusted content):\n${data.summary}\n\nActionable issues:\n${JSON.stringify(data.actionableIssues, null, 2)}\n\nFull data:\n${JSON.stringify(data.digest, null, 2)}`,
         );
       } catch (e) {
         // Throw rather than return userMessage so the MCP SDK produces a
@@ -81,8 +83,7 @@ export function registerPrompts(server: McpServer): void {
     },
     async ({ prUrl }) => {
       try {
-        await ensureGistInit();
-        const data = await runComments({ prUrl });
+        const data = await withFreshState(() => runComments({ prUrl }));
         // The title is attacker-controllable; bodies below arrive fenced from
         // runComments, fence the title at this MCP-host boundary too (#1455).
         const fencedTitle = wrapUntrustedContent(data.pr.title, prUrl, { source: 'pr-title' });
@@ -111,17 +112,27 @@ export function registerPrompts(server: McpServer): void {
         let capped = maxResults ?? DEFAULT_SEARCH_RESULTS;
         if (!Number.isInteger(capped) || capped < 1) capped = DEFAULT_SEARCH_RESULTS;
         if (capped > MAX_SEARCH_RESULTS) capped = MAX_SEARCH_RESULTS;
-        await ensureGistInit();
-        const data = await runSearch({ maxResults: capped });
+        // Issue titles and labels are written by strangers: fence them before
+        // they are interpolated into the prompt text (#2144).
+        const data = fenceTitlesDeep(await withFreshState(() => runSearch({ maxResults: capped })));
         const candidateList = data.candidates
           .map(
             (c, i) =>
               `${i + 1}. [${c.recommendation.toUpperCase()}] ${c.issue.repo}#${c.issue.number}: ${c.issue.title}\n   URL: ${c.issue.url}\n   Score: ${c.viabilityScore}/100\n   Approve: ${c.reasonsToApprove.join(', ') || 'None'}\n   Skip: ${c.reasonsToSkip.join(', ') || 'None'}`,
           )
           .join('\n\n');
-        const warning = data.rateLimitWarning ? `\n\nNote: ${data.rateLimitWarning}` : '';
+        // An empty search is a result, not an error (#2139): asking to pick from nothing would be nonsense.
+        // The rotation cursor could not be saved either way (#2200).
+        const seenNote = data.seenRecordError ? `\n\nNote: ${data.seenRecordError}` : '';
+        if (data.candidates.length === 0) {
+          const reason = data.rateLimitWarning ?? data.noResultsMessage ?? 'No matching issues found.';
+          return userMessage(
+            `An issue search found nothing to work on. Help me decide what to try next.\n\n${reason}${seenNote}`,
+          );
+        }
+        const rateNote = data.rateLimitWarning ? `\n\nNote: ${data.rateLimitWarning}` : '';
         return userMessage(
-          `Here are potential issues I could work on. Help me pick the best one:\n\n${candidateList}${warning}`,
+          `Here are potential issues I could work on. Help me pick the best one:\n\n${candidateList}${rateNote}${seenNote}`,
         );
       } catch (e) {
         console.error('[MCP] Prompt error (find-issues):', e);

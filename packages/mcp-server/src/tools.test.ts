@@ -177,6 +177,25 @@ describe('MCP tool registrations', () => {
     expect(tool!.inputSchema!.type).toBe('object');
   });
 
+  it.each(EXPECTED_TOOLS)('tool "%s" declares that it takes no other arguments (#2184)', (name) => {
+    expect(tools.find((t) => t.name === name)?.inputSchema?.additionalProperties).toBe(false);
+  });
+
+  it('refuses an unknown argument name instead of dropping it (#2184)', async () => {
+    const result = await client.callTool({
+      name: 'work-claim',
+      arguments: {
+        url: 'https://github.com/o/r/issues/1',
+        kind: 'implementation',
+        session: 's',
+        runId: 'r',
+        ttl: -1,
+      },
+    });
+    expect(result.isError).toBe(true);
+    expect(JSON.stringify(result.content)).toContain('ttl');
+  });
+
   describe('input schema correctness', () => {
     it('daily has no required properties', () => {
       const tool = tools.find((t) => t.name === 'daily')!;
@@ -184,11 +203,15 @@ describe('MCP tool registrations', () => {
       expect(required ?? []).toEqual([]);
     });
 
-    it('search has optional maxResults', () => {
+    it('search has optional maxResults and full (#2147)', () => {
       const tool = tools.find((t) => t.name === 'search')!;
       const schema = tool.inputSchema as { required?: string[]; properties?: Record<string, unknown> };
-      expect(schema.required ?? []).not.toContain('maxResults');
+      expect(schema.required ?? []).toEqual([]);
       expect(schema.properties).toHaveProperty('maxResults');
+      // The CLI's --full, which /oss-search depends on; without it an agent
+      // told to prefer MCP tools gets one rotated strategy per call.
+      expect(schema.properties).toHaveProperty('full');
+      expect((schema.properties!.full as { type: string }).type).toBe('boolean');
     });
 
     it('vet requires issueUrl', () => {

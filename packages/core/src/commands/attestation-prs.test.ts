@@ -79,8 +79,9 @@ describe('runAttestationPRs', () => {
     // The user's own repo is never read.
     expect(mockProbePath).not.toHaveBeenCalledWith(expect.anything(), 'octo', 'mine', expect.anything());
     // A rule in CONTRIBUTING saves the template and README reads.
-    expect(mockExtraDocs).not.toHaveBeenCalledWith('acme/ui');
-    expect(mockExtraDocs).toHaveBeenCalledWith('acme/silent');
+    expect(mockExtraDocs).toHaveBeenCalledTimes(1);
+    // The CONTRIBUTING text goes along: it may link to the AI policy.
+    expect(mockExtraDocs).toHaveBeenCalledWith('acme/silent', SILENT);
   });
 
   it('leaves out repos of untracked orgs, like daily does', async () => {
@@ -106,7 +107,7 @@ describe('runAttestationPRs', () => {
 
     const paths = mockProbePath.mock.calls.map((call) => call[3] as string);
     expect(paths).toEqual(['CONTRIBUTING.md', '.github/CONTRIBUTING.md', 'docs/CONTRIBUTING.md']);
-    expect(mockExtraDocs).toHaveBeenCalledWith('acme/ui');
+    expect(mockExtraDocs).toHaveBeenCalledWith('acme/ui', undefined);
     expect(result.repos[0].source).toContain('.github/pull_request_template.md: ');
   });
 
@@ -195,7 +196,7 @@ describe('runAttestationPRs', () => {
   it('names the cause when GitHub flags the results incomplete, or a later page fails', async () => {
     searchReturns([pr('acme/ui', 9)], { incomplete_results: true });
     const flagged = await runAttestationPRs();
-    expect(flagged.warning).toContain('partial: GitHub flagged the results incomplete.');
+    expect(flagged.warning).toContain('partial: GitHub returned incomplete results.');
 
     const firstPage = Array.from({ length: 100 }, (_, i) => pr('acme/ui', i + 1));
     mockSearch

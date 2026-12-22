@@ -344,6 +344,12 @@ export const AgentConfigSchema = z
     untrackedOrgs: z.array(z.string()).default([]),
 
     /**
+     * Automation accounts the built-in bot rules miss (#2192), as lower-case
+     * logins. Their comments and reviews never count as a maintainer's.
+     */
+    botAccounts: z.array(z.string()).default([]),
+
+    /**
      * Repos (owner/repo) to softly downrank in discovery results (#1464).
      * Milder than `excludeRepos`' hard filter: scout pushes matches below
      * equally-recommended candidates but does not remove them, and a strong
@@ -684,6 +690,12 @@ const DailyDigestObjectSchema = z.object({
   // FetchedPR arrays — ephemeral, regenerated each run. Validated for the
   // identity/status core the dashboard dereferences; loose on the rest.
   openPRs: FetchedPRArraySchema,
+  /**
+   * The `openPRs` rows copied from an earlier digest because this run could
+   * not load them: URL to when GitHub last reported the PR open. Absent when
+   * every row is this run's own, and in digests older releases saved.
+   */
+  carriedPRs: z.record(z.string(), z.string()).optional(),
   needsAddressingPRs: FetchedPRArraySchema,
   waitingOnMaintainerPRs: FetchedPRArraySchema,
 
@@ -759,6 +771,8 @@ export const OvernightRecordSchema = z
     prepareCount: z.number().int().nonnegative(),
     judgmentCount: z.number().int().nonnegative(),
     prepared: z.array(OvernightPreparedSchema).default([]),
+    /** Branches of an earlier run this one dropped or could not check (#2177); a same-date re-run repeats them. */
+    carryNotices: z.array(z.string()).optional(),
     /** The one curated-list issue picked for implementation this run, if any (#1715). */
     implementUrl: z.string().optional(),
     implementAttempts: z.array(OvernightImplementAttemptSchema).optional(),
@@ -918,6 +932,12 @@ export const RepoPolicySchema = z.object({
   maxOpenAiPRs: z.number().int().positive().optional(),
   /** The docs ask the contributor to personally test, review or explain the change (#2101). */
   humanAttestation: z.literal(true).optional(),
+  /**
+   * oss-scout's keyword scan matched a phrase that may restrict AI work (#2131), or a doc holds both a ban
+   * and a permission (#2216). A warning to read it in context, never a ban: about half of the keyword
+   * matches are rules about prose. `policy set` clears it.
+   */
+  aiPolicyCaution: z.literal(true).optional(),
   /** Where each rule came from. `quotedLine` is untrusted. */
   source: z.array(PolicySourceSchema).max(10),
   /** True once the user set it with `policy set`; vet never overwrites such a record. */
@@ -997,7 +1017,7 @@ export const AgentStateSchema = z
 
     /**
      * PRs the tool opened in the last 24 hours (#1911), recorded by
-     * `work release --pr <url>` right after `gh pr create`, so the pacing
+     * `pr-create` (and `work release --pr <url>`), so the pacing
      * caps count a PR before the next `daily` picks it up. Pruned to the
      * window on every write. Optional; the root schema is passthrough, so an
      * older client keeps the list when it saves.

@@ -9,8 +9,8 @@
  *
  * `batchFetchPRDetails` collapses that into a handful of aliased GraphQL queries
  * (one per batch of {@link BATCH_SIZE} PRs) drawn from GitHub's SEPARATE GraphQL
- * point bucket (5000 points/hr; a multi-alias PR query costs ~1 point). Each PR's
- * data is mapped back into the same REST-equivalent shapes the shared
+ * point bucket (5000 points/hr; a 10-PR batch query measured 16 points). Each
+ * PR's data is mapped back into the same REST-equivalent shapes the shared
  * {@link PRSignals} pipeline consumes, so status determination is unchanged.
  *
  * Fallbacks (all route the affected PR back to the REST path):
@@ -26,17 +26,18 @@
 import type { Octokit } from '@octokit/rest';
 import { CIStatusResult } from './types.js';
 import { computeCIStatus, type RawCheckRun, type RawCombinedStatus } from './ci-analysis.js';
-import { getChangesRequestedCommitSha, type ActivityEvent, type ReviewComment } from './review-analysis.js';
-import { commitDateOf } from './commit-date.js';
-import type { AssemblyComment, AssemblyReview, CommitInfo } from './pr-assembly.js';
-import { isRateLimitOrAuthError, errorMessage } from './errors.js';
+import type { ActivityEvent, ReviewComment } from './review-analysis.js';
+import type { BranchCommit } from './commit-date.js';
+import type { AssemblyComment, AssemblyReview, BranchHistory } from './pr-assembly.js';
+import { isGraphqlRateLimited, isRateLimitOrAuthError, errorMessage } from './errors.js';
 import { warn } from './logger.js';
 import { sleep } from './concurrency.js';
 
 const MODULE = 'pr-graphql';
 
 /** PRs per aliased GraphQL query. GitHub recommends modest batch sizes; ~10 keeps
- *  each query cheap (~1 point) and well under node/complexity limits. */
+ *  each query cheap (a 10-PR batch measured 16 points) and well under
+ *  node/complexity limits. */
 export const BATCH_SIZE = 10;
 
 /** Connection page caps requested per PR. A PR exceeding any of these is sent to
@@ -49,10 +50,18 @@ export const THREAD_COMMENTS_CAP = 20;
  *  contexts than this is sent to REST so a failing check beyond the cap can't be
  *  silently dropped and mislabel the PR as passing. */
 export const CI_CONTEXTS_CAP = 100;
-/** Newest timeline events (commits, force-pushes, review requests, labels)
- *  requested per PR. Only the newest non-contributor event matters for the
- *  dormancy clock, so overflow is not routed to REST. */
+/** Newest timeline events (commits, review requests, labels) requested per
+ *  PR. Only the newest non-contributor event matters for the dormancy clock,
+ *  and only the contributor's newest commit for whether feedback was
+ *  addressed, so overflow is not routed to REST. A contributor commit past the
+ *  cap leaves the feedback open, which is the safe side. Force-pushes are not
+ *  in this window: a busy branch would push them out, and a force-push that
+ *  went unseen made a rebase read as an answer, which is the unsafe side. */
 export const TIMELINE_CAP = 50;
+/** Newest force-pushes requested per PR, in their own window. One past the
+ *  cap is reported as unfetched, and feedback older than every fetched one is
+ *  then compared on author dates, which keeps it open across a rewrite. */
+export const FORCE_PUSH_CAP = 20;
 /** Wait before the single re-query of PRs whose mergeability GitHub had not
  *  computed yet. The first query starts the computation; it usually lands
  *  within a couple of seconds. */
@@ -89,9 +98,8 @@ export interface PRRef {
 
 /**
  * Normalized PR data produced from a GraphQL node, in the REST-equivalent shapes
- * the {@link assembleFetchedPR} pipeline consumes. `commitInfo` is always present
- * (the batch fetches it for free) but is only consulted when the status logic
- * needs it.
+ * the {@link assembleFetchedPR} pipeline consumes. `branchHistory` is always
+ * present (the batch fetches it for free).
  */
 export interface NormalizedPRData {
   id: number;
@@ -107,7 +115,7 @@ export interface NormalizedPRData {
   reviewComments: ReviewComment[];
   activityEvents: ActivityEvent[];
   ciStatus: CIStatusResult;
-  commitInfo: CommitInfo;
+  branchHistory: BranchHistory;
 }
 
 /** Outcome of a batched fetch: PRs resolved via GraphQL, plus the URLs that must
@@ -142,20 +150,28 @@ function restUser(actor: GraphQLActor | null): { login: string; type?: string } 
 
 type GraphQLGitActor = { email?: string | null; user: { login: string } | null } | null;
 
+/** A commit and its first parent, as reviews and force-pushes name them. */
+type GraphQLCommitRef = { oid: string; parents: { nodes: Array<{ oid: string }> } } | null;
+
+/** The commit fields the date rules read, on timeline commits and on HEAD. */
+interface GraphQLCommitFields {
+  oid: string;
+  authoredDate: string | null;
+  committedDate: string | null;
+  author: GraphQLGitActor;
+  committer: GraphQLGitActor;
+  /** Up to two parents: a second one marks a merge. */
+  parents?: { nodes: Array<{ oid: string }> };
+}
+
 type GraphQLTimelineNode =
-  | {
-      __typename: 'PullRequestCommit';
-      commit: {
-        authoredDate: string | null;
-        committedDate: string | null;
-        author: GraphQLGitActor;
-        committer: GraphQLGitActor;
-      } | null;
-    }
+  | { __typename: 'PullRequestCommit'; commit: GraphQLCommitFields | null }
   | {
       __typename: 'HeadRefForcePushedEvent' | 'ReviewRequestedEvent' | 'LabeledEvent';
       createdAt: string;
       actor: GraphQLActor | null;
+      /** HeadRefForcePushedEvent only. */
+      beforeCommit?: GraphQLCommitRef;
     };
 
 /** Flatten timeline nodes into activity events (commits yield author and committer). */
@@ -180,6 +196,59 @@ function toActivityEvents(nodes: GraphQLTimelineNode[]): ActivityEvent[] {
   });
 }
 
+function toBranchCommit(c: GraphQLCommitFields): BranchCommit {
+  return {
+    sha: c.oid,
+    isMerge: (c.parents?.nodes.length ?? 0) > 1,
+    authorDate: c.authoredDate,
+    committerDate: c.committedDate,
+    authorLogin: c.author?.user?.login,
+    committerLogin: c.committer?.user?.login,
+    authorEmail: c.author?.email,
+    committerEmail: c.committer?.email,
+    parentSha: c.parents?.nodes[0]?.oid,
+  };
+}
+
+/** Records the first parent of a commit feedback was given on, by SHA. */
+type RecordParent = (commit: GraphQLCommitRef | undefined) => void;
+
+/** The listed force-pushes, oldest first, each recording the parent of the HEAD it replaced. */
+function toForcePushes(events: GraphQLTimelineNode[], recordParent: RecordParent): BranchHistory['forcePushes'] {
+  const forcePushes: NonNullable<BranchHistory['forcePushes']> = [];
+  for (const event of events) {
+    if (event.__typename !== 'HeadRefForcePushedEvent') continue;
+    recordParent(event.beforeCommit);
+    forcePushes.push({ at: event.createdAt, beforeSha: event.beforeCommit?.oid });
+  }
+  return forcePushes;
+}
+
+/** The branch's commits, HEAD last, and what the date rules need to tell a rebase from an amend (#2042, #2135). */
+function toBranchHistory(node: GraphQLPullRequestNode, forcePushes: GraphQLForcePushes): BranchHistory {
+  const head = node.commits.nodes[0]?.commit;
+  const commits: BranchCommit[] = [];
+  const reviewedParents = new Map<string, string>();
+  const recordParent: RecordParent = (commit) => {
+    const parent = commit?.parents.nodes[0]?.oid;
+    if (commit && parent) reviewedParents.set(commit.oid, parent);
+  };
+  for (const review of node.reviews.nodes) recordParent(review.commit);
+  const events = node.timelineItems?.nodes ?? [];
+  for (const event of events) {
+    if (event.__typename === 'PullRequestCommit' && event.commit && event.commit.oid !== head?.oid) {
+      commits.push(toBranchCommit(event.commit));
+    }
+  }
+  if (head) commits.push(toBranchCommit(head));
+  return {
+    commits,
+    reviewedParents,
+    forcePushes: toForcePushes(forcePushes.nodes, recordParent),
+    hasOlderForcePushes: forcePushes.pageInfo?.hasPreviousPage ?? false,
+  };
+}
+
 interface GraphQLCheckRunNode {
   __typename: 'CheckRun';
   name: string;
@@ -198,13 +267,7 @@ interface GraphQLStatusContextNode {
 
 type GraphQLRollupContextNode = GraphQLCheckRunNode | GraphQLStatusContextNode | { __typename: string };
 
-interface GraphQLCommitNode {
-  oid: string;
-  authoredDate: string | null;
-  committedDate: string | null;
-  author: { email?: string | null; user: GraphQLActor | null } | null;
-  committer: GraphQLGitActor;
-  parents?: { nodes: Array<{ oid: string }> };
+interface GraphQLCommitNode extends GraphQLCommitFields {
   status: {
     state: string;
     contexts: Array<{ context: string; state: string; description: string | null }>;
@@ -241,7 +304,8 @@ interface GraphQLPullRequestNode {
       submittedAt: string | null;
       author: GraphQLActor | null;
       authorAssociation?: string | null;
-      commit?: { oid: string; parents: { nodes: Array<{ oid: string }> } } | null;
+      authorCanPushToRepository?: boolean | null;
+      commit?: GraphQLCommitRef;
     }>;
   };
   reviewThreads: {
@@ -266,10 +330,30 @@ interface GraphQLPullRequestNode {
   };
   /** Optional so nodes from older fixtures/producers still normalize. */
   timelineItems?: { nodes: GraphQLTimelineNode[] } | null;
+  /**
+   * The newest {@link FORCE_PUSH_CAP} force-pushes; `hasPreviousPage` says
+   * older ones exist. Null when a field error dropped it from a partial
+   * response, which routes the PR to REST: without it a rewrite would read as
+   * an answer to a comment.
+   */
+  forcePushes: GraphQLForcePushes | null;
+}
+
+interface GraphQLForcePushes {
+  pageInfo: { hasPreviousPage: boolean } | null;
+  nodes: GraphQLTimelineNode[];
 }
 
 /** Shape of the aliased batch response: `{ pr0: { pullRequest }, pr1: { ... }, ... }`. */
 type BatchResponse = Record<string, { pullRequest: GraphQLPullRequestNode | null } | null>;
+
+const COMMIT_FIELDS = `
+        oid
+        authoredDate
+        committedDate
+        author { email user { login } }
+        committer { email user { login } }
+        parents(first: 2) { nodes { oid } }`;
 
 const PR_FIELDS = `
   databaseId
@@ -286,7 +370,7 @@ const PR_FIELDS = `
   }
   reviews(last: ${REVIEWS_CAP}) {
     totalCount
-    nodes { databaseId state body submittedAt author { login __typename } authorAssociation commit { oid parents(first: 1) { nodes { oid } } } }
+    nodes { databaseId state body submittedAt author { login __typename } authorAssociation authorCanPushToRepository commit { oid parents(first: 1) { nodes { oid } } } }
   }
   reviewThreads(last: ${REVIEW_THREADS_CAP}) {
     totalCount
@@ -305,24 +389,24 @@ const PR_FIELDS = `
       }
     }
   }
-  timelineItems(last: ${TIMELINE_CAP}, itemTypes: [PULL_REQUEST_COMMIT, HEAD_REF_FORCE_PUSHED_EVENT, REVIEW_REQUESTED_EVENT, LABELED_EVENT]) {
+  timelineItems(last: ${TIMELINE_CAP}, itemTypes: [PULL_REQUEST_COMMIT, REVIEW_REQUESTED_EVENT, LABELED_EVENT]) {
     nodes {
       __typename
-      ... on PullRequestCommit { commit { authoredDate committedDate author { user { login } } committer { user { login } } } }
-      ... on HeadRefForcePushedEvent { createdAt actor { login __typename } }
+      ... on PullRequestCommit { commit {${COMMIT_FIELDS} } }
       ... on ReviewRequestedEvent { createdAt actor { login __typename } }
       ... on LabeledEvent { createdAt actor { login __typename } }
     }
   }
+  forcePushes: timelineItems(last: ${FORCE_PUSH_CAP}, itemTypes: [HEAD_REF_FORCE_PUSHED_EVENT]) {
+    pageInfo { hasPreviousPage }
+    nodes {
+      __typename
+      ... on HeadRefForcePushedEvent { createdAt actor { login __typename } beforeCommit { oid parents(first: 1) { nodes { oid } } } }
+    }
+  }
   commits(last: 1) {
     nodes {
-      commit {
-        oid
-        authoredDate
-        committedDate
-        author { email user { login } }
-        committer { email user { login } }
-        parents(first: 1) { nodes { oid } }
+      commit {${COMMIT_FIELDS}
         status { state contexts { context state description } }
         statusCheckRollup {
           contexts(first: ${CI_CONTEXTS_CAP}) {
@@ -412,10 +496,16 @@ type NormalizeOutcome = { kind: 'ok'; data: NormalizedPRData } | { kind: 'overfl
 /**
  * Normalize a single GraphQL pull-request node into {@link NormalizedPRData},
  * or signal that it must fall back to REST (`overflow` — a connection cap was
- * hit; `missing` — the node was absent, inaccessible, or lacked a database id).
+ * hit; `missing` — the node was absent, inaccessible, lacked a database id, or
+ * lost its force-push window to a field error).
  */
 export function normalizePRNode(node: GraphQLPullRequestNode | null | undefined): NormalizeOutcome {
   if (!node || node.databaseId == null) return { kind: 'missing' };
+  // The force-pushes decide whether a rewrite answered a comment; without them
+  // (or without the flag that says whether older ones exist) a rebase would
+  // read as an answer. REST lists them all.
+  const { forcePushes } = node;
+  if (!forcePushes?.pageInfo) return { kind: 'missing' };
 
   // Any connection that hit its cap means data is incomplete — REST paginates fully.
   const rollupTotal = node.commits.nodes[0]?.commit?.statusCheckRollup?.contexts.totalCount ?? 0;
@@ -448,6 +538,7 @@ export function normalizePRNode(node: GraphQLPullRequestNode | null | undefined)
       state: r.state,
       id: r.databaseId ?? undefined,
       commit_id: r.commit?.oid ?? null,
+      author_can_push: r.authorCanPushToRepository,
     }));
 
   const reviewComments: ReviewComment[] = node.reviewThreads.nodes.flatMap((thread) =>
@@ -463,24 +554,6 @@ export function normalizePRNode(node: GraphQLPullRequestNode | null | undefined)
   );
 
   const commit = node.commits.nodes[0]?.commit;
-  // The commit the latest change request was made against and its parent: a
-  // head rebased off that parent has not addressed the review (#2042).
-  const reviewedSha = getChangesRequestedCommitSha(reviews);
-  const reviewedCommit = node.reviews.nodes.find((r) => r.commit?.oid === reviewedSha)?.commit;
-  const commitInfo: CommitInfo = {
-    date: commitDateOf({
-      authorDate: commit?.authoredDate,
-      committerDate: commit?.committedDate,
-      authorLogin: commit?.author?.user?.login,
-      committerLogin: commit?.committer?.user?.login,
-      authorEmail: commit?.author?.email,
-      committerEmail: commit?.committer?.email,
-      parentSha: commit?.parents?.nodes[0]?.oid,
-      reviewedParentSha: reviewedCommit?.parents.nodes[0]?.oid,
-      reviewedSha,
-    }),
-    author: commit?.author?.user?.login ?? undefined,
-  };
 
   return {
     kind: 'ok',
@@ -495,11 +568,61 @@ export function normalizePRNode(node: GraphQLPullRequestNode | null | undefined)
       comments,
       reviews,
       reviewComments,
-      activityEvents: toActivityEvents(node.timelineItems?.nodes ?? []),
+      activityEvents: toActivityEvents([...(node.timelineItems?.nodes ?? []), ...forcePushes.nodes]),
       ciStatus: toCIStatus(commit),
-      commitInfo,
+      branchHistory: toBranchHistory(node, forcePushes),
     },
   };
+}
+
+const REVIEW_ACCESS_QUERY = `query reviewPushAccess($owner: String!, $repo: String!, $number: Int!, $after: String) {
+  repository(owner: $owner, name: $repo) {
+    pullRequest(number: $number) {
+      reviews(first: 100, after: $after) {
+        pageInfo { hasNextPage endCursor }
+        nodes { databaseId authorCanPushToRepository }
+      }
+    }
+  }
+}`;
+
+interface ReviewAccessResponse {
+  repository: {
+    pullRequest: {
+      reviews: {
+        pageInfo: { hasNextPage: boolean; endCursor: string | null };
+        nodes: Array<{ databaseId: number | null; authorCanPushToRepository: boolean }>;
+      };
+    } | null;
+  } | null;
+}
+
+/**
+ * Whether each review's author can push to the repository, by review id
+ * (#2192). For PRs enriched through REST, whose reviews do not say. Throws
+ * when GraphQL fails; the caller decides what an unknown answer means.
+ */
+export async function fetchReviewPushAccess(
+  octokit: Octokit,
+  pr: Pick<PRRef, 'owner' | 'repo' | 'number'>,
+): Promise<Map<number, boolean>> {
+  const access = new Map<number, boolean>();
+  let after: string | null = null;
+  do {
+    const response: ReviewAccessResponse = await octokit.graphql<ReviewAccessResponse>(REVIEW_ACCESS_QUERY, {
+      after,
+      owner: pr.owner,
+      repo: pr.repo,
+      number: pr.number,
+    });
+    const reviews = response.repository?.pullRequest?.reviews;
+    if (!reviews) throw new Error('GitHub returned no reviews for the pull request');
+    for (const review of reviews.nodes) {
+      if (review.databaseId !== null) access.set(review.databaseId, review.authorCanPushToRepository);
+    }
+    after = reviews.pageInfo.hasNextPage ? reviews.pageInfo.endCursor : null;
+  } while (after);
+  return access;
 }
 
 /** Split an array into fixed-size chunks. Shared with the engaged-issue lookup. */
@@ -507,18 +630,6 @@ export function chunk<T>(items: T[], size: number): T[][] {
   const out: T[][] = [];
   for (let i = 0; i < items.length; i += size) out.push(items.slice(i, i + size));
   return out;
-}
-
-/**
- * Detect GitHub's primary GraphQL rate limit. Unlike a REST 429/403, an
- * exhausted GraphQL point budget arrives as an HTTP 200 with an
- * `errors[].type === 'RATE_LIMITED'` entry and NO numeric `.status`, so the
- * HTTP-status-based {@link isRateLimitOrAuthError} misses it. Treat it as fatal
- * (rethrow) rather than silently absorbing it into the REST fallback.
- */
-export function isGraphqlRateLimited(err: unknown): boolean {
-  const errors = (err as { errors?: Array<{ type?: string } | null> } | null)?.errors;
-  return Array.isArray(errors) && errors.some((e) => e?.type === 'RATE_LIMITED');
 }
 
 /**

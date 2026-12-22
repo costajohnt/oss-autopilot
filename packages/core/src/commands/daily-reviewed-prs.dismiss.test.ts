@@ -33,8 +33,6 @@ vi.mock('../core/paths.js', async (importOriginal) => {
       if (!fs.existsSync(backupDir)) fs.mkdirSync(backupDir, { recursive: true, mode: 0o700 });
       return backupDir;
     },
-    getLegacyStatePath: () => path.join(dir(), 'legacy-data', 'state.json'),
-    getLegacyBackupDir: () => path.join(dir(), 'legacy-data', 'backups'),
   };
 });
 

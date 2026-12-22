@@ -27,12 +27,17 @@ import {
   isInvalidUserSearchError,
   isRateLimitOrAuthError,
 } from './errors.js';
-import { paginateAllDetailed, type PaginateAllResult } from './pagination.js';
+import { describePartialSearch, paginateAllDetailed, searchAllPages, type PaginateAllResult } from './pagination.js';
 import { debug, warn, timed } from './logger.js';
 import { getHttpCache, cachedRequest } from './http-cache.js';
 
 import { getCIStatus } from './ci-analysis.js';
-import { type ActivityEvent, type ReviewComment, getChangesRequestedCommitSha } from './review-analysis.js';
+import {
+  type ActivityEvent,
+  type ReviewComment,
+  getLatestChangesRequestedDate,
+  getReviewedCommitSha,
+} from './review-analysis.js';
 import type { MergedPRActivity, MergedPRActivityList } from './merged-pr-notes.js';
 import {
   type MergedContributionSearch,
@@ -46,10 +51,11 @@ import {
   fetchReviewedOpenPRs as fetchReviewedOpenPRsImpl,
   fetchReviewedPRActivity as fetchReviewedPRActivityImpl,
 } from './reviewed-prs-fetch.js';
-import { commitDateOf, isOwnRewrite, type CommitDates } from './commit-date.js';
-import { assembleFetchedPR, type CommitInfo } from './pr-assembly.js';
+import type { BranchCommit } from './commit-date.js';
+import { assembleFetchedPR, type AssemblyReview, type BranchHistory } from './pr-assembly.js';
 import {
   batchFetchPRDetails,
+  fetchReviewPushAccess,
   MERGEABLE_RETRY_DELAY_MS,
   PR_FETCH_LOG,
   type PRRef,
@@ -89,6 +95,9 @@ const MODULE = 'pr-monitor';
 
 const MAX_CONCURRENT_REQUESTS = DEFAULT_CONCURRENCY;
 
+/** GitHub's Search API returns at most this many results for one query. */
+const SEARCH_API_RESULT_CAP = 1000;
+
 /** What one repository read gives the daily run; see PRMonitor.fetchRepoMetadata. */
 export interface RepoMetadata {
   stars: number;
@@ -115,14 +124,16 @@ export interface FetchPRsResult {
    *   the authenticated viewer's login before the search runs).
    * - Post-fetch viewer-mismatch guardrail (configured username differs
    *   from the authenticated viewer when the search returned zero PRs).
-   * - Search API 1000-result truncation (#1057 M25).
+   * - A partial open-PR search: the 1000-result cap (#1057 M25), a failed
+   *   later page, or results GitHub flagged incomplete (#2137).
    * - Per-PR comment or review pagination truncation (#1456) — newest entries
    *   dropped, so review-decision / unresponded-comment detection may be incomplete.
    * Callers (daily, dashboard) surface these so users see the signal.
    */
   warnings?: string[];
   /**
-   * Set when the open-PR search hit the Search API's 1000-result cap, so
+   * Set when the open-PR search was partial (the Search API's 1000-result
+   * cap, a failed later page, or results GitHub flagged incomplete, #2137), so
    * `prs` is missing some of the user's open PRs (#1863). Structured twin of
    * the truncation warning above: the daily run's closed-PR status check
    * reads this flag, not the warning text, to decide whether a successor PR
@@ -135,26 +146,6 @@ export interface FetchPRsResult {
 function fulfilledValue<T>(result: PromiseSettledResult<T>): T {
   if (result.status === 'rejected') throw result.reason;
   return result.value;
-}
-
-type RestCommit = Awaited<ReturnType<Octokit['repos']['getCommit']>>['data'];
-
-function firstParentSha(data: RestCommit): string | undefined {
-  return data.parents?.[0]?.sha;
-}
-
-/** The date-rule inputs of a REST `repos.getCommit` response (#1919, #2042). */
-function restCommitDates(data: RestCommit, reviewedSha: string | undefined): CommitDates {
-  return {
-    authorDate: data.commit.author?.date,
-    committerDate: data.commit.committer?.date,
-    authorLogin: data.author?.login,
-    committerLogin: data.committer?.login,
-    authorEmail: data.commit.author?.email,
-    committerEmail: data.commit.committer?.email,
-    parentSha: firstParentSha(data),
-    reviewedSha,
-  };
 }
 
 /**
@@ -257,43 +248,9 @@ export class PRMonitor {
 
     debug('pr-monitor', `Fetching open PRs for @${searchUsername}...`);
 
-    // Search for all open PRs authored by the user with pagination
-    let page = 1;
-    const perPage = 100;
-
-    let firstPage: Awaited<ReturnType<typeof this.octokit.search.issuesAndPullRequests>>;
-    try {
-      firstPage = await this.octokit.search.issuesAndPullRequests({
-        q: `is:pr is:open is:public author:${searchUsername}`,
-        sort: 'updated',
-        order: 'desc',
-        per_page: perPage,
-        page: 1,
-      });
-    } catch (err) {
-      // Rewrite the Search API's "users do not exist" 422 into an actionable
-      // ConfigurationError naming the configured username (#1323). The raw
-      // Octokit message ("Validation Failed: ...") gives the user no signal
-      // that the cause is local config rather than a transient GitHub issue.
-      if (isInvalidUserSearchError(err)) {
-        throw new ConfigurationError(
-          `Configured GitHub username "${searchUsername}" was not found on GitHub. ` +
-            `Run \`/setup-oss\` to reconfigure, or edit \`config.githubUsername\` in ` +
-            `\`~/.oss-autopilot/state.json\` directly.`,
-        );
-      }
-      throw err;
-    }
-
-    const allItems: typeof firstPage.data.items = [];
-    allItems.push(...firstPage.data.items);
-    const totalCount = firstPage.data.total_count;
+    const search = await this.searchOpenPRs(searchUsername);
+    const { items: allItems, totalCount } = search;
     debug(MODULE, `Found ${totalCount} open PRs`);
-
-    // Fetch remaining pages if needed (GitHub search API returns max 1000 results)
-    const SEARCH_API_RESULT_CAP = 1000;
-    const MAX_PAGES = Math.ceil(SEARCH_API_RESULT_CAP / perPage); // 10 pages at per_page=100
-    const totalPages = Math.min(Math.ceil(totalCount / perPage), MAX_PAGES);
 
     // Guardrail: if the Search API returned zero PRs, cross-check the
     // configured username against the authenticated viewer. This catches
@@ -323,26 +280,16 @@ export class PRMonitor {
       }
     }
 
-    const searchTruncated = totalCount > SEARCH_API_RESULT_CAP;
-    if (searchTruncated) {
-      warnings.push(
-        `GitHub Search API returned ${totalCount} PRs for @${searchUsername}, ` +
-          `but results are capped at ${SEARCH_API_RESULT_CAP}. ` +
-          `Showing the ${SEARCH_API_RESULT_CAP} most recently updated PRs.`,
-      );
-      warn(MODULE, warnings[warnings.length - 1]);
-    }
-
-    while (page < totalPages) {
-      page++;
-      const nextPage = await this.octokit.search.issuesAndPullRequests({
-        q: `is:pr is:open is:public author:${searchUsername}`,
-        sort: 'updated',
-        order: 'desc',
-        per_page: perPage,
-        page,
-      });
-      allItems.push(...nextPage.data.items);
+    if (search.truncated) {
+      const message =
+        totalCount > SEARCH_API_RESULT_CAP && !search.failure && !search.incomplete
+          ? `GitHub Search API returned ${totalCount} PRs for @${searchUsername}, ` +
+            `but results are capped at ${SEARCH_API_RESULT_CAP}. ` +
+            `Showing the ${SEARCH_API_RESULT_CAP} most recently updated PRs.`
+          : `The search for open PRs by @${searchUsername} is partial: ${describePartialSearch(search)}. ` +
+            `Some open PRs may be missing this run.`;
+      warnings.push(message);
+      warn(MODULE, message);
     }
 
     // Filter items to only PRs worth fetching
@@ -381,9 +328,9 @@ export class PRMonitor {
     }
 
     // Enrich PRs. The batched GraphQL path (separate 5000-point/hr bucket) handles
-    // the common case in a handful of ~1-point queries; anything it can't resolve
-    // (connection cap overflow, missing node, GraphQL outage) falls back to the
-    // per-PR REST path via the worker pool.
+    // the common case in a handful of queries, each a few points (a 10-PR batch
+    // measured 16); anything it can't resolve (connection cap overflow, missing
+    // node, GraphQL outage) falls back to the per-PR REST path via the worker pool.
     await timed('pr-monitor', `${PR_FETCH_LOG.fetchDetails} ${refs.length} PRs`, async () => {
       let batch: BatchPRResult;
       try {
@@ -437,8 +384,40 @@ export class PRMonitor {
       prs,
       failures,
       ...(warnings.length > 0 && { warnings }),
-      ...(searchTruncated && { searchTruncated: true as const }),
+      ...(search.truncated && { searchTruncated: true as const }),
     };
+  }
+
+  /** Search for all open PRs `username` authored, up to the Search API's result cap. */
+  private async searchOpenPRs(username: string) {
+    const perPage = 100;
+    try {
+      return await searchAllPages(
+        (page) =>
+          this.octokit.search.issuesAndPullRequests({
+            page,
+            q: `is:pr is:open is:public author:${username}`,
+            sort: 'updated',
+            order: 'desc',
+            per_page: perPage,
+          }),
+        SEARCH_API_RESULT_CAP / perPage,
+        perPage,
+      );
+    } catch (err) {
+      // Rewrite the Search API's "users do not exist" 422 into an actionable
+      // ConfigurationError naming the configured username (#1323). The raw
+      // Octokit message ("Validation Failed: ...") gives the user no signal
+      // that the cause is local config rather than a transient GitHub issue.
+      if (isInvalidUserSearchError(err)) {
+        throw new ConfigurationError(
+          `Configured GitHub username "${username}" was not found on GitHub. ` +
+            `Run \`/setup-oss\` to reconfigure, or edit \`config.githubUsername\` in ` +
+            `\`~/.oss-autopilot/state.json\` directly.`,
+        );
+      }
+      throw err;
+    }
   }
 
   /**
@@ -520,7 +499,7 @@ export class PRMonitor {
     }
 
     const ghPR = prResponse.data;
-    const reviews = reviewsResult.items;
+    const reviews = await this.withPushAccess({ owner, repo, number }, reviewsResult.items, warnings);
 
     // GitHub computes mergeability lazily: the first `pulls.get` starts the job
     // and can answer null. Ask once more after a short delay (#1915).
@@ -535,19 +514,11 @@ export class PRMonitor {
         warn(MODULE, `Mergeability re-query failed for ${owner}/${repo}#${number}: ${errorMessage(err)}`);
       }
     }
-    const activityEvents = await this.fetchActivityEvents(owner, repo, number);
+    const { activityEvents, ...branch } = await this.fetchActivity(owner, repo, number);
 
     const ciStatus = await getCIStatus(this.octokit, owner, repo, ghPR.head.sha);
 
-    // The commit date is only consulted (and only fetched) when the PR has an
-    // unresponded maintainer comment or a changes-requested review — the shared
-    // pipeline decides via `needCommitDate` and invokes this thunk lazily.
-    // A PR with a status override is the exception: override auto-clear keys
-    // on the commit date (#1713), so fetch it up front for those PRs only.
-    const reviewedSha = getChangesRequestedCommitSha(reviews);
-    const commitInfo = findRefKey(config.statusOverrides, prUrl)
-      ? await this.fetchCommitInfo(owner, repo, ghPR.head.sha, reviewedSha)
-      : () => this.fetchCommitInfo(owner, repo, ghPR.head.sha, reviewedSha);
+    const changesRequestedSha = getReviewedCommitSha(reviews, getLatestChangesRequestedDate(reviews));
     return assembleFetchedPR(
       {
         prUrl,
@@ -565,10 +536,41 @@ export class PRMonitor {
         reviewComments,
         activityEvents,
         ciStatus,
+        hasStatusOverride: findRefKey(config.statusOverrides, prUrl) !== undefined,
       },
       config,
-      commitInfo,
+      // Commit dates are only consulted (and only fetched) when the PR has an
+      // unresponded maintainer comment, a changes-requested review or a status
+      // override: the shared pipeline decides and invokes this lazily.
+      (commentSha) =>
+        this.fetchBranchHistory({ owner, repo, ...branch, headSha: ghPR.head.sha }, [changesRequestedSha, commentSha]),
     );
+  }
+
+  /**
+   * REST reviews with `author_can_push` filled in from GraphQL (#2192), asked
+   * only when a review holds a verdict. When GraphQL cannot answer (this path
+   * also serves its outages and rate limits) the field stays unset, every
+   * verdict counts, and the run's warnings say so.
+   */
+  private async withPushAccess(
+    pr: { owner: string; repo: string; number: number },
+    reviews: AssemblyReview[],
+    warnings?: string[],
+  ): Promise<AssemblyReview[]> {
+    const hasVerdict = reviews.some((r) => r.state === 'APPROVED' || r.state === 'CHANGES_REQUESTED');
+    if (!hasVerdict || typeof this.octokit.graphql !== 'function') return reviews;
+    try {
+      const access = await fetchReviewPushAccess(this.octokit, pr);
+      return reviews.map((r) => ({ ...r, author_can_push: r.id === undefined ? undefined : access.get(r.id) }));
+    } catch (err) {
+      const message =
+        `Could not read which reviewers of ${pr.owner}/${pr.repo}#${pr.number} have write access; ` +
+        `its review decision counts all of them: ${errorMessage(err)}`;
+      warnings?.push(message);
+      warn(MODULE, message);
+      return reviews;
+    }
   }
 
   /**
@@ -587,11 +589,16 @@ export class PRMonitor {
   /**
    * REST counterpart of the GraphQL `timelineItems` selection: commits (author
    * and committer) plus force-push / review-request / label events, used for
-   * the maintainer-activity dormancy clock. Non-critical: rate-limit and auth
-   * errors propagate, anything else degrades to no events (comments and
-   * reviews still drive the clock).
+   * the maintainer-activity dormancy clock, and the commits themselves, used
+   * to tell whether feedback was addressed (#2135). Non-critical: rate-limit
+   * and auth errors propagate, anything else degrades to none (comments and
+   * reviews still drive the clock, and HEAD is fetched on its own).
    */
-  private async fetchActivityEvents(owner: string, repo: string, number: number): Promise<ActivityEvent[]> {
+  private async fetchActivity(
+    owner: string,
+    repo: string,
+    number: number,
+  ): Promise<{ activityEvents: ActivityEvent[]; branchCommits: BranchCommit[]; forcePushes: Array<{ at: string }> }> {
     try {
       const [timeline, commits] = await Promise.all([
         paginateAllDetailed((page) =>
@@ -601,39 +608,59 @@ export class PRMonitor {
           this.octokit.pulls.listCommits({ owner, repo, page, pull_number: number, per_page: 100 }),
         ),
       ]);
-      return restActivityEvents(timeline.items, commits.items);
+      return {
+        activityEvents: restActivityEvents(timeline.items, commits.items),
+        branchCommits: commits.items.map((commit) => restBranchCommit(commit)),
+        forcePushes: restForcePushes(timeline.items),
+      };
     } catch (err) {
       if (isRateLimitOrAuthError(err)) throw err;
       warn(MODULE, `Failed to fetch timeline for ${owner}/${repo}#${number}: ${errorMessage(err)}`);
-      return [];
+      return { activityEvents: [], branchCommits: [], forcePushes: [] };
     }
   }
 
   /**
-   * Fetch the HEAD commit's date (see {@link commitDateOf}) and author login via REST `repos.getCommit`.
+   * The branch's commits with HEAD last, and the first parent of each commit
+   * in `reviewedShas` that is no longer on the branch: it was rewritten away,
+   * and its parent tells a rebase from an amend (#2042). HEAD is fetched on
+   * its own only when the commit list does not hold it (the list failed, or
+   * GitHub's 250-commit cap cut it off). Undefined when no commit is known.
+   */
+  private async fetchBranchHistory(
+    branch: {
+      owner: string;
+      repo: string;
+      branchCommits: BranchCommit[];
+      forcePushes: Array<{ at: string }>;
+      headSha: string;
+    },
+    reviewedShas: Array<string | undefined>,
+  ): Promise<BranchHistory | undefined> {
+    const { owner, repo, branchCommits, forcePushes, headSha } = branch;
+    const head = branchCommits.find((c) => c.sha === headSha) ?? (await this.fetchHeadCommit(owner, repo, headSha));
+    const commits = head ? [...branchCommits.filter((c) => c !== head), head] : branchCommits;
+    if (commits.length === 0) return undefined;
+    const reviewedParents = new Map<string, string>();
+    const distinctShas = new Set(reviewedShas);
+    for (const sha of distinctShas) {
+      if (!sha || commits.some((c) => c.sha === sha)) continue;
+      const parentSha = await this.fetchFirstParentSha(owner, repo, sha);
+      if (parentSha) reviewedParents.set(sha, parentSha);
+    }
+    return { commits, reviewedParents, forcePushes };
+  }
+
+  /**
+   * Fetch the HEAD commit via REST `repos.getCommit`.
    * Rate-limit errors propagate (silently swallowing them produces misleading
    * status, e.g. needs_changes when changes were addressed) (#469); other
    * failures degrade to `undefined` so the PR is still returned.
    */
-  private async fetchCommitInfo(
-    owner: string,
-    repo: string,
-    sha: string,
-    reviewedSha?: string,
-  ): Promise<CommitInfo | undefined> {
+  private async fetchHeadCommit(owner: string, repo: string, sha: string): Promise<BranchCommit | undefined> {
     try {
       const res = await this.octokit.repos.getCommit({ owner, repo, ref: sha });
-      const dates = restCommitDates(res.data, reviewedSha);
-      // The reviewed commit's parent only matters for the author's own rewrite
-      // of a commit other than the reviewed one, so fetch it only then.
-      if (reviewedSha && reviewedSha !== sha && isOwnRewrite(dates)) {
-        dates.reviewedParentSha = await this.fetchFirstParentSha(owner, repo, reviewedSha);
-      }
-      return {
-        date: commitDateOf(dates),
-        // GitHub user login of the commit author (may differ from git author)
-        author: res.data.author?.login,
-      };
+      return { ...restBranchCommit(res.data), sha };
     } catch (err) {
       const status = getHttpStatusCode(err);
       if (status === 429) throw err;
@@ -657,7 +684,7 @@ export class PRMonitor {
   private async fetchFirstParentSha(owner: string, repo: string, sha: string): Promise<string | undefined> {
     try {
       const res = await this.octokit.repos.getCommit({ owner, repo, ref: sha });
-      return firstParentSha(res.data);
+      return res.data.parents?.[0]?.sha;
     } catch (err) {
       if (isRateLimitOrAuthError(err)) throw err;
       warn(MODULE, `Failed to fetch reviewed commit ${owner}/${repo}@${sha.slice(0, 7)}: ${errorMessage(err)}`);
@@ -667,8 +694,8 @@ export class PRMonitor {
 
   /**
    * Assemble a {@link FetchedPR} from GraphQL-batched {@link NormalizedPRData}.
-   * No network calls: the batch already carries the commit info, so it is
-   * passed directly and always recorded on the PR.
+   * No network calls: the batch already carries the branch history, so it is
+   * passed directly and HEAD's date is always recorded on the PR.
    */
   private assembleFromNormalized(ref: PRRef, data: NormalizedPRData): Promise<FetchedPR> {
     const config = this.stateManager.getState().config;
@@ -691,7 +718,7 @@ export class PRMonitor {
         ciStatus: data.ciStatus,
       },
       config,
-      data.commitInfo,
+      data.branchHistory,
     );
   }
 
@@ -981,7 +1008,32 @@ interface RestTimelineEvent {
 interface RestPRCommit {
   author?: { login?: string; type?: string } | null;
   committer?: { login?: string; type?: string } | null;
-  commit: { author?: { date?: string } | null; committer?: { date?: string } | null };
+  commit: {
+    author?: { date?: string; email?: string } | null;
+    committer?: { date?: string; email?: string } | null;
+  };
+  sha?: string;
+  parents?: Array<{ sha: string }>;
+}
+
+/** When the branch was force-pushed. REST names no replaced HEAD, unlike GraphQL's `beforeCommit`. */
+function restForcePushes(timeline: RestTimelineEvent[]): Array<{ at: string }> {
+  return timeline.flatMap((e) => (e.event === 'head_ref_force_pushed' && e.created_at ? [{ at: e.created_at }] : []));
+}
+
+/** Map a REST commit into a {@link BranchCommit} (mirrors the GraphQL mapping). */
+function restBranchCommit(c: RestPRCommit): BranchCommit {
+  return {
+    sha: c.sha,
+    isMerge: (c.parents?.length ?? 0) > 1,
+    authorDate: c.commit.author?.date,
+    committerDate: c.commit.committer?.date,
+    authorLogin: c.author?.login,
+    committerLogin: c.committer?.login,
+    authorEmail: c.commit.author?.email,
+    committerEmail: c.commit.committer?.email,
+    parentSha: c.parents?.[0]?.sha,
+  };
 }
 
 /** Map REST timeline events and PR commits into {@link ActivityEvent}s (mirrors the GraphQL mapping). */

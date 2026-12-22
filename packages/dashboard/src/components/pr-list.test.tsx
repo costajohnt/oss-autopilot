@@ -86,6 +86,19 @@ describe('PRList', () => {
     expect(onSelect).toHaveBeenCalledWith('https://github.com/o/r/pull/1');
   });
 
+  it('leaves Enter on the GitHub link to the link instead of opening the panel (#2152)', () => {
+    const onSelect = vi.fn();
+    const prs = [makePR({ url: 'https://github.com/o/r/pull/1', status: 'needs_addressing', number: 1 })];
+    const { container } = renderPRList({ prs, onSelect });
+    const link = container.querySelector('.pr-row-id') as HTMLAnchorElement;
+
+    const enter = new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true });
+    link.dispatchEvent(enter);
+
+    expect(onSelect).not.toHaveBeenCalled();
+    expect(enter.defaultPrevented).toBe(false);
+  });
+
   it('PR rows respond to Space key', () => {
     const onSelect = vi.fn();
     const prs = [makePR({ url: 'https://github.com/o/r/pull/1', status: 'needs_addressing', number: 1 })];

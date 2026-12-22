@@ -31,8 +31,8 @@ export type SettableVia = 'setup' | 'config' | 'both' | 'auto';
  *     (a value set by the user skips the foreign-checkout check) or rewrites.
  *   - `command`: a value a later workflow runs as a command.
  *   - `safeguard`: a setting that stops the tool from acting (the AI-policy
- *     ban list, the pacing caps, the forks fork-prune keeps); removing a ban or
- *     keepForks entry, or raising or clearing a cap, lifts a limit.
+ *     ban list, the pacing caps, the forks fork-prune keeps, the excluded repos
+ *     and orgs); removing an entry, or raising or clearing a cap, lifts a limit.
  */
 export type ConfigTrust = 'preference' | 'path' | 'command' | 'safeguard';
 
@@ -118,9 +118,10 @@ export const CONFIG_KEY_REGISTRY: readonly ConfigKeyDef[] = [
   },
   {
     key: 'approachingDays',
-    description: 'Alias for approachingDormantDays: days before dormancy threshold at which to warn.',
+    description:
+      'Alias for approachingDormantDays: days of inactivity after which a PR is flagged as approaching dormant (with dormantDays=30, 25 warns 5 days before).',
     settableVia: 'setup',
-    valueHint: 'positive integer',
+    valueHint: 'positive integer below dormantDays',
     trust: 'preference',
   },
 
@@ -187,7 +188,7 @@ export const CONFIG_KEY_REGISTRY: readonly ConfigKeyDef[] = [
     key: 'minRepoScoreThreshold',
     description: 'Minimum repo maintainer-health score required for discovery (0–10).',
     settableVia: 'setup',
-    valueHint: 'non-negative integer',
+    valueHint: 'integer from 0 to 10',
     trust: 'preference',
   },
   {
@@ -210,6 +211,14 @@ export const CONFIG_KEY_REGISTRY: readonly ConfigKeyDef[] = [
       'GitHub orgs whose PRs are not tracked (e.g. work repos). Discovery is unaffected (whole-list replace).',
     settableVia: 'setup',
     valueHint: 'comma-separated list',
+    trust: 'preference',
+  },
+  {
+    key: 'botAccounts',
+    description:
+      'Automation accounts to treat as bots on top of the built-in rules; their comments and reviews never count as maintainer activity (whole-list replace).',
+    settableVia: 'setup',
+    valueHint: 'comma-separated list of GitHub logins',
     trust: 'preference',
   },
   {
@@ -293,6 +302,20 @@ export const CONFIG_KEY_REGISTRY: readonly ConfigKeyDef[] = [
     trust: 'preference',
   },
   {
+    key: 'remove-exclude-repo',
+    description: 'Remove a repo from the excluded repos, so discovery can show it again.',
+    settableVia: 'config',
+    valueHint: 'owner/repo (must already be present)',
+    trust: 'safeguard',
+  },
+  {
+    key: 'remove-exclude-org',
+    description: 'Remove an org from the excluded orgs, so discovery can show it again.',
+    settableVia: 'config',
+    valueHint: 'org name (must already be present)',
+    trust: 'safeguard',
+  },
+  {
     key: 'add-avoid-repo',
     description: 'Append a repo (owner/repo) to the soft-downrank avoid list.',
     settableVia: 'config',
@@ -354,16 +377,17 @@ export const CONFIG_KEY_REGISTRY: readonly ConfigKeyDef[] = [
   },
   {
     key: 'diffToolCustomCommand',
-    description: 'Shell command template used when diffTool=custom.',
+    description: 'Shell command run when diffTool=custom; the repo path is appended as its last argument.',
     settableVia: 'both',
-    valueHint: 'shell command with {old}/{new} placeholders',
+    valueHint: 'shell command (no placeholders; the repo path is appended)',
     trust: 'command',
   },
 
   // ── Behavior ─────────────────────────────────────────────────────────
   {
     key: 'squashByDefault',
-    description: 'Default merge strategy — squash-merge, prompt, or standard merge.',
+    description:
+      'Squash your local commits into one before the branch is pushed and the PR opened: true, false, or ask each time.',
     settableVia: 'setup',
     valueHint: 'true|false|ask',
     trust: 'preference',

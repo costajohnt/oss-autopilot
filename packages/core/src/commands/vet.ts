@@ -4,7 +4,7 @@
  */
 
 import { adaptScoutLinkedPR, buildCandidateLinkedPR, createAutopilotScout } from './scout-bridge.js';
-import { type VetOutput } from '../formatters/json.js';
+import { type VerificationSummary, type VetOutput } from '../formatters/json.js';
 import { ISSUE_URL_PATTERN, validateGitHubUrl, validateUrl } from './validation.js';
 import { gradeFromCandidate, reconcileRecommendation } from '../core/issue-grading.js';
 import { repoCapField } from '../core/repo-cap.js';
@@ -12,9 +12,10 @@ import {
   banNote,
   derivePolicy,
   effectivePolicy,
-  linkedPolicyDocs,
+  policyDocsToRead,
   policyField,
   quote,
+  readingToKeep,
   storedPolicy,
   type PolicyDoc,
   type RepoPolicy,
@@ -38,6 +39,7 @@ import {
   errorMessage,
   warn,
   workClaimVetFields,
+  type IssueVerification,
   type PickSnapshot,
 } from '../core/index.js';
 
@@ -105,13 +107,64 @@ export async function runVet(options: VetOptions): Promise<VetOutput> {
     return { ...output, ...claimed, reasonsToSkip: [...output.reasonsToSkip, ...claimed.reasonsToSkip] };
   }
 
-  const pick = await pickFor(output);
-  return { ...output, ...(await persistPickSnapshots(getStateManager(), pick ? [pick] : [])) };
+  const checked = await verify(output);
+  const verified = { ...output, ...verificationFields(output, checked) };
+  const pick = pickFor(verified, checked.verification);
+  return { ...verified, ...(await persistPickSnapshots(getStateManager(), pick ? [pick] : [])) };
+}
+
+/** The verdict and the facts behind it, projected from the full {@link IssueVerification}. */
+export function toVerificationSummary(v: IssueVerification): VerificationSummary {
+  return {
+    verdict: v.verdict,
+    verdictReason: v.verdictReason,
+    state: v.state,
+    stateReason: v.stateReason,
+    assignees: v.assignees,
+    linkedPRs: v.linkedPRs,
+  };
+}
+
+/** The verify-issue check. A failure never fails the vet: it is warned about and returned. */
+async function verify(output: VetOutput): Promise<{ verification?: IssueVerification; verifyError?: string }> {
+  const { repo, number, url } = output.issue;
+  const [owner, name] = repo.split('/', 2);
+  try {
+    const octokit = getOctokit(requireGitHubToken());
+    return { verification: await fetchIssueVerification(octokit, { repo: name, owner, number }) };
+  } catch (error) {
+    const verifyError = errorMessage(error);
+    warn('vet', `Could not verify ${url}: ${verifyError}`);
+    return { verifyError };
+  }
+}
+
+/** The recommendation when the verify-issue check failed: nobody knows the issue is free, so never an approve. */
+export function unverifiedRecommendation(recommendation: VetOutput['recommendation']): VetOutput['recommendation'] {
+  return recommendation === 'approve' ? 'needs_review' : recommendation;
+}
+
+/** What the verify-issue check adds to the output; a ruled-out issue becomes a skip, as in vet-list (#2166). */
+function verificationFields(
+  output: VetOutput,
+  { verification, verifyError }: Awaited<ReturnType<typeof verify>>,
+): Partial<VetOutput> {
+  if (!verification) return { verifyError, recommendation: unverifiedRecommendation(output.recommendation) };
+  const summary = { verification: toVerificationSummary(verification) };
+  if (!RULED_OUT_VERDICTS.has(verification.verdict)) return summary;
+  return {
+    ...summary,
+    recommendation: 'skip',
+    reasonsToSkip: [...output.reasonsToSkip, verification.verdictReason],
+  };
 }
 
 const BANNED_REASON = 'repo policy: the project does not accept AI-assisted contributions';
 const HUMAN_ATTESTATION_REASON =
   'repo policy: contributors must personally test, review or explain their change (human in the loop); take it only if you will do that yourself';
+/** What to do about a phrase scout's keyword scan matched (#2131), or a ban beside a permission. */
+const cautionReason = (repo: string): string =>
+  `repo policy: the docs have a phrase that may restrict AI-assisted work; read it in context, then record the policy with \`oss-autopilot policy set --repo ${repo} --ai-policy <value>\``;
 /** Linked docs are cut to this many characters before the parsers read them. */
 const LINKED_DOC_MAX_CHARS = 100_000;
 
@@ -136,6 +189,10 @@ export function publicVettingResult(result: ScoutCandidate['vettingResult']): Sc
  * CONTRIBUTING text and `extraDocs` through the policy parsers, plus scout's own
  * anti-LLM scan (which also reads README and CODE_OF_CONDUCT). Null when vet
  * read nothing or the scan result is missing.
+ *
+ * Scout's scan looks for bare phrases ("do not use ai to"), so a match is
+ * recorded as a caution to review and never as a ban (#2131): only a sentence
+ * the policy parsers read as one is.
  */
 export function vetPolicy(candidate: ScoutCandidate, extraDocs: readonly PolicyDoc[] = []): RepoPolicy | null {
   const guidelines = candidate.vettingResult.contributionGuidelines;
@@ -149,7 +206,7 @@ export function vetPolicy(candidate: ScoutCandidate, extraDocs: readonly PolicyD
   if (guidelines?.claRequired) policy.cla = 'required';
   if (!scan.matched || policy.aiPolicy === 'banned') return policy;
   const line = { file: scan.sourceFile ?? 'repo docs', quotedLine: quote(scan.matchedKeywords.join(', ')) };
-  return { ...policy, aiPolicy: 'banned', source: [line, ...policy.source].slice(0, 10) };
+  return { ...policy, aiPolicyCaution: true, source: [line, ...policy.source].slice(0, 10) };
 }
 
 type Octokit = ReturnType<typeof getOctokit>;
@@ -193,11 +250,12 @@ interface ExtraDocs {
 }
 
 /**
- * The PR template and the README-linked docs. A failed read leaves its doc out
+ * The PR templates, the AI policy (`contributing` is the text of CONTRIBUTING,
+ * which may link to it) and the README-linked docs. A failed read leaves its doc out
  * and marks the set incomplete. Only the template read throws, and only on a
  * rate-limit or auth error (`fetchPRTemplate`).
  */
-export async function readExtraDocs(repoSlug: string): Promise<ExtraDocs> {
+export async function readExtraDocs(repoSlug: string, contributing = ''): Promise<ExtraDocs> {
   const { owner, repo } = splitRepo(repoSlug);
   const octokit = getOctokit(requireGitHubToken());
   const [template, readme] = await Promise.all([
@@ -205,14 +263,13 @@ export async function readExtraDocs(repoSlug: string): Promise<ExtraDocs> {
     readmeText(octokit, owner, repo),
   ]);
   const linked = await Promise.all(
-    linkedPolicyDocs(readme ?? '', repoSlug).map(async (file) => ({
+    policyDocsToRead(readme ?? '', contributing, repoSlug).map(async (file) => ({
       file,
       content: await docText(octokit, owner, repo, file),
     })),
   );
-  const templateDoc =
-    template.template && template.source ? [{ file: template.source, content: template.template }] : [];
-  const docs = [...templateDoc, ...linked]
+  const templateDocs = template.templates.map((t) => ({ file: t.source, content: t.template }));
+  const docs = [...templateDocs, ...linked]
     .filter((d): d is PolicyDoc => d.content !== null)
     .map((d) => ({ file: d.file, content: d.content.slice(0, LINKED_DOC_MAX_CHARS) }));
   const isComplete = template.error === undefined && readme !== null && linked.every((d) => d.content !== null);
@@ -220,14 +277,14 @@ export async function readExtraDocs(repoSlug: string): Promise<ExtraDocs> {
 }
 
 /**
- * Docs beyond scout's CONTRIBUTING: the PR template and up to two
- * contribution-guide docs the README links to in the same repo. At most 7 REST
- * reads (README, up to 4 template paths, 2 linked docs). Best effort: a failed
+ * Docs beyond scout's CONTRIBUTING: the PR template and up to two of the AI
+ * policy and the contribution guides in the same repo. At most 4 reads
+ * (README, the templates, 2 docs). Best effort: a failed
  * read leaves docs out and never fails the vet.
  */
-async function extraPolicyDocs(repoSlug: string): Promise<ExtraDocs> {
+async function extraPolicyDocs(repoSlug: string, contributing: string | undefined): Promise<ExtraDocs> {
   try {
-    return await readExtraDocs(repoSlug);
+    return await readExtraDocs(repoSlug, contributing);
   } catch (error) {
     warn('vet', `Could not read the PR template and linked docs of ${repoSlug}: ${errorMessage(error)}`);
     return { docs: [], complete: false };
@@ -240,12 +297,12 @@ async function extraPolicyDocs(repoSlug: string): Promise<ExtraDocs> {
  */
 async function recordedPolicyFields(candidate: ScoutCandidate): Promise<Partial<VetOutput>> {
   const repo = candidate.issue.repo;
-  const extra = await extraPolicyDocs(repo);
+  const extra = await extraPolicyDocs(repo, candidate.vettingResult.contributionGuidelines?.rawContent);
   const derived = vetPolicy(candidate, extra.docs);
   if (derived) await recordVetPolicies([{ repo, policy: derived }], { fillOnly: !extra.complete });
-  // Show what was kept: a partial reading does not override a stored record unless it is a ban.
-  const isKept = extra.complete || derived?.aiPolicy === 'banned' || !storedPolicy(getStateManager().getState(), repo);
-  return policyFields(candidate, isKept ? derived : null);
+  // Show what was kept: a partial reading adds only a ban or a caution to a stored record.
+  const stored = storedPolicy(getStateManager().getState(), repo);
+  return policyFields(candidate, derived && readingToKeep(stored, derived, !extra.complete));
 }
 
 /** The policy that applies to the candidate's repo, with `derived` as the fresh reading; a ban makes the issue a skip. */
@@ -253,8 +310,12 @@ export function policyFields(candidate: ScoutCandidate, derived: RepoPolicy | nu
   const repo = candidate.issue.repo;
   const policy = effectivePolicy(getStateManager().getState(), repo, derived ?? undefined);
   if (policy?.aiPolicy !== 'banned') {
-    if (!policy?.humanAttestation) return policyField(policy);
-    return { ...policyField(policy), reasonsToSkip: [...candidate.reasonsToSkip, HUMAN_ATTESTATION_REASON] };
+    const reasons = [
+      ...(policy?.aiPolicyCaution ? [cautionReason(repo)] : []),
+      ...(policy?.humanAttestation ? [HUMAN_ATTESTATION_REASON] : []),
+    ];
+    if (reasons.length === 0) return policyField(policy);
+    return { ...policyField(policy), reasonsToSkip: [...candidate.reasonsToSkip, ...reasons] };
   }
   // One ban reason: scout's when its scan matched (then ours only adds how to lift it), else ours.
   const note = banNote(policy, repo);
@@ -265,21 +326,13 @@ export function policyFields(candidate: ScoutCandidate, derived: RepoPolicy | nu
 }
 
 /**
- * The pick to record for this vet. One verify GraphQL call supplies the issue
- * author, comment count and competing PRs, and applies vet-list's rule: no pick
- * for a closed, taken or own-PR issue (scout's first-linked-PR check can miss these). A failed verify never fails the vet:
- * the pick then falls back to scout's facts.
+ * The pick to record for this vet. The verification supplies the issue author,
+ * comment count and competing PRs, and applies vet-list's rule: no pick for a
+ * closed, taken or own-PR issue (scout's first-linked-PR check can miss these).
+ * Without one, the pick falls back to scout's facts.
  */
-async function pickFor(output: VetOutput): Promise<PickSnapshot | undefined> {
-  if (output.linkedPRClassification?.startsWith('user_')) return undefined;
-  const { repo, number, url } = output.issue;
-  const [owner, name] = repo.split('/', 2);
-  let verification: Awaited<ReturnType<typeof fetchIssueVerification>> | undefined;
-  try {
-    verification = await fetchIssueVerification(getOctokit(requireGitHubToken()), { repo: name, owner, number });
-  } catch (error) {
-    warn('vet', `Could not verify ${url} for pick traits: ${errorMessage(error)}`);
-  }
+function pickFor(output: VetOutput, verification: IssueVerification | undefined): PickSnapshot | undefined {
+  const { repo } = output.issue;
   if (verification && RULED_OUT_VERDICTS.has(verification.verdict)) return undefined;
   return pickSnapshotFromVet(output, 'vet', {
     ...(verification && traitsFromVerification(verification)),

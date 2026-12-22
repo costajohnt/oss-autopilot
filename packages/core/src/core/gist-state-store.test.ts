@@ -9,7 +9,6 @@ import * as os from 'node:os';
 import { GistStateStore, GIST_DESCRIPTION, STATE_FILE_NAME, type OctokitLike } from './gist-state-store.js';
 import { AgentStateSchema } from './state-schema.js';
 import {
-  GistConcurrencyError,
   GistCorruptError,
   GistDiscoveryError,
   GistFileSizeError,
@@ -133,6 +132,11 @@ function failAllGistCalls(octokit: MockOctokit): void {
   octokit.gists.get.mockRejectedValue(new Error('Network error'));
   octokit.gists.list.mockRejectedValue(new Error('Network error'));
   octokit.gists.create.mockRejectedValue(new Error('Network error'));
+}
+
+/** A state.json left behind when the machine switched to the Gist: older than any cache. */
+function olderLocalState() {
+  return { ...createFreshState(), lastRunAt: '2024-01-01T00:00:00.000Z' };
 }
 
 /** Names of the `.rejected-<ts>` copies preserved in `dir`. */
@@ -471,8 +475,8 @@ describe('GistStateStore', () => {
       const result = await store.bootstrap();
 
       expect(result.created).toBe(true);
-      // 1 preflight + 2 search pages
-      expect(octokit.gists.list).toHaveBeenCalledTimes(3);
+      // 1 preflight + 2 search pages + the check for a Gist created at the same time
+      expect(octokit.gists.list).toHaveBeenCalledTimes(4);
     });
 
     it('names a public match in the window error without advising to delete it', async () => {
@@ -504,6 +508,17 @@ describe('GistStateStore', () => {
       const result = await store.bootstrap();
 
       expect(result.gistId).toBe('state-old');
+
+      // Created in the same second: every machine has to pick the same one, whatever the list order.
+      const twins = ['twin-b', 'twin-a', 'twin-c'].map((id) => ({
+        id,
+        description: GIST_DESCRIPTION,
+        public: false,
+        created_at: '2025-01-01T00:00:00Z',
+      }));
+      octokit.gists.list.mockResolvedValue({ data: twins });
+      fs.rmSync(path.join(tmpDir, 'gist-id'));
+      expect((await new GistStateStore(octokit).bootstrap()).gistId).toBe('twin-a');
       const logged = errorSpy.mock.calls.map((call) => String(call[0])).join('\n');
       expect(logged).toMatch(
         /Using the oldest, state-old; ignoring state-new\. Delete the others, or write state-old to .*gist-id/,
@@ -615,8 +630,11 @@ describe('GistStateStore', () => {
       expect(result.state.config.setupComplete).toBe(true);
     });
 
-    it('should return fresh state when state.json is missing from Gist', async () => {
+    it('refuses a Gist without state.json and leaves the cache alone, instead of starting blank', async () => {
       const gistId = 'empty-gist';
+      const cachePath = path.join(tmpDir, 'state-cache.json');
+      fs.writeFileSync(cachePath, makeStateJson());
+      const cached = fs.readFileSync(cachePath, 'utf8');
 
       fs.writeFileSync(path.join(tmpDir, 'gist-id'), gistId);
       // Gist exists but has no state.json file
@@ -629,10 +647,8 @@ describe('GistStateStore', () => {
       });
 
       const store = new GistStateStore(octokit);
-      const result = await store.bootstrap();
-
-      expect(result.state.version).toBe(4);
-      expect(result.state.config.setupComplete).toBe(false);
+      await expect(store.bootstrap()).rejects.toThrow(/empty-gist has no state\.json\. Nothing was changed/);
+      expect(fs.readFileSync(cachePath, 'utf8')).toBe(cached);
     });
 
     it('should preserve corrupt content and rethrow GistCorruptError rather than degrade (#1201, #1367)', async () => {
@@ -938,7 +954,7 @@ describe('GistStateStore', () => {
       const store = new GistStateStore(octokit);
       await store.bootstrap();
 
-      store.markDirty(STATE_FILE_NAME);
+      store.setState(makeStateJson({ lastRunAt: '2025-08-01T00:00:00.000Z' }));
       const result = await store.push();
 
       expect(result).toBe(true);
@@ -959,7 +975,7 @@ describe('GistStateStore', () => {
       const store = new GistStateStore(octokit);
       await store.bootstrap();
 
-      store.markDirty(STATE_FILE_NAME);
+      store.setState(makeStateJson({ lastRunAt: '2025-08-01T00:00:00.000Z' }));
       const result = await store.push();
 
       expect(result).toBe(false);
@@ -1215,7 +1231,7 @@ describe('GistStateStore', () => {
       expect(request).not.toHaveBeenCalled();
     });
 
-    it('reports a transient raw_url failure during the pre-write re-read as a retryable conflict', async () => {
+    it('passes a transient raw_url failure during the pre-write re-read through, and can push again', async () => {
       const gistId = 'trunc-econnreset';
       const stateJson = makeStateJson();
       fs.writeFileSync(path.join(tmpDir, 'gist-id'), gistId);
@@ -1227,7 +1243,7 @@ describe('GistStateStore', () => {
 
       store.setState(makeStateJson({ lastRunAt: '2025-08-01T00:00:00.000Z' }));
       octokit.gists.get.mockResolvedValue(makeTruncatedResponse(gistId, stateJson));
-      await expect(store.push()).rejects.toBeInstanceOf(GistConcurrencyError);
+      await expect(store.push()).rejects.toThrow('socket hang up');
       expect(octokit.gists.update).not.toHaveBeenCalled();
 
       // The raw host answers on the retry and the push lands.
@@ -1554,6 +1570,52 @@ describe('GistStateStore', () => {
       expect(octokit.gists.create).not.toHaveBeenCalled();
     });
 
+    it("does not call it a migration when a failed create turns up another machine's Gist (#2196)", async () => {
+      octokit.gists.create.mockImplementation(async () => {
+        octokit.gists.list.mockResolvedValue({
+          data: [{ id: 'other-machine', description: GIST_DESCRIPTION, public: false }],
+        });
+        throw Object.assign(new Error('Server Error'), { status: 502 });
+      });
+      const otherState = makeStateJson({ lastRunAt: '2025-06-01T00:00:00.000Z' });
+      octokit.gists.get.mockResolvedValue(makeGistResponse('other-machine', otherState));
+
+      const store = new GistStateStore(octokit);
+      const result = await store.bootstrapWithMigration(createFreshState());
+
+      expect(octokit.gists.create).toHaveBeenCalledTimes(1);
+      expect(result).toMatchObject({ gistId: 'other-machine', created: false, migrated: false });
+      expect(result.state.lastRunAt).toBe('2025-06-01T00:00:00.000Z');
+    });
+
+    it('names the failed create when the search after it fails too (#2196)', async () => {
+      const consoleSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
+      octokit.gists.create.mockImplementation(async () => {
+        octokit.gists.list.mockRejectedValue(new Error('search down'));
+        throw Object.assign(new Error('Server Error'), { status: 502 });
+      });
+
+      const store = new GistStateStore(octokit);
+      const result = await store.bootstrapWithMigration(createFreshState());
+
+      expect(result).toMatchObject({ gistId: '', degraded: true, migrated: false });
+      expect(consoleSpy).toHaveBeenCalledWith(
+        expect.stringContaining('Creating the state Gist failed (Server Error) and so did the search for it'),
+      );
+      consoleSpy.mockRestore();
+    });
+
+    it('does not look for a Gist after GitHub refused the create (#2196)', async () => {
+      octokit.gists.create.mockRejectedValue(Object.assign(new Error('Validation Failed'), { status: 422 }));
+
+      const store = new GistStateStore(octokit);
+      const result = await store.bootstrapWithMigration(createFreshState());
+
+      // The scope check and the search before the create.
+      expect(octokit.gists.list).toHaveBeenCalledTimes(2);
+      expect(result).toMatchObject({ degraded: true, migrated: false });
+    });
+
     it('returns existingState with degraded: true when all API calls fail and no local cache exists', async () => {
       const existingState = createFreshState();
       existingState.config.githubUsername = 'migrated-user';
@@ -1746,21 +1808,20 @@ describe('GistStateStore', () => {
       expect(store.cachedFiles.get(STATE_FILE_NAME)).toBe(initialStateJson);
     });
 
-    it('throws GistConcurrencyError when the pre-write re-read fails', async () => {
+    it('passes a server error in the pre-write re-read through, not as a conflict (#2199)', async () => {
       const gistId = 'reread-network-fail';
       const stateJson = makeStateJson();
       fs.writeFileSync(path.join(tmpDir, 'gist-id'), gistId);
 
       octokit.gists.get
         .mockResolvedValueOnce({ ...makeGistResponse(gistId, stateJson), headers: { etag: 'W/"v1"' } })
-        .mockRejectedValueOnce(new Error('Network error'));
+        .mockRejectedValueOnce(Object.assign(new Error('Server Error'), { status: 500 }));
 
       const store = new GistStateStore(octokit);
       await store.bootstrap();
       store.markDirty(STATE_FILE_NAME);
 
-      const { GistConcurrencyError } = await import('./errors.js');
-      await expect(store.push()).rejects.toThrow(GistConcurrencyError);
+      await expect(store.push()).rejects.toMatchObject({ status: 500, message: 'Server Error' });
       // No write attempted when the conflict check could not complete.
       expect(octokit.gists.update).not.toHaveBeenCalled();
     });
@@ -1994,7 +2055,7 @@ describe('GistStateStore', () => {
         failAllGistCalls(octokit);
         const store = new GistStateStore(octokit);
 
-        const result = await store[method](createFreshState());
+        const result = await store[method](olderLocalState());
 
         expect(result.degraded).toBe(true);
         expect(result.state.version).toBe(4);
@@ -2010,7 +2071,7 @@ describe('GistStateStore', () => {
         failAllGistCalls(octokit);
         const store = new GistStateStore(octokit);
 
-        const result = await store[method](createFreshState());
+        const result = await store[method](olderLocalState());
 
         expect(result.degraded).toBe(true);
         expect(result.state.version).toBe(4);

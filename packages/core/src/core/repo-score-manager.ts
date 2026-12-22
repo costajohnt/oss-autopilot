@@ -129,14 +129,17 @@ export function getRepoScore(state: Readonly<AgentState>, repo: string): Readonl
   return state.repoScores[repo];
 }
 
-/** The outcome evidence behind a score, as a comparable string. Excludes stars and language. */
+/**
+ * The outcome evidence behind a score, as a comparable string: exactly the
+ * fields {@link calculateScore} reads. Anything else (stars, language,
+ * `avgResponseDays`, which grows daily while a PR waits) would re-evaluate a
+ * repo whose score rests on the same evidence, so it never expired (#2141).
+ */
 function outcomeFingerprint(rs: RepoScore): string {
   return JSON.stringify([
     rs.mergedPRCount,
     rs.closedWithoutMergeCount,
-    rs.avgResponseDays ?? null,
     rs.lastMergedAt ?? null,
-    rs.signals.hasActiveMaintainers,
     rs.signals.isResponsive,
     rs.signals.hasHostileComments,
   ]);
@@ -490,20 +493,28 @@ export function evictClosedPRs(state: AgentState, notClosedUrls: Iterable<string
  * recorded. After a transfer or rename, the search API returns the same PR
  * under the new name, so the repo is scored under both keys and counted
  * twice. A stored PR whose URL the search did not return, but whose PR
- * number and title match a search hit in another repo, marks a transfer.
+ * number and title match a search hit in another repo, suggests a transfer,
+ * unless the search still returns PRs under the old name: GitHub never
+ * reports a renamed repo's old name (#2141).
  *
- * @returns map of old repo (`owner/repo`) to the repo GitHub now reports
+ * Only a candidate: the search is capped and titles repeat, so the caller
+ * must confirm each one before rewriting any history.
+ *
+ * @returns map of old repo (`owner/repo`) to the repo it may be now
  */
 export function findRepoTransfers(
   stored: ReadonlyArray<{ url: string; title: string }>,
   searched: ReadonlyArray<{ url: string; title: string }>,
 ): Map<string, string> {
   const searchedUrls = new Set(searched.map((pr) => pr.url));
+  const searchedRepos = new Set<string>();
   const repoByPR = new Map<string, string>();
   for (const pr of searched) {
     const parsed = parseGitHubUrl(pr.url);
-    if (!parsed || !pr.title) continue;
-    repoByPR.set(`${parsed.number}\0${pr.title}`, `${parsed.owner}/${parsed.repo}`);
+    if (!parsed) continue;
+    const repo = `${parsed.owner}/${parsed.repo}`;
+    searchedRepos.add(repo);
+    if (pr.title) repoByPR.set(`${parsed.number}\0${pr.title}`, repo);
   }
 
   const transfers = new Map<string, string>();
@@ -512,42 +523,9 @@ export function findRepoTransfers(
     if (!parsed) continue;
     const from = `${parsed.owner}/${parsed.repo}`;
     const to = repoByPR.get(`${parsed.number}\0${pr.title}`);
-    if (to && to !== from) transfers.set(from, to);
+    if (to && to !== from && !searchedRepos.has(from)) transfers.set(from, to);
   }
   return transfers;
-}
-
-/**
- * Move a transferred repo's history to its new name: rewrite stored PR URLs
- * and drop (or re-key) the old repoScores entry so it stops double counting.
- * When both names hold the same PR, the rewritten entry wins because it
- * carries the older ledger stamps.
- */
-export function renameRepo(state: AgentState, from: string, to: string): void {
-  const fromPrefix = `https://github.com/${from}/`;
-  const toPrefix = `https://github.com/${to}/`;
-
-  const rewrite = <T extends { url: string }>(prs: T[] | undefined): T[] | undefined => {
-    if (!prs?.some((pr) => pr.url.startsWith(fromPrefix))) return prs;
-    const moved = new Set<string>();
-    const out = prs.map((pr) => {
-      if (!pr.url.startsWith(fromPrefix)) return pr;
-      const url = toPrefix + pr.url.slice(fromPrefix.length);
-      moved.add(url);
-      return { ...pr, url };
-    });
-    return out.filter((pr, i) => !moved.has(pr.url) || prs[i].url.startsWith(fromPrefix));
-  };
-  state.mergedPRs = rewrite(state.mergedPRs);
-  state.closedPRs = rewrite(state.closedPRs);
-
-  const oldScore = state.repoScores[from];
-  if (oldScore) {
-    if (!Object.hasOwn(state.repoScores, to)) state.repoScores[to] = { ...oldScore, repo: to };
-    delete state.repoScores[from];
-  }
-
-  debug(MODULE, `Renamed transferred repo ${from} → ${to}`);
 }
 
 /**

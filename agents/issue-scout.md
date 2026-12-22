@@ -68,9 +68,12 @@ GITHUB_TOKEN=$(gh auth token) node "${CLAUDE_PLUGIN_ROOT}/packages/core/dist/cli
 
 ### Anti-LLM / AI Policy
 
-The CLI auto-filters repos in `aiPolicyBlocklist`. During every vetting, scout scans CONTRIBUTING.md, CODE_OF_CONDUCT.md, and README for anti-LLM policy language — this is a **hard skip** regardless of score (the whole workflow is AI-assisted). The scan lives in `@oss-scout/core` (since v0.6.0) and surfaces as a structured `antiLLMPolicy: { matched, matchedKeywords, sourceFile }` field on `vet --json` output — read that directly rather than parsing reasons-to-skip strings. Categories: `explicit_ban` ("no AI-generated"), `tool_ban` ("no Copilot"), `reject_framing` ("we do not accept AI"). See `docs/anti-llm-policy.md` for the full category definitions and appeal process.
+The CLI auto-filters repos in `aiPolicyBlocklist`. During every vetting two scans read the repo's docs. Read their fields directly rather than parsing reasons-to-skip strings:
 
-**If matched:** (1) recommendation → `skip` with reason `"anti-LLM policy"`; (2) quote the matching language in the summary so the user can verify the match; (3) do NOT proceed even if score is high.
+- `policy.aiPolicy` is what `vet` read sentence by sentence from CONTRIBUTING, the PR template and linked guides. `banned` is a **skip** regardless of score (the whole workflow is AI-assisted). See `docs/anti-llm-policy.md` for what counts as a ban and the appeal process.
+- `antiLLMPolicy: { matched, matchedKeywords, sourceFile }` is scout's keyword scan, which also reads CODE_OF_CONDUCT, README, AGENTS.md and AI_POLICY.md. It matches bare phrases, and about half of its matches are rules about something else ("do not use AI to write replies"). A match alone is a **warning to review, not a ban**: `vet` sets `policy.aiPolicyCaution: true` and does not force `skip`.
+
+**When `policy.aiPolicyCaution` is true (and `aiPolicy` is not `banned`):** read the matched phrase in `antiLLMPolicy.sourceFile` in context (when `antiLLMPolicy.matched` is false, a doc holds both a ban and a permission: read its AI rules in CONTRIBUTING, the PR template and the AI policy), quote the sentence in your summary, and ask the user whether the repo accepts AI-assisted code. Do not call the issue ready before that; record the answer with the commands below. Unattended: report it as needing review.
 
 **When `vet` returns `policy.aiPolicy === "banned"` with `policy.reviewedByUser: false`** (whether or not `antiLLMPolicy.matched`; the ban may come from CONTRIBUTING alone or from an earlier vet), **the ban is recorded, unreviewed.** `vet` stores what it read as the repo's contribution policy (`policy` on `vet --json`, `aiPolicy: "banned"` with `reviewedByUser: false`) and recommends `skip`. An unreviewed ban does NOT drop the repo from `search`: `search` leaves out only `aiPolicyBlocklist` and bans the user confirmed, and lists the rest in `policyBannedRepos` (candidates from those repos carry `policy`). False positives are possible, so present the match to the user and use AskUserQuestion with:
 - "Confirm the ban" — "Record it as reviewed; never surface issues from this repo again"
@@ -113,7 +116,7 @@ Remember to filter by `excludedRepos` manually.
 
 Before ANY other analysis of a specific issue URL (a single-issue vet, or a search candidate you are about to recommend), call `verify-issue`. Its fields are ground truth fetched via GraphQL — trust them over anything you infer from comments, timelines, or issue prose. Never report `Open: yes/no` or "taken by PR #N" from your own reading; report what `verify-issue` returned.
 
-Whole-list re-vets carry the same ground truth: as of #1494 `vet-list` runs `verify-issue` per entry, so each row's `listStatus` is derived from the deterministic verdict (closing-vs-mention aware) and the row's `verification` sub-object holds the same fields a single-issue `verify-issue` returns. Trust a `vet-list` row's verdict directly — no per-entry re-check is needed. The one exception is a row carrying a `verifyError` field (the authoritative check failed for that entry, so `verification` is absent and `listStatus` came from scout's weaker heuristic): re-run `verify-issue` on that URL before acting on it.
+Whole-list re-vets carry the same ground truth: as of #1494 `vet-list` runs `verify-issue` per entry, so each row's `listStatus` is derived from the deterministic verdict (closing-vs-mention aware) and the row's `verification` sub-object holds the same fields a single-issue `verify-issue` returns. Trust a `vet-list` row's verdict directly — no per-entry re-check is needed. The one exception is a row carrying a `verifyError` field (the authoritative check failed for that entry, so `verification` is absent and `listStatus` came from scout's weaker heuristic, with an `approve` lowered to `needs_review`): re-run `verify-issue` on that URL before acting on it.
 
 Route on `verdict` with short-circuit semantics:
 
@@ -123,9 +126,9 @@ Route on `verdict` with short-circuit semantics:
 - `at-risk` — open PRs merely cross-reference the issue (`linkType: cross-referenced` — a mention, NOT a claim), or a merged closing PR awaits issue close. Apply a small score penalty and a "risk of being superseded" note. This is NOT a taken verdict; the issue is still available.
 - `available` — proceed to the full `vet` below.
 
-The `linkedPRs` array distinguishes `closing` (the PR's `closingIssuesReferences` names this issue — a real claim) from `cross-referenced` (timeline mention only). Only `closing` PRs may drive a Taken verdict. `isOwn: true` flags the authenticated user's own PRs.
+The `linkedPRs` array distinguishes `closing` (GitHub links the PR as closing this issue, by keyword or from the Development sidebar — a real claim) from `cross-referenced` (timeline mention only). Only `closing` PRs may drive a Taken verdict. `isOwn: true` flags the authenticated user's own PRs.
 
-**Primary:** call `vet` (MCP tool or CLI). It runs the full checklist: availability (assignment, linked PRs, author classification via `linked-pr-classification.ts`), contribution guidelines (CONTRIBUTING.md, CLA, PR templates), existing PR analysis, issue quality, repo health — and returns `grade: {score, reason}` (1-10) alongside the viability score.
+**Primary:** call `vet` (MCP tool or CLI). It runs the full checklist: availability (assignment, linked PRs, author classification via `linked-pr-classification.ts`), contribution guidelines (CONTRIBUTING.md, CLA, PR templates), existing PR analysis, issue quality, repo health — and returns `grade: {score, reason}` (1-10) alongside the viability score. It also returns the Step 0 verdict as `verification`, and a `closed`, `taken` or `own-open-pr` verdict makes its recommendation `skip`. A `verifyError` instead means that check failed, so an `approve` comes back as `needs_review`: re-run `verify-issue` before acting on the recommendation.
 
 ### Linked-PR classification
 
@@ -176,10 +179,10 @@ gh pr list --repo OWNER/REPO --search "issue:NUMBER" --state all --json number,t
 
 # Guidelines
 gh api repos/OWNER/REPO/contents/CONTRIBUTING.md --jq '.content' | base64 -d 2>/dev/null
-gh api repos/OWNER/REPO/contents/.github/PULL_REQUEST_TEMPLATE.md --jq '.content' | base64 -d 2>/dev/null | head -30
+gh repo view OWNER/REPO --json pullRequestTemplates --jq '.pullRequestTemplates[]?.body' | head -30  # an error means "not read", not "none"
 
-# Repo health
-gh repo view OWNER/REPO --json description,stargazerCount,updatedAt,openIssues
+# Repo health (`issues` is the open-issue count; there is no `openIssues` field, #2164)
+gh repo view OWNER/REPO --json description,stargazerCount,updatedAt,issues --jq '{description, stargazerCount, updatedAt, openIssues: .issues.totalCount}'
 ```
 
 If `gh` also fails, STOP and report.

@@ -185,7 +185,7 @@ const WAITING_PR_URL = 'https://github.com/other/project/pull/2';
  */
 const LIMITED_ROUTES = [
   { name: 'GET /api/data', method: 'GET', urlPath: '/api/data', budget: 30, inBudgetStatus: 200 },
-  { name: 'POST /api/action', method: 'POST', urlPath: '/api/action', budget: 10, inBudgetStatus: 403 },
+  { name: 'POST /api/action', method: 'POST', urlPath: '/api/action', budget: 60, inBudgetStatus: 403 },
   { name: 'POST /api/refresh', method: 'POST', urlPath: '/api/refresh', budget: 6, inBudgetStatus: 403 },
 ];
 
@@ -255,6 +255,23 @@ describe('dashboard server over a real loopback socket (#1940)', { timeout: 30_0
       // the Host, Origin and CSRF checks all assume a loopback-only listener.
       expect(startedServers).toHaveLength(1);
       expect(startedServers[0].address()).toEqual({ address: '127.0.0.1', family: 'IPv4', port });
+    });
+
+    it('announces a URL that names that address, not a hostname that can resolve to ::1 (#2152)', async () => {
+      const port = await startOnFreePort();
+
+      const announced = vi
+        .mocked(console.error)
+        .mock.calls.map(([line]) => String(line))
+        .find((line) => line.includes('Dashboard server running at'));
+      expect(announced).toContain('http://127.0.0.1:' + port);
+      expect(announced).not.toContain('localhost');
+    });
+
+    it('drops a request that is not received within 30 seconds (#2187)', async () => {
+      await startOnFreePort();
+
+      expect(startedServers[0].requestTimeout).toBe(30_000);
     });
   });
 

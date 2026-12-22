@@ -13,6 +13,8 @@ import {
 } from './scout-bridge.js';
 import { SearchStrategySchema, type SearchStrategy } from '@oss-scout/core';
 import { classifyLinkedPR, getStateManager, maybeCheckpoint } from '../core/index.js';
+import { ValidationError, errorMessage } from '../core/errors.js';
+import { isSaveFailure } from '../core/state-persistence.js';
 import { type SearchOutput } from '../formatters/json.js';
 import { gradeFromCandidate, reconcileRecommendation } from '../core/issue-grading.js';
 import { computeStrategy } from '../core/strategy.js';
@@ -113,7 +115,7 @@ export function readExcludeFile(path: string): string[] {
  * clear message instead of silently running all phases. Returns `undefined`
  * for an absent/empty value so scout falls back to its default rotation.
  *
- * @throws {Error} If any token is not a valid scout strategy.
+ * @throws {ValidationError} If any token is not a valid scout strategy.
  */
 export function parseSearchStrategies(raw: string | undefined): SearchStrategy[] | undefined {
   if (raw === undefined) return undefined;
@@ -126,7 +128,7 @@ export function parseSearchStrategies(raw: string | undefined): SearchStrategy[]
   for (const token of tokens) {
     const parsed = SearchStrategySchema.safeParse(token);
     if (!parsed.success) {
-      throw new Error(
+      throw new ValidationError(
         `Unknown search strategy "${token}". Valid strategies: merged, orgs, starred, broad, maintained, all`,
       );
     }
@@ -220,6 +222,51 @@ export function recordSearchSeen(stateManager: ReturnType<typeof getStateManager
   stateManager.setSearchSeen(next);
 }
 
+type Scout = Awaited<ReturnType<typeof createAutopilotScout>>;
+type ScoutSearchOptions = NonNullable<Parameters<Scout['search']>[0]>;
+type ScoutSearchResult = Awaited<ReturnType<Scout['search']>>;
+
+/**
+ * Scout's "no phase found a candidate" error. Scout does not export its
+ * ValidationError; the strategies it ran are attached to this throw only.
+ */
+function isNoCandidatesError(error: unknown): error is Error & { strategiesUsed: unknown[] } {
+  const { name, strategiesUsed } = (error ?? {}) as { name?: unknown; strategiesUsed?: unknown };
+  return name === 'ValidationError' && Array.isArray(strategiesUsed);
+}
+
+/**
+ * Scout's message has one entry per failed phase, each after a full stop:
+ * `Phase 2 (general): ...` or `Orgs phase (preferred orgs): ...`.
+ */
+const FAILED_PHASE = /\. (?:Phase \d|Orgs phase) \([^)]+\): /g;
+
+/**
+ * Run scout's search, with a search that found nothing as an empty result plus
+ * scout's message (#2139). Scout has already advanced its rotation when it
+ * throws, so the caller must still save it or the next search repeats this one.
+ * When every phase in `strategiesUsed` reports a failure, or none ran, the
+ * error is rethrown so the caller saves nothing and a retry covers the same
+ * slice. Scout returns, not throws, when it blames rate limits.
+ */
+async function searchScout(
+  scout: Scout,
+  options: ScoutSearchOptions,
+): Promise<{ result: ScoutSearchResult; noResultsMessage?: string }> {
+  try {
+    return { result: await scout.search(options) };
+  } catch (error) {
+    if (!isNoCandidatesError(error)) throw error;
+    const failedPhases = error.message.match(FAILED_PHASE)?.length ?? 0;
+    if (failedPhases >= error.strategiesUsed.length) throw error;
+    const { excludeRepos, aiPolicyBlocklist } = scout.getState().preferences;
+    return {
+      result: { aiPolicyBlocklist, candidates: [], excludedRepos: excludeRepos, strategiesUsed: [] },
+      noResultsMessage: error.message,
+    };
+  }
+}
+
 export async function runSearch(options: SearchOptions): Promise<SearchOutput> {
   // Collect bridge-level degradation signals (#1448): an unreadable skip file
   // means scout searched with an empty skip list, so explicitly-skipped
@@ -264,7 +311,7 @@ export async function runSearch(options: SearchOptions): Promise<SearchOutput> {
   const interPhaseDelayMs = readScoutDelayOverride('OSS_AUTOPILOT_SCOUT_INTER_PHASE_DELAY_MS');
   const broadPhaseDelayMs = readScoutDelayOverride('OSS_AUTOPILOT_SCOUT_BROAD_PHASE_DELAY_MS');
 
-  const result = await scout.search({
+  const { result, noResultsMessage } = await searchScout(scout, {
     maxResults: options.maxResults,
     ...(options.strategies && { strategies: options.strategies }),
     ...(options.full && { full: true }),
@@ -281,6 +328,7 @@ export async function runSearch(options: SearchOptions): Promise<SearchOutput> {
   // the next search rotates past it (#1528). Done before the own-PR filter so
   // hidden-but-surfaced issues also rotate out. Persists to AgentState.
   let gistSyncWarning: string | null = null;
+  let seenRecordError: string | undefined;
   if (options.record !== false) {
     const record = (): void => {
       recordSearchSeen(
@@ -292,11 +340,23 @@ export async function runSearch(options: SearchOptions): Promise<SearchOutput> {
       // language slice instead of offset 0 every time (#1630).
       stateManager.setSearchRotation(scout.getState().searchRotation);
     };
-    record();
+    try {
+      // The search took a while: a `dismiss` run meanwhile has written state,
+      // and saving over the copy loaded before the search would fail (#2200).
+      stateManager.reloadIfChanged();
+      // One save for both writes, so a failure leaves neither half behind.
+      stateManager.batch(record);
+    } catch (error) {
+      // The candidates cost API quota; a lost seen-set only repeats them next
+      // time. Only a failure of the save itself is kept quiet this way.
+      if (!isSaveFailure(error)) throw error;
+      seenRecordError = `Could not save the surfaced issues and the rotation cursor, so the next search may show these issues again: ${errorMessage(error)}`;
+      warn(MODULE, seenRecordError);
+    }
     // In Gist mode setSearchSeen only writes the local cache; without a
     // checkpoint the seen-set never reaches the Gist and the next startup's
     // Gist refetch overwrites the cache with the empty remote copy (#1629).
-    gistSyncWarning = await maybeCheckpoint(stateManager, MODULE, record);
+    if (seenRecordError === undefined) gistSyncWarning = await maybeCheckpoint(stateManager, MODULE, record);
   }
 
   // #1354: never surface issues the user already has an open PR for. Uses
@@ -388,6 +448,9 @@ export async function runSearch(options: SearchOptions): Promise<SearchOutput> {
   if (gistSyncWarning) {
     searchOutput.gistSyncWarning = gistSyncWarning;
   }
+  if (seenRecordError !== undefined) {
+    searchOutput.seenRecordError = seenRecordError;
+  }
   // Unreviewed bans stay searchable (#1953); list them so the agent sees them.
   const policyBannedRepos = storedBans(stateManager.getState());
   if (policyBannedRepos.length > 0) {
@@ -395,6 +458,9 @@ export async function runSearch(options: SearchOptions): Promise<SearchOutput> {
   }
   if (result.rateLimitWarning) {
     searchOutput.rateLimitWarning = result.rateLimitWarning;
+  }
+  if (noResultsMessage) {
+    searchOutput.noResultsMessage = noResultsMessage;
   }
   if (bridgeDiagnostics.skipListUnavailable) {
     searchOutput.skipListUnavailable = true;

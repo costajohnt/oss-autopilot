@@ -18,6 +18,8 @@ const mocks = vi.hoisted(() => ({
   markPRLearningsProposed: vi.fn(),
   markGuidelinesReviewed: vi.fn(),
   getGuidelinesReview: vi.fn(),
+  reloadIfChanged: vi.fn(() => false),
+  batch: vi.fn((fn: () => void) => fn()),
   maybeCheckpoint: vi.fn(),
   username: vi.fn(() => 'me'),
 }));
@@ -43,6 +45,8 @@ vi.mock('../core/index.js', async () => {
       markPRLearningsProposed: mocks.markPRLearningsProposed,
       markGuidelinesReviewed: mocks.markGuidelinesReviewed,
       getGuidelinesReview: mocks.getGuidelinesReview,
+      reloadIfChanged: mocks.reloadIfChanged,
+      batch: mocks.batch,
       getState: () => ({ config: { githubUsername: mocks.username() } }),
     }),
     requireGitHubToken: () => 'ghp_test',
@@ -62,6 +66,9 @@ const mockGetClosedPRs = mocks.getClosedPRs;
 const mockMarkPRCommentsFetched = mocks.markPRCommentsFetched;
 const mockMaybeCheckpoint = mocks.maybeCheckpoint;
 
+/** When a mock was first called, for ordering assertions. */
+const firstCallOrder = (fn: { mock: { invocationCallOrder: number[] } }) => fn.mock.invocationCallOrder[0];
+
 import {
   runGuidelinesList,
   runGuidelinesView,
@@ -74,6 +81,7 @@ import {
   guidelineProposalStatus,
 } from './guidelines.js';
 import { GuidelinesNotAvailableError, extractFromFence, getMachineId, wrapUntrustedContent } from '../core/index.js';
+import { ConcurrencyError } from '../core/errors.js';
 import { MAX_DRAFT_AGE_MS } from './draft.js';
 
 beforeEach(() => {
@@ -348,6 +356,17 @@ describe('runGuidelinesReset', () => {
     expect(mockMaybeCheckpoint).toHaveBeenCalledOnce();
   });
 
+  it('repeats the reset only on the file it first emptied, not on one in another letter case', async () => {
+    mockGetGuidelines.mockReturnValue('existing content');
+    mockDeleteGuidelines.mockReturnValue('Owner/Repo');
+    mockMaybeCheckpoint.mockImplementationOnce((_sm: unknown, _module: string, reapply?: () => void) => {
+      reapply?.();
+      return Promise.resolve(null);
+    });
+    await runGuidelinesReset({ repo: 'owner/repo' });
+    expect(mockDeleteGuidelines.mock.calls).toEqual([['owner/repo'], ['Owner/Repo', { exact: true }]]);
+  });
+
   it('does not checkpoint when no file existed', async () => {
     mockGetGuidelines.mockReturnValue(null);
     await runGuidelinesReset({ repo: 'owner/repo' });
@@ -397,6 +416,18 @@ describe('runMarkExtracted (#1696)', () => {
     const stamped = mocks.markPRLearningsExtracted.mock.calls.map((c) => c[0]);
     expect(stamped).toEqual(['https://github.com/owner/repo/pull/1', 'https://github.com/owner/repo/pull/5']);
     expect(mocks.maybeCheckpoint).toHaveBeenCalledOnce();
+  });
+
+  it('finds the PRs of a repo typed in another letter case (#2179)', async () => {
+    const url = 'https://github.com/Owner/Repo/pull/1';
+    mocks.getMergedPRs.mockReturnValue([{ url, commentsFetchedAt: '2026-06-01T00:00:00.000Z' }]);
+    mocks.getClosedPRs.mockReturnValue([]);
+    mocks.maybeCheckpoint.mockResolvedValue(null);
+
+    const out = await runMarkExtracted({ repo: 'owner/repo' });
+
+    expect(out.marked).toBe(1);
+    expect(mocks.markPRLearningsExtracted).toHaveBeenCalledWith(url, expect.any(String));
   });
 
   it('is a no-op without a checkpoint when nothing needs stamping', async () => {
@@ -557,6 +588,57 @@ describe('runFetchCorpus', () => {
     expect(mockMarkPRCommentsFetched).toHaveBeenCalledWith(PR_RECENT, expect.any(String));
   });
 
+  describe('stamping while another process writes state (#2200)', () => {
+    const bundle = {
+      prUrl: PR_RECENT,
+      prTitle: 't',
+      repo: 'owner/repo',
+      mergedAt: recentTimestamp(),
+      reviews: [],
+      reviewComments: [],
+      issueComments: [],
+    };
+
+    beforeEach(() => {
+      mockGetMergedPRs.mockReturnValue([{ url: PR_RECENT, title: 't', mergedAt: recentTimestamp() }]);
+      mockFetchPRCommentBundlesBatch.mockResolvedValue({ bundles: [bundle], failures: [] });
+      mocks.batch.mockImplementation((fn: () => void) => fn());
+    });
+
+    it('reloads state after the fetch, right before the stamp', async () => {
+      await runFetchCorpus({ repo: 'owner/repo' });
+
+      expect(mocks.reloadIfChanged).toHaveBeenCalledTimes(1);
+      expect(firstCallOrder(mocks.reloadIfChanged)).toBeGreaterThan(firstCallOrder(mockFetchPRCommentBundlesBatch));
+      expect(firstCallOrder(mocks.reloadIfChanged)).toBeLessThan(firstCallOrder(mockMarkPRCommentsFetched));
+    });
+
+    it('returns the bundles with a warning when the stamp still fails, and pushes nothing', async () => {
+      mocks.batch.mockImplementationOnce(() => {
+        throw new ConcurrencyError(1, 2);
+      });
+
+      const out = await runFetchCorpus({ repo: 'owner/repo' });
+
+      expect(out.bundles).toHaveLength(1);
+      expect(out.warnings).toEqual([
+        expect.stringMatching(
+          /commentsFetchedAt was not saved for 1 PR.*mark-proposed and mark-extracted find nothing/,
+        ),
+      ]);
+      expect(out.gistSyncWarning).toBeUndefined();
+      expect(mockMaybeCheckpoint).not.toHaveBeenCalled();
+    });
+
+    it('lets an error that is not a save failure out', async () => {
+      mocks.batch.mockImplementationOnce(() => {
+        throw new TypeError('markPRCommentsFetched is not a function');
+      });
+
+      await expect(runFetchCorpus({ repo: 'owner/repo' })).rejects.toThrow(TypeError);
+    });
+  });
+
   it('surfaces a warning for bundles whose comment streams were truncated (#1456)', async () => {
     mockGetMergedPRs.mockReturnValue([{ url: PR_RECENT, title: 't', mergedAt: recentTimestamp() }]);
     mockFetchPRCommentBundlesBatch.mockResolvedValue({
@@ -620,6 +702,15 @@ describe('runFetchCorpus', () => {
     await runFetchCorpus({ repo: 'owner/repo' });
 
     // Only the recent one survives; the malformed/empty ones are dropped.
+    expect(mockFetchPRCommentBundlesBatch).toHaveBeenCalledWith(expect.anything(), [PR_RECENT], 'me');
+  });
+
+  it('fetches the PRs of a repo typed in another letter case (#2179)', async () => {
+    mockGetMergedPRs.mockReturnValue([{ url: PR_RECENT, title: 't', mergedAt: recentTimestamp() }]);
+    mockFetchPRCommentBundlesBatch.mockResolvedValue({ bundles: [], failures: [] });
+
+    await runFetchCorpus({ repo: 'Owner/REPO' });
+
     expect(mockFetchPRCommentBundlesBatch).toHaveBeenCalledWith(expect.anything(), [PR_RECENT], 'me');
   });
 

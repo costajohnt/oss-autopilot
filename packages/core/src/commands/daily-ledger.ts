@@ -20,12 +20,91 @@ import type { RepoMetadata } from '../core/pr-monitor.js';
 import { findRepoTransfers } from '../core/repo-score-manager.js';
 import type { ClosedPR, DailyDigest, MergedPR, StoredClosedPR, StoredMergedPR } from '../core/types.js';
 import type { DailyWarning } from '../formatters/json.js';
-import { recordWarning } from './daily-warnings.js';
+import { splitRepo } from '../core/urls.js';
+import { isGoneError, recordWarning } from './daily-warnings.js';
 
 const MODULE = 'daily';
 
 type StateManagerLike = ReturnType<typeof getStateManager>;
-type LedgerStateManager = Pick<StateManagerLike, 'getMergedPRs' | 'getClosedPRs' | 'renameRepo' | 'evictClosedPRs'>;
+
+/**
+ * The stored repos GitHub now reports under another name, as old name to
+ * current name. A matching PR number and title in another repo only makes a
+ * candidate (two "Fix typo" PRs numbered 12 are enough), so each one is
+ * confirmed by reading the old name: GitHub redirects a renamed repo to its
+ * current one (#2141). A repo that cannot be read keeps its name; anything but
+ * a 404 is recorded in `warnings`, and the next run asks again.
+ *
+ * The count searches may come from a cache a day old, with only old names in
+ * it (#2198). So the open PRs, which are never cached, are compared as well,
+ * and separately: the old names in the cache say nothing about them. After
+ * the move the cache still has the old name, and then the *other* name of the
+ * candidate is the one that moved; it is read when the first one was not, and
+ * returned too, so that {@link renameCounts} can correct the cached counts.
+ *
+ * @param searchedPRs - every merged/closed PR the count searches returned
+ * @param openPRs - the user's open PRs, as just fetched
+ * @param options - which errors to rethrow instead, as for the gap fetches
+ */
+export async function confirmRepoTransfers(
+  octokit: Octokit,
+  stateManager: Pick<StateManagerLike, 'getMergedPRs' | 'getClosedPRs' | 'getState'>,
+  searchedPRs: ReadonlyArray<{ url: string; title: string }>,
+  openPRs: ReadonlyArray<{ url: string; title: string }>,
+  warnings: DailyWarning[],
+  options: LedgerGapOptions = {},
+): Promise<Map<string, string>> {
+  const stored = [
+    ...stateManager.getMergedPRs(),
+    ...stateManager.getClosedPRs(),
+    ...(stateManager.getState().lastDigest?.openPRs ?? []),
+  ];
+  /** The name `repo` has now, read once; undefined when that is not known. */
+  const names = new Map<string, string | undefined>();
+  const currentName = async (repo: string): Promise<string | undefined> => {
+    if (names.has(repo)) return names.get(repo);
+    let name: string | undefined;
+    try {
+      const { data } = await octokit.repos.get(splitRepo(repo));
+      name = data.full_name;
+    } catch (error) {
+      if (options.rethrowIf?.(error)) throw error;
+      if (isGoneError(error)) debug(MODULE, `${repo} is gone; what is stored about it keeps that name`);
+      else recordWarning(warnings, 'repo-scores', `check whether ${repo} was renamed`, error);
+    }
+    names.set(repo, name);
+    return name;
+  };
+
+  const candidates = [...findRepoTransfers(stored, openPRs), ...findRepoTransfers(stored, searchedPRs)];
+  for (const [from, to] of candidates) {
+    if ((await currentName(from)) === from) await currentName(to);
+  }
+  const transfers = new Map<string, string>();
+  // A repo that still answers to its old name was never renamed.
+  for (const [repo, name] of names) if (name !== undefined && name !== repo) transfers.set(repo, name);
+  return transfers;
+}
+
+/** The later of two ISO stamps, either of which may be missing. */
+export function newestStamp(a: string | null, b: string | null): string | null {
+  return Date.parse(a ?? '') > (Date.parse(b ?? '') || 0) ? a : b;
+}
+
+/** `counts` with each repo in `transfers` under its current name; `merge` joins two entries of one repo. */
+export function renameCounts<T>(
+  counts: ReadonlyMap<string, T>,
+  transfers: ReadonlyMap<string, string>,
+  merge: (a: T, b: T) => T,
+): Map<string, T> {
+  const renamed = new Map<string, T>();
+  for (const [repo, count] of counts) {
+    const name = transfers.get(repo) ?? repo;
+    const other = renamed.get(name);
+    renamed.set(name, other === undefined ? count : merge(other, count));
+  }
+  return renamed;
+}
 
 /**
  * Bring the stored merged/closed ledgers in line with what GitHub reports now.
@@ -40,18 +119,15 @@ type LedgerStateManager = Pick<StateManagerLike, 'getMergedPRs' | 'getClosedPRs'
  *    This runs every day, so state inflated before the fix heals on the next
  *    run, as does an entry another machine's older copy brought back.
  *
- * @param searchedPRs - every merged/closed PR the count searches returned
+ * @param transfers - renamed repos, from {@link confirmRepoTransfers}
  * @param openPRs - the user's currently open PRs, as just fetched
  */
 export function syncLedgersWithGitHub(
-  stateManager: LedgerStateManager,
-  searchedPRs: ReadonlyArray<{ url: string; title: string }>,
+  stateManager: Pick<StateManagerLike, 'renameRepo' | 'evictClosedPRs'>,
+  transfers: ReadonlyMap<string, string>,
   openPRs: ReadonlyArray<{ url: string }>,
 ): void {
-  const stored = [...stateManager.getMergedPRs(), ...stateManager.getClosedPRs()];
-  for (const [from, to] of findRepoTransfers(stored, searchedPRs)) {
-    stateManager.renameRepo(from, to);
-  }
+  for (const [from, to] of transfers) stateManager.renameRepo(from, to);
   stateManager.evictClosedPRs(openPRs.map((pr) => pr.url));
 }
 

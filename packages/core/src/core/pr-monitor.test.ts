@@ -673,6 +673,7 @@ describe('fetchUserOpenPRs with unknown mergeability', () => {
         comments: { totalCount: 0, nodes: [] },
         reviews: { totalCount: 0, nodes: [] },
         reviewThreads: { totalCount: 0, nodes: [] },
+        forcePushes: { pageInfo: { hasPreviousPage: false }, nodes: [] },
         commits: { nodes: [] },
       },
     },
@@ -1797,9 +1798,9 @@ describe('classifyCICheck (#81)', () => {
     expect(classifyCICheck('percy/finalize')).toBe('fork_limitation');
   });
 
-  it('should classify CLA checks as auth_gate', () => {
-    expect(classifyCICheck('license/cla')).toBe('auth_gate');
-    expect(classifyCICheck('CLA Check')).toBe('auth_gate');
+  it('should classify CLA checks as actionable (#2193)', () => {
+    expect(classifyCICheck('license/cla')).toBe('actionable');
+    expect(classifyCICheck('CLA Check')).toBe('actionable');
   });
 
   it('should classify authorization checks as auth_gate', () => {
@@ -1813,8 +1814,8 @@ describe('classifyCICheck (#81)', () => {
   });
 
   it('should prioritize auth_gate over fork_limitation when both match', () => {
-    // "Vercel" matches fork_limitation, "CLA" matches auth_gate — auth_gate wins
-    expect(classifyCICheck('Vercel CLA check')).toBe('auth_gate');
+    // "Vercel" matches fork_limitation, "approval" matches auth_gate — auth_gate wins
+    expect(classifyCICheck('Vercel approval check')).toBe('auth_gate');
   });
 
   it('should classify cancelled jobs as infrastructure (#145)', () => {
@@ -1868,21 +1869,25 @@ describe('classifyFailingChecks (#81, #145)', () => {
   });
 
   it('should classify mixed checks correctly', () => {
-    const result = classifyFailingChecks(['Build', 'Vercel Deploy', 'license/cla', 'Tests']);
+    const result = classifyFailingChecks([
+      { name: 'Build' },
+      { name: 'Vercel Deploy' },
+      { name: 'license/cla' },
+      { name: 'Tests' },
+    ]);
     expect(result).toEqual([
       { name: 'Build', category: 'actionable', conclusion: undefined },
       { name: 'Vercel Deploy', category: 'fork_limitation', conclusion: undefined },
-      { name: 'license/cla', category: 'auth_gate', conclusion: undefined },
+      { name: 'license/cla', category: 'actionable', conclusion: undefined, hint: 'sign the CLA' },
       { name: 'Tests', category: 'actionable', conclusion: undefined },
     ]);
   });
 
   it('should use conclusion data for classification (#145)', () => {
-    const conclusions = new Map([
-      ['Build', 'cancelled'],
-      ['Tests', 'failure'],
+    const result = classifyFailingChecks([
+      { name: 'Build', conclusion: 'cancelled' },
+      { name: 'Tests', conclusion: 'failure' },
     ]);
-    const result = classifyFailingChecks(['Build', 'Tests'], conclusions);
     expect(result).toEqual([
       { name: 'Build', category: 'infrastructure', conclusion: 'cancelled' },
       { name: 'Tests', category: 'actionable', conclusion: 'failure' },
@@ -1890,7 +1895,7 @@ describe('classifyFailingChecks (#81, #145)', () => {
   });
 
   it('should preserve order of input checks', () => {
-    const result = classifyFailingChecks(['Vercel', 'Build']);
+    const result = classifyFailingChecks([{ name: 'Vercel' }, { name: 'Build' }]);
     expect(result[0].name).toBe('Vercel');
     expect(result[1].name).toBe('Build');
   });
@@ -1978,6 +1983,76 @@ describe('fetchUserOpenPRs does not filter by excludeRepos/excludeOrgs (#591)', 
 // #1057 M25 — the GitHub Search API caps results at 1000, so a user with
 // >1000 open PRs silently gets a truncated list. fetchUserOpenPRs must
 // surface a warning for the caller (daily.ts) to include in the digest.
+/** Search items the own-repo filter drops, so a test needs no PR detail mocks. */
+const ownPRItems = (username: string, count: number, from = 1) =>
+  Array.from({ length: count }, (_, i) => ({
+    pull_request: {},
+    html_url: `https://github.com/${username}/self/pull/${from + i}`,
+  }));
+
+const openPRsFrom = async (search: ReturnType<typeof vi.fn>) => {
+  vi.mocked(getStateManager).mockReturnValue(
+    makeStateManagerMock({ config: { githubUsername: 'someone', excludeRepos: [], excludeOrgs: [] } }),
+  );
+  vi.mocked(getOctokit).mockReturnValueOnce({
+    search: { issuesAndPullRequests: search },
+    users: { getAuthenticated: vi.fn().mockResolvedValue({ data: { login: 'someone' } }) },
+  } as never);
+  const monitor = new PRMonitor('fake-token');
+  return monitor.fetchUserOpenPRs();
+};
+
+describe('fetchUserOpenPRs surfaces a partial search (#2137)', () => {
+  it.each([
+    ['with items', 2, 2],
+    ['with nothing at all', 0, 0],
+  ])('flags results GitHub marked incomplete, %s', async (_label, total, count) => {
+    const result = await openPRsFrom(
+      vi.fn().mockResolvedValue({
+        data: { total_count: total, incomplete_results: true, items: ownPRItems('someone', count) },
+      }),
+    );
+
+    expect(result.searchTruncated).toBe(true);
+    expect(result.warnings).toEqual([expect.stringContaining('GitHub returned incomplete results')]);
+  });
+
+  it('keeps the pages read when a later page fails, and flags the list as partial', async () => {
+    const badGateway = Object.assign(new Error('Bad Gateway'), { status: 502 });
+    const result = await openPRsFrom(
+      vi
+        .fn()
+        .mockResolvedValueOnce({ data: { total_count: 150, items: ownPRItems('someone', 100) } })
+        .mockRejectedValueOnce(badGateway),
+    );
+
+    expect(result.searchTruncated).toBe(true);
+    expect(result.warnings).toEqual([expect.stringContaining('page 2 failed (HTTP 502: Bad Gateway)')]);
+  });
+
+  it('names the failed page, not the 1000-result cap, when both apply', async () => {
+    const result = await openPRsFrom(
+      vi
+        .fn()
+        .mockResolvedValueOnce({ data: { total_count: 1200, items: ownPRItems('someone', 100) } })
+        .mockRejectedValueOnce(Object.assign(new Error('Bad Gateway'), { status: 502 })),
+    );
+
+    expect(result.warnings).toEqual([expect.stringContaining('page 2 failed')]);
+  });
+
+  it('reads past three pages, and past a page that came back short', async () => {
+    const search = vi.fn(({ page }: { page: number }) =>
+      Promise.resolve({
+        data: { total_count: 450, items: ownPRItems('someone', page === 2 ? 99 : 100, (page - 1) * 100 + 1) },
+      }),
+    );
+    await openPRsFrom(search);
+
+    expect(search.mock.calls.map(([args]) => args.page)).toEqual([1, 2, 3, 4, 5]);
+  });
+});
+
 describe('fetchUserOpenPRs surfaces 1000-cap truncation (#1057 M25)', () => {
   it('returns warnings when total_count exceeds the 1000-result search cap', async () => {
     vi.mocked(getStateManager).mockReturnValue(
@@ -1988,10 +2063,12 @@ describe('fetchUserOpenPRs surfaces 1000-cap truncation (#1057 M25)', () => {
 
     mockOctokitInstance = {
       search: {
-        issuesAndPullRequests: vi.fn().mockResolvedValue({
-          // 1500 > 1000 → truncation warning expected.
-          data: { total_count: 1500, items: [] },
-        }),
+        // 1500 > 1000 → truncation warning expected.
+        issuesAndPullRequests: vi.fn(({ page }: { page: number }) =>
+          Promise.resolve({
+            data: { total_count: 1500, items: ownPRItems('heavyuser', 100, (page - 1) * 100 + 1) },
+          }),
+        ),
       },
     };
 
@@ -2017,7 +2094,7 @@ describe('fetchUserOpenPRs surfaces 1000-cap truncation (#1057 M25)', () => {
     mockOctokitInstance = {
       search: {
         issuesAndPullRequests: vi.fn().mockResolvedValue({
-          data: { total_count: 42, items: [] },
+          data: { total_count: 42, items: ownPRItems('normaluser', 42) },
         }),
       },
     };
@@ -2250,7 +2327,9 @@ describe('fetchUserOpenPRs auto-repairs known placeholder usernames', () => {
     const getAuthenticatedSpy = vi.fn().mockResolvedValue({ data: { login: 'real-user' } });
     mockOctokitInstance = {
       search: {
-        issuesAndPullRequests: vi.fn().mockResolvedValue({ data: { total_count: 5, items: [] } }),
+        issuesAndPullRequests: vi.fn().mockResolvedValue({
+          data: { total_count: 5, items: ownPRItems('real-user', 5) },
+        }),
       },
       users: { getAuthenticated: getAuthenticatedSpy },
     };
@@ -3717,6 +3796,100 @@ describe('fetchPRDetails head commit rewritten after a change request', () => {
   });
 });
 
+const day = (n: number) => `2026-02-0${n}T00:00:00Z`;
+const restCommit = (sha: string, login: string, date: string, parents: string[]) => ({
+  sha,
+  author: { login },
+  committer: { login },
+  commit: { author: { date }, committer: { date } },
+  parents: parents.map((parent) => ({ sha: parent })),
+});
+
+describe('fetchPRDetails with a commit list (REST path, #2135)', () => {
+  const prUrl = 'https://github.com/owner/repo/pull/1';
+  const fetchWith = async (state: string, commits: unknown[], getCommit = vi.fn()) => {
+    vi.mocked(getStateManager).mockReturnValue(makeStateManagerMock({ config: { excludeRepos: [], excludeOrgs: [] } }));
+    const review = {
+      state,
+      id: 9,
+      user: { login: 'maintainer', type: 'User' },
+      author_association: 'MEMBER',
+      body: 'This misses the empty case.',
+      submitted_at: day(3),
+      commit_id: 'reviewed',
+    };
+    const data = {
+      id: 1,
+      title: 'Test PR',
+      created_at: day(1),
+      updated_at: day(5),
+      head: { sha: 'head' },
+      mergeable: true,
+      mergeable_state: 'clean',
+      body: '',
+    };
+    vi.mocked(getOctokit).mockReturnValueOnce({
+      search: {
+        issuesAndPullRequests: vi
+          .fn()
+          .mockResolvedValue({ data: { total_count: 1, items: [{ html_url: prUrl, pull_request: {} }] } }),
+      },
+      pulls: {
+        get: vi.fn().mockResolvedValue({ data }),
+        listReviews: vi.fn().mockResolvedValue({ data: [review] }),
+        listReviewComments: vi.fn().mockResolvedValue({ data: [] }),
+        listCommits: vi.fn().mockResolvedValue({ data: commits }),
+      },
+      issues: {
+        listComments: vi.fn().mockResolvedValue({ data: [] }),
+        listEventsForTimeline: vi.fn().mockResolvedValue({ data: [] }),
+      },
+      repos: {
+        getCommit,
+        getCombinedStatusForRef: vi.fn().mockResolvedValue({ data: { state: 'success', statuses: [] } }),
+      },
+      checks: { listForRef: vi.fn().mockResolvedValue({ data: { check_runs: [] } }) },
+    } as never);
+    const monitor = new PRMonitor('fake-token');
+    const { prs } = await monitor.fetchUserOpenPRs();
+    return prs[0];
+  };
+
+  it('keeps needs_changes when the contributor only merged the base branch', async () => {
+    const getCommit = vi.fn();
+    const pr = await fetchWith(
+      'CHANGES_REQUESTED',
+      [
+        restCommit('reviewed', 'testuser', day(2), ['base']),
+        restCommit('head', 'testuser', day(4), ['reviewed', 'main']),
+      ],
+      getCommit,
+    );
+    expect(pr.actionReasons).toContain('needs_changes');
+    // HEAD and the reviewed commit are both in the list, so neither costs a request.
+    expect(getCommit).not.toHaveBeenCalled();
+  });
+
+  it("keeps changes_addressed when a maintainer's branch update sits on top of the fix", async () => {
+    const pr = await fetchWith('CHANGES_REQUESTED', [
+      restCommit('reviewed', 'testuser', day(2), ['base']),
+      restCommit('fix', 'testuser', day(4), ['reviewed']),
+      restCommit('head', 'maintainer', day(5), ['fix', 'main']),
+    ]);
+    expect(pr.waitReason).toBe('changes_addressed');
+  });
+
+  it('keeps needs_response when the branch was only rebased after a COMMENTED review', async () => {
+    const rebased = restCommit('head', 'testuser', day(2), ['newbase']);
+    rebased.commit.committer.date = day(4);
+    const getCommit = vi.fn().mockResolvedValue({ data: { commit: {}, parents: [{ sha: 'base' }] } });
+    const pr = await fetchWith('COMMENTED', [rebased], getCommit);
+
+    expect(getCommit.mock.calls.map(([args]) => args.ref)).toEqual(['reviewed']);
+    expect(pr.actionReason).toBe('needs_response');
+  });
+});
+
 // Most PRMonitor tests in this file use an Octokit without `graphql`, so
 // batchFetchPRDetails routes everything to REST. The batched path that real
 // `daily` runs take is covered in pr-monitor.graphql-path.test.ts; this one
@@ -3757,6 +3930,7 @@ describe('fetchUserOpenPRs assembles PRs from the batched GraphQL path', () => {
             ],
           },
           reviewThreads: { totalCount: 0, nodes: [] },
+          forcePushes: { pageInfo: { hasPreviousPage: false }, nodes: [] },
           commits: {
             nodes: [
               {

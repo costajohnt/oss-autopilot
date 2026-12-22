@@ -29,6 +29,7 @@ import * as fs from 'node:fs';
 import * as path from 'node:path';
 import { Command } from 'commander';
 import { commands } from './cli-registry.js';
+import { getKeyDef } from './core/config-registry.js';
 import { parseRegisteredTools } from './test-lib/registered-mcp-tools.js';
 
 const REPO_ROOT = path.resolve(__dirname, '../../..');
@@ -84,6 +85,41 @@ describe('README.md ↔ commands/ parity (#1379)', () => {
         commandNames.length,
       );
     }
+  });
+});
+
+/** Rows of the README table in "## Configuration": the backticked setting name and the whole row. */
+function readmeSettingsRows(): { setting: string; row: string }[] {
+  const lines = fs.readFileSync(README, 'utf8').split('\n');
+  const start = lines.findIndex((l) => /^##\s+Configuration\b/.test(l));
+  expect(start, 'README.md no longer has a "## Configuration" section — update this test').toBeGreaterThan(-1);
+  const rows: { setting: string; row: string }[] = [];
+  for (let i = start + 1; i < lines.length && !/^##\s/.test(lines[i]); i++) {
+    const m = /^\|\s*`([^`]+)`\s*\|/.exec(lines[i]);
+    if (m) rows.push({ setting: m[1], row: lines[i] });
+  }
+  return rows;
+}
+
+describe('README.md settings table ↔ config-registry parity (#2185)', () => {
+  /** Lists with no key of their own: `config` reads them by name and edits them with these keys. */
+  const LIST_MUTATORS: Readonly<Record<string, string>> = { excludeRepos: 'exclude-repo', excludeOrgs: 'exclude-org' };
+
+  it('every setting is a key `config` accepts, or a list whose row names the `config` key that edits it', () => {
+    const rows = readmeSettingsRows();
+    expect(rows.length, 'README settings table not found — update this test').toBeGreaterThan(5);
+    const rejected = rows
+      .filter(({ setting, row }) => {
+        const def = getKeyDef(setting);
+        if (def && def.settableVia !== 'auto') return false;
+        const mutator = LIST_MUTATORS[setting];
+        return !(mutator && getKeyDef(mutator)?.settableVia === 'config' && row.includes(`\`config ${mutator} `));
+      })
+      .map(({ setting }) => setting);
+    expect(
+      rejected,
+      `README settings table names settings \`config\` rejects (use the registry key, or name the \`config <key>\` that edits the list): ${rejected.join(', ')}`,
+    ).toEqual([]);
   });
 });
 

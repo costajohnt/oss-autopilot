@@ -8,7 +8,10 @@ import * as os from 'node:os';
 import * as path from 'node:path';
 
 const mockSearch = vi.fn();
-const mockScoutState = { searchRotation: { languageOffset: 0 } as { languageOffset: number; lastRotatedAt?: string } };
+const mockScoutState = {
+  searchRotation: { languageOffset: 0 } as { languageOffset: number; lastRotatedAt?: string },
+  preferences: { excludeRepos: ['excluded/repo'], aiPolicyBlocklist: ['matplotlib/matplotlib'] },
+};
 
 vi.mock('./scout-bridge.js', async () => {
   const actual = await vi.importActual<typeof import('./scout-bridge.js')>('./scout-bridge.js');
@@ -38,6 +41,8 @@ vi.mock('../core/starred-repos.js', () => ({
 }));
 
 import { getStateManager, maybeCheckpoint } from '../core/index.js';
+import { ConcurrencyError } from '../core/errors.js';
+import { SearchOutputSchema } from '../formatters/json.js';
 import { createAutopilotScout, type ScoutBridgeDiagnostics } from './scout-bridge.js';
 import {
   runSearch,
@@ -46,6 +51,17 @@ import {
   readExcludeFile,
   SEARCH_SEEN_RETENTION_DAYS,
 } from './search.js';
+
+/** Scout's own ValidationError, which it does not export; only its zero-candidate throw sets `strategiesUsed`. */
+class ScoutValidationError extends Error {
+  override readonly name = 'ValidationError';
+  constructor(
+    message: string,
+    readonly strategiesUsed?: string[],
+  ) {
+    super(message);
+  }
+}
 
 /** A scout `ProjectHealth` success snapshot for a healthy, active repo. */
 function healthyProjectHealth(repo: string) {
@@ -68,6 +84,9 @@ function healthyProjectHealth(repo: string) {
 const mockGetStateManager = vi.mocked(getStateManager);
 const mockMaybeCheckpoint = vi.mocked(maybeCheckpoint);
 
+/** When a mock was first called, for ordering assertions. */
+const firstCallOrder = (fn: { mock: { invocationCallOrder: number[] } }) => fn.mock.invocationCallOrder[0];
+
 /** State mock with open PRs in the last digest, for the per-repo cap tests. */
 function stateWithOpenPRs(openRepos: string[], repoScores: Record<string, { mergedPRCount: number }> = {}) {
   mockGetStateManager.mockReturnValue({
@@ -80,6 +99,8 @@ function stateWithOpenPRs(openRepos: string[], repoScores: Record<string, { merg
     getSearchSeen: vi.fn().mockReturnValue([]),
     setSearchSeen: vi.fn(),
     setSearchRotation: vi.fn(),
+    reloadIfChanged: vi.fn().mockReturnValue(false),
+    batch: (fn: () => void) => fn(),
   } as any);
 }
 
@@ -116,8 +137,64 @@ describe('runSearch', () => {
       getSearchSeen: vi.fn().mockReturnValue([]),
       setSearchSeen: vi.fn(),
       setSearchRotation: vi.fn(),
+      reloadIfChanged: vi.fn().mockReturnValue(false),
+      batch: (fn: () => void) => fn(),
     } as any);
     mockScoutState.searchRotation = { languageOffset: 0 };
+  });
+
+  describe('recording the seen-set while another process writes state (#2200)', () => {
+    const candidate = { issue: { url: 'https://github.com/o/r/issues/1', repo: 'o/r' } };
+
+    it('reloads state right before recording, not before the search', async () => {
+      mockSearch.mockResolvedValue({ candidates: [candidate], excludedRepos: [], aiPolicyBlocklist: [] });
+      const sm = mockGetStateManager();
+
+      await runSearch({ maxResults: 5 });
+
+      expect(sm.reloadIfChanged).toHaveBeenCalledTimes(1);
+      expect(firstCallOrder(vi.mocked(sm.reloadIfChanged))).toBeGreaterThan(firstCallOrder(mockSearch));
+      expect(firstCallOrder(vi.mocked(sm.reloadIfChanged))).toBeLessThan(firstCallOrder(vi.mocked(sm.setSearchSeen)));
+    });
+
+    it('returns the candidates with seenRecordError when the save still fails, and pushes nothing', async () => {
+      mockSearch.mockResolvedValue({ candidates: [candidate], excludedRepos: [], aiPolicyBlocklist: [] });
+      const sm = mockGetStateManager();
+      sm.batch = () => {
+        throw new ConcurrencyError(1, 2);
+      };
+
+      const result = await runSearch({ maxResults: 5 });
+
+      expect(result.candidates).toHaveLength(1);
+      expect(result.seenRecordError).toMatch(/next search may show these issues again/);
+      expect(result.seenRecordError).toMatch(/wrote state\.json concurrently/);
+      expect(mockMaybeCheckpoint).not.toHaveBeenCalled();
+    });
+
+    it('lets an error that is not a save failure out: a bug in the mutation is not a lost seen-set', async () => {
+      mockSearch.mockResolvedValue({ candidates: [candidate], excludedRepos: [], aiPolicyBlocklist: [] });
+      const sm = mockGetStateManager();
+      sm.batch = () => {
+        throw new TypeError('setSearchSeen is not a function');
+      };
+
+      await expect(runSearch({ maxResults: 5 })).rejects.toThrow(TypeError);
+    });
+
+    it('records the seen-set and the rotation cursor in one save', async () => {
+      mockSearch.mockResolvedValue({ candidates: [candidate], excludedRepos: [], aiPolicyBlocklist: [] });
+      const sm = mockGetStateManager();
+      const batch = vi.fn((fn: () => void) => fn());
+      sm.batch = batch;
+
+      const result = await runSearch({ maxResults: 5 });
+
+      expect(batch).toHaveBeenCalledTimes(1);
+      expect(sm.setSearchSeen).toHaveBeenCalledTimes(1);
+      expect(sm.setSearchRotation).toHaveBeenCalledTimes(1);
+      expect(result.seenRecordError).toBeUndefined();
+    });
   });
 
   it('with record: false, writes no seen-set or rotation and skips the Gist checkpoint', async () => {
@@ -155,6 +232,8 @@ describe('runSearch', () => {
       getSearchSeen: vi.fn().mockReturnValue([]),
       setSearchSeen: vi.fn(),
       setSearchRotation: vi.fn(),
+      reloadIfChanged: vi.fn().mockReturnValue(false),
+      batch: (fn: () => void) => fn(),
     } as any);
     mockSearch.mockResolvedValue({
       candidates: [unlockCandidate(1, {})],
@@ -194,6 +273,70 @@ describe('runSearch', () => {
     expect(sm.setSearchRotation.mock.invocationCallOrder[0]).toBeLessThan(
       mockMaybeCheckpoint.mock.invocationCallOrder[0],
     );
+  });
+
+  describe('a search that finds nothing (#2139)', () => {
+    const message = 'No issue candidates found across all search phases. Phase 2 (general): timed out.';
+
+    /** What scout throws: its rotation has already moved on when the error leaves search(). */
+    function scoutFindsNothing(): void {
+      mockSearch.mockImplementation(() => {
+        mockScoutState.searchRotation = { languageOffset: 4 };
+        return Promise.reject(new ScoutValidationError(message, ['broad', 'maintained']));
+      });
+    }
+
+    it.each([
+      [[], ''],
+      [['broad'], ' Phase 2 (general): general: timed out.'],
+      [['orgs', 'broad'], ' Orgs phase (preferred orgs): timed out. Phase 2 (general): general: timed out.'],
+    ])('rethrows when no phase completed (ran: %j), and saves nothing', async (strategiesUsed, details) => {
+      const failure = `No issue candidates found across all search phases.${details} Try adjusting your search criteria.`;
+      mockSearch.mockImplementation(() => {
+        mockScoutState.searchRotation = { languageOffset: 4 };
+        return Promise.reject(new ScoutValidationError(failure, strategiesUsed));
+      });
+
+      await expect(runSearch({ maxResults: 5 })).rejects.toThrow(failure);
+
+      const sm = mockGetStateManager.mock.results[0].value;
+      expect(sm.setSearchRotation).not.toHaveBeenCalled();
+      expect(sm.setSearchSeen).not.toHaveBeenCalled();
+      expect(mockMaybeCheckpoint).not.toHaveBeenCalled();
+    });
+
+    it('returns an empty result with the message, and saves the new rotation', async () => {
+      scoutFindsNothing();
+
+      const result = await runSearch({ maxResults: 5 });
+
+      expect(result).toMatchObject({
+        candidates: [],
+        excludedRepos: ['excluded/repo'],
+        aiPolicyBlocklist: ['matplotlib/matplotlib'],
+        noResultsMessage: message,
+      });
+      expect(SearchOutputSchema.parse(result).noResultsMessage).toBe(message);
+      const sm = mockGetStateManager.mock.results[0].value;
+      expect(sm.setSearchRotation).toHaveBeenCalledWith({ languageOffset: 4 });
+      expect(mockMaybeCheckpoint).toHaveBeenCalledTimes(1);
+    });
+
+    it('with record: false, saves nothing', async () => {
+      scoutFindsNothing();
+
+      const { noResultsMessage } = await runSearch({ maxResults: 5, record: false });
+      expect(noResultsMessage).toBe(message);
+
+      const sm = mockGetStateManager.mock.results[0].value;
+      expect(sm.setSearchRotation).not.toHaveBeenCalled();
+      expect(mockMaybeCheckpoint).not.toHaveBeenCalled();
+    });
+
+    it('rethrows any other validation error', async () => {
+      mockSearch.mockRejectedValue(new ScoutValidationError('Invalid strategy'));
+      await expect(runSearch({ maxResults: 5 })).rejects.toThrow('Invalid strategy');
+    });
   });
 
   it('checkpoints the Gist after recording the seen-set and surfaces a failed push (#1629)', async () => {
@@ -413,6 +556,8 @@ describe('runSearch', () => {
       getSearchSeen: vi.fn().mockReturnValue([]),
       setSearchSeen: vi.fn(),
       setSearchRotation: vi.fn(),
+      reloadIfChanged: vi.fn().mockReturnValue(false),
+      batch: (fn: () => void) => fn(),
     } as any);
 
     const result = await runSearch({ maxResults: 5 });
@@ -575,6 +720,8 @@ describe('runSearch', () => {
       getSearchSeen: vi.fn().mockReturnValue([]),
       setSearchSeen: vi.fn(),
       setSearchRotation: vi.fn(),
+      reloadIfChanged: vi.fn().mockReturnValue(false),
+      batch: (fn: () => void) => fn(),
     } as any);
 
     const result = await runSearch({ maxResults: 5 });
@@ -611,8 +758,8 @@ describe('runSearch', () => {
     const result = await runSearch({ maxResults: 5 });
 
     // No repoScore (never contributed), but scout's health says 90% merge rate
-    // and commits this week: 10 for both, one-band drop for unknown response → 7.
-    expect(result.candidates[0].grade.score).toBe(7);
+    // and commits this week: 10 for both. Scout's placeholder response time costs nothing (#2170).
+    expect(result.candidates[0].grade.score).toBe(10);
     expect(result.candidates[0].recommendation).toBe('approve');
   });
 
@@ -787,6 +934,8 @@ describe('runSearch', () => {
         getSearchSeen: vi.fn().mockReturnValue([]),
         setSearchSeen: vi.fn(),
         setSearchRotation: vi.fn(),
+        reloadIfChanged: vi.fn().mockReturnValue(false),
+        batch: (fn: () => void) => fn(),
       } as any);
     }
 
@@ -973,6 +1122,7 @@ describe('parseSearchStrategies (#1244 selector)', () => {
 
   it('throws with a helpful message on an unknown strategy', () => {
     expect(() => parseSearchStrategies('bogus')).toThrow(/Unknown search strategy "bogus"/);
+    expect(() => parseSearchStrategies('bogus')).toThrow(expect.objectContaining({ name: 'ValidationError' }));
     expect(() => parseSearchStrategies('broad,nope')).toThrow(
       /Valid strategies: merged, orgs, starred, broad, maintained, all/,
     );

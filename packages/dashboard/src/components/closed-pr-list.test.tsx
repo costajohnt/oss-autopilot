@@ -64,10 +64,10 @@ describe('ClosedPRList', () => {
 
   it('renders table headers with scope="col"', () => {
     const { container } = render(<ClosedPRList closedPRs={prs} onBack={() => {}} />);
+    // Counted first: a table with no headers used to pass this test (#2187).
     const headers = container.querySelectorAll('th');
-    headers.forEach((th) => {
-      expect(th.getAttribute('scope')).toBe('col');
-    });
+    expect(headers).toHaveLength(2);
+    expect([...headers].map((th) => th.getAttribute('scope'))).toEqual(['col', 'col']);
   });
 
   it('renders table with correct column headers', () => {

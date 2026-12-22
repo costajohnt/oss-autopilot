@@ -33,7 +33,7 @@ import * as fs from 'node:fs';
 import * as path from 'node:path';
 import type { Octokit } from '@octokit/rest';
 import { classifyCloseReason, classifySelfClose, type CloseContext } from '../core/close-reason.js';
-import { errorMessage, isRateLimitOrAuthError } from '../core/errors.js';
+import { errorMessage, isGraphqlRateLimited, isRateLimitOrAuthError } from '../core/errors.js';
 import {
   fetchClosedPRsSince,
   fetchMergedPRsSince,
@@ -41,7 +41,6 @@ import {
   type PRsSinceResult,
 } from '../core/github-stats.js';
 import { getOctokit, requireGitHubToken, getStateManager, parseGitHubUrl } from '../core/index.js';
-import { isGraphqlRateLimited } from '../core/pr-graphql.js';
 import { getFirstMaintainerResponseAt, MAINTAINER_RESPONSE_RULE } from '../core/review-analysis.js';
 import { maybeCheckpoint } from '../core/state.js';
 import type { PickSnapshot, StoredClosedPR, StoredMergedPR } from '../core/types.js';
@@ -49,6 +48,7 @@ import { detectIssueListPath } from './locate-issue-list.js';
 import { findListEntryUrlByPrUrl } from './merge-loop.js';
 import { parseIssueList } from './parse-list.js';
 
+const MODULE = 'ledger-backfill';
 const BATCH_SIZE = 40;
 /** The curated list keeps issues scored at least this (see /oss-search's score filter). */
 const LIST_KEEP_SCORE = 6;
@@ -327,6 +327,12 @@ async function fetchHistory<T>(
   return history.prs;
 }
 
+/** `err` itself, so its status still classifies it, saying also that the rows kept so far did not reach the Gist. */
+function withSyncWarning(err: unknown, warning: string | null): unknown {
+  if (warning && err instanceof Error) err.message = `${err.message}. ${warning}`;
+  return err;
+}
+
 export async function runLedgerBackfill(options: { issueListPath?: string } = {}): Promise<LedgerBackfillOutput> {
   const stateManager = getStateManager();
   const warnings: string[] = [];
@@ -347,8 +353,18 @@ export async function runLedgerBackfill(options: { issueListPath?: string } = {}
   // that walk keeps them; storing them first also keeps a PR that has since
   // merged out of the closed ledger.
   const history = await fetchHistory('merged', fetchMergedPRsSince, octokit, config, warnings);
+  // Each walk is long: without a reload, a write by another process in that
+  // time fails the save and the walk is lost (#2159).
+  stateManager.reloadIfChanged();
   const { added: mergedAdded } = stateManager.addMergedPRs(history);
-  const closedHistory = await fetchHistory('closed', fetchClosedPRsSince, octokit, config, warnings);
+  let closedHistory: StoredClosedPR[];
+  try {
+    closedHistory = await fetchHistory('closed', fetchClosedPRsSince, octokit, config, warnings);
+  } catch (err) {
+    // In Gist mode the merged rows are only in the cache so far, and the next bootstrap overwrites that.
+    throw withSyncWarning(err, await maybeCheckpoint(stateManager, MODULE, () => stateManager.addMergedPRs(history)));
+  }
+  stateManager.reloadIfChanged();
   const { added: closedAdded } = stateManager.addClosedPRs(closedHistory);
 
   // 1. GitHub: openedAt, closing issue, close reason, first response, for
@@ -379,16 +395,15 @@ export async function runLedgerBackfill(options: { issueListPath?: string } = {}
       }
     }
     if (!fatal && failedBatches === Math.ceil(needsFetch.length / BATCH_SIZE)) {
-      throw new Error(`Every GitHub batch failed: ${warnings.join('; ')}`);
+      // Thrown after the checkpoint below, so the history rows added above are kept.
+      fatal = new Error(`Every GitHub batch failed: ${warnings.join('; ')}`);
     }
   }
 
   // 2. Merge into fresh state: the GitHub phase can take a while, and upgrades
   // only fill missing fields, so re-applying them to reloaded state is safe.
   stateManager.reloadIfChanged();
-  const merged = stateManager.getMergedPRs();
-  const closed = stateManager.getClosedPRs();
-  const before = countFilled([...merged, ...closed]);
+  const before = countFilled([...stateManager.getMergedPRs(), ...stateManager.getClosedPRs()]);
   const snapshotFor = (issueUrl: string | undefined) =>
     issueUrl && stateManager.getPickSnapshots().some((p) => p.issueUrl.toLowerCase() === issueUrl.toLowerCase());
   const now = new Date().toISOString();
@@ -412,11 +427,12 @@ export async function runLedgerBackfill(options: { issueListPath?: string } = {}
     // Again, in case the reload above or a Gist conflict retry dropped them.
     stateManager.addMergedPRs(history);
     stateManager.addClosedPRs(closedHistory);
+    // Read here, not before: rows read before a Gist conflict would bring back ones another machine removed (#2178).
     stateManager.addMergedPRs(
-      merged.map((e) => ({ url: e.url, title: e.title, mergedAt: e.mergedAt, ...recovered(e) })),
+      stateManager.getMergedPRs().map((e) => ({ url: e.url, title: e.title, mergedAt: e.mergedAt, ...recovered(e) })),
     );
     stateManager.addClosedPRs(
-      closed.map((e) => {
+      stateManager.getClosedPRs().map((e) => {
         const node = nodes.get(e.url);
         const closedEvent = node?.timelineItems?.nodes.at(-1);
         // No closed event in the answer: leave the reason unset rather than guess.
@@ -442,8 +458,8 @@ export async function runLedgerBackfill(options: { issueListPath?: string } = {}
   stateManager.batch(applyLedger);
 
   const after = countFilled([...stateManager.getMergedPRs(), ...stateManager.getClosedPRs()]);
-  const gistSyncWarning = await maybeCheckpoint(stateManager, 'ledger-backfill', () => stateManager.batch(applyLedger));
-  if (fatal) throw fatal;
+  const gistSyncWarning = await maybeCheckpoint(stateManager, MODULE, () => stateManager.batch(applyLedger));
+  if (fatal) throw withSyncWarning(fatal, gistSyncWarning);
   return {
     mergedAdded,
     closedAdded,

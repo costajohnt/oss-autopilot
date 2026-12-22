@@ -18,8 +18,19 @@
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 import { errorMessage, ValidationError } from '../core/errors.js';
-import { ENTRY_LINE_RE, ENTRY_MARKER_RE, lineMentionsUrl } from './curated-list.js';
+import { canonicalGitHubUrl } from '../core/urls.js';
+import {
+  directNotes,
+  ENTRY_LINE_RE,
+  entryBlockEnd,
+  fencedLines,
+  findEntries,
+  hasOwnPrNote,
+  isStruck,
+  splitListLines,
+} from './curated-list.js';
 import { configuredIssueListPath } from './locate-issue-list.js';
+import { PR_URL_PATTERN } from './validation.js';
 
 export interface MarkDoneOptions {
   issueUrl: string;
@@ -72,35 +83,33 @@ function prNumberLabel(prUrl: string): string {
   return match ? `#${match[1]}` : 'PR';
 }
 
-/** Wrap a line in `~~...~~` if it isn't already. Returns the input unchanged when already wrapped. */
-function strikeLine(line: string): { line: string; alreadyStruck: boolean } {
-  // Strip the leading list marker so we wrap the content, not the bullet.
+/** Wrap a line in `~~...~~`: the content, not the list marker or trailing spaces. */
+function strikeLine(line: string): string {
   const markerMatch = line.match(/^(?:[*+-]\s+|\d+\.\s+|#{1,6}\s+)/);
   const prefix = markerMatch ? markerMatch[0] : '';
-  const body = line.slice(prefix.length);
-  if (body.startsWith(STRIKE) && body.endsWith(STRIKE) && body.length >= 4) {
-    return { line, alreadyStruck: true };
-  }
-  return { line: `${prefix}${STRIKE}${body}${STRIKE}`, alreadyStruck: false };
+  const body = line.slice(prefix.length).trimEnd();
+  return `${prefix}${STRIKE}${body}${STRIKE}${line.slice(prefix.length + body.length)}`;
 }
 
-/** Find the issue block (issue line plus any indented sub-bullets) that mentions the URL. */
-function findIssueBlock(lines: string[], issueUrl: string): IssueBlock | undefined {
-  for (let i = 0; i < lines.length; i++) {
-    const line = lines[i];
-    if (!ENTRY_LINE_RE.test(line)) continue;
-    if (!lineMentionsUrl(line, issueUrl)) continue;
-    let end = i + 1;
-    while (end < lines.length && /^\s{2,}/.test(lines[end])) end++;
-    return { start: i, end };
-  }
-  return undefined;
+/**
+ * Find the issue block (issue line plus any indented sub-bullets) of the URL.
+ * When the issue is listed more than once, the entry whose note names the PR wins.
+ */
+function findIssueBlock(
+  lines: string[],
+  fenced: boolean[],
+  opts: { issueUrl: string; prUrl: string },
+): IssueBlock | undefined {
+  const entries = findEntries(lines, fenced, opts.issueUrl);
+  const start = entries.find((i) => hasOwnPrNote(lines, i, fenced, opts.prUrl)) ?? entries.at(0);
+  return start === undefined ? undefined : { start, end: entryBlockEnd(lines, start) };
 }
 
 /** Find the `### repo/...` heading enclosing a given line index, plus its end (next heading at depth ≤ 3). */
-function findRepoSection(lines: string[], lineIndex: number): RepoSection | undefined {
+function findRepoSection(lines: string[], fenced: boolean[], lineIndex: number): RepoSection | undefined {
   let headingIndex: number | undefined;
   for (let i = lineIndex - 1; i >= 0; i--) {
+    if (fenced[i]) continue;
     if (REPO_HEADING_RE.test(lines[i])) {
       headingIndex = i;
       break;
@@ -110,7 +119,7 @@ function findRepoSection(lines: string[], lineIndex: number): RepoSection | unde
   if (headingIndex === undefined) return undefined;
   let end = lines.length;
   for (let i = headingIndex + 1; i < lines.length; i++) {
-    if (SECTION_BREAK_RE.test(lines[i])) {
+    if (!fenced[i] && SECTION_BREAK_RE.test(lines[i])) {
       end = i;
       break;
     }
@@ -119,13 +128,10 @@ function findRepoSection(lines: string[], lineIndex: number): RepoSection | unde
 }
 
 /** Count issue lines under a section that are NOT yet struck through. */
-function countOpenIssues(lines: string[], section: RepoSection): number {
+function countOpenIssues(lines: string[], fenced: boolean[], section: RepoSection): number {
   let open = 0;
   for (let i = section.headingIndex + 1; i < section.end; i++) {
-    const line = lines[i];
-    if (!ENTRY_LINE_RE.test(line)) continue;
-    const body = line.replace(ENTRY_MARKER_RE, '');
-    if (!(body.startsWith(STRIKE) && body.endsWith(STRIKE))) open++;
+    if (!fenced[i] && ENTRY_LINE_RE.test(lines[i]) && !isStruck(lines[i])) open++;
   }
   return open;
 }
@@ -146,10 +152,10 @@ export function markIssueAsDone(
   /** Set only when `marked` is false — why nothing changed. */
   reasonCode?: MarkDoneNoOpReason;
 } {
-  const hadTrailingNewline = content.endsWith('\n');
-  const lines = (hadTrailingNewline ? content.slice(0, -1) : content).split('\n');
+  const { lines, join } = splitListLines(content);
 
-  const block = findIssueBlock(lines, opts.issueUrl);
+  let fenced = fencedLines(lines);
+  const block = findIssueBlock(lines, fenced, opts);
   if (!block) {
     return {
       content,
@@ -162,68 +168,75 @@ export function markIssueAsDone(
   }
 
   const issueLine = lines[block.start];
-  const issueBody = issueLine.replace(ENTRY_MARKER_RE, '');
-  const alreadyMarked = issueBody.startsWith(STRIKE) && issueBody.endsWith(STRIKE);
-
-  if (alreadyMarked) {
-    const section = findRepoSection(lines, block.start);
+  if (isStruck(issueLine)) {
+    const section = findRepoSection(lines, fenced, block.start);
     return {
       content,
       marked: false,
       repoHeadingStruck: false,
-      remainingUnderRepo: section ? countOpenIssues(lines, section) : 0,
+      remainingUnderRepo: section ? countOpenIssues(lines, fenced, section) : 0,
       reason: 'already marked done',
       reasonCode: 'already-marked',
     };
   }
 
   // 1. Strike the issue line.
-  const struck = strikeLine(issueLine);
-  lines[block.start] = struck.line;
+  lines[block.start] = strikeLine(issueLine);
 
   // 2. Insert the **Done** sub-bullet after the issue line and any existing sub-bullets.
   const doneSubBullet = `${DONE_PREFIX} — PR [${prNumberLabel(opts.prUrl)}](${opts.prUrl}) submitted, ${opts.prStatus}.`;
-  // If the previously-existing sub-bullets already contain a Done line, treat as idempotent.
-  const existingSubBullets = lines.slice(block.start + 1, block.end);
-  const hasDoneAlready = existingSubBullets.some((l) => l.trim().startsWith('- **Done**'));
+  // If the entry's own notes already contain a Done line, treat as idempotent.
+  const hasDoneAlready = directNotes(lines, block.start, fenced).some((i) => lines[i].trim().startsWith('- **Done**'));
   if (!hasDoneAlready) {
     lines.splice(block.end, 0, doneSubBullet);
+    fenced = fencedLines(lines);
   }
 
   // 3. If every issue under this repo heading is now struck, strike the heading too.
-  const section = findRepoSection(lines, block.start);
+  const section = findRepoSection(lines, fenced, block.start);
   let repoHeadingStruck = false;
   let remaining = 0;
   if (section) {
-    // Recompute end since we may have inserted a sub-bullet.
-    const refreshed = findRepoSection(lines, block.start);
-    if (refreshed) {
-      remaining = countOpenIssues(lines, refreshed);
-      const headingLine = lines[refreshed.headingIndex];
-      const headingBody = headingLine.replace(/^#{3}\s+/, '');
-      const headingAlreadyStruck = headingBody.startsWith(STRIKE) && headingBody.endsWith(STRIKE);
-      if (remaining === 0 && !headingAlreadyStruck) {
-        const result = strikeLine(headingLine);
-        lines[refreshed.headingIndex] = result.line;
-        repoHeadingStruck = !result.alreadyStruck;
-      }
+    remaining = countOpenIssues(lines, fenced, section);
+    const headingLine = lines[section.headingIndex];
+    if (remaining === 0 && !isStruck(headingLine)) {
+      lines[section.headingIndex] = strikeLine(headingLine);
+      repoHeadingStruck = true;
     }
   }
 
-  let next = lines.join('\n');
-  if (hadTrailingNewline) next += '\n';
-
   return {
-    content: next,
+    content: join(lines),
     marked: true,
     repoHeadingStruck,
     remainingUnderRepo: remaining,
   };
 }
 
+/**
+ * Check what the caller asks to have written into the list (#2184): a real PR
+ * URL, and a status that stays on the Done line. Returns canonical values.
+ */
+function validateMarkDoneInput(options: MarkDoneOptions): { issueUrl: string; prUrl: string; prStatus: string } {
+  const issueUrl = canonicalGitHubUrl(options.issueUrl);
+  if (!issueUrl) throw new ValidationError(`Invalid GitHub issue or PR URL: ${options.issueUrl}`);
+  const prUrl = canonicalGitHubUrl(options.prUrl);
+  if (!prUrl || !PR_URL_PATTERN.test(prUrl)) {
+    throw new ValidationError(
+      `Invalid PR URL: ${options.prUrl}. Expected format: https://github.com/owner/repo/pull/123`,
+    );
+  }
+  const prStatus = options.prStatus.trim();
+  if (!prStatus || /[\n\r\u{2028}\u{2029}]/u.test(prStatus)) {
+    throw new ValidationError('The PR status must be a single non-empty line, e.g. "merged" or "CI passing".');
+  }
+  return { issueUrl, prUrl, prStatus };
+}
+
 /** Read → transform → write atomically (tmp + rename) so a crash mid-write can't corrupt the file. */
 // eslint-disable-next-line @typescript-eslint/require-await -- async keeps the Promise-returning contract callers rely on; the body has no await yet
 export async function runMarkIssueListItemDone(options: MarkDoneOptions): Promise<MarkDoneOutput> {
+  const input = validateMarkDoneInput(options);
   const filePath = path.resolve(options.listPath ?? configuredIssueListPath());
 
   if (!fs.existsSync(filePath)) {
@@ -237,11 +250,7 @@ export async function runMarkIssueListItemDone(options: MarkDoneOptions): Promis
     throw new Error(`Failed to read file: ${errorMessage(error)}`, { cause: error });
   }
 
-  const result = markIssueAsDone(content, {
-    issueUrl: options.issueUrl,
-    prUrl: options.prUrl,
-    prStatus: options.prStatus,
-  });
+  const result = markIssueAsDone(content, input);
 
   // #1406: a missing entry is a caller error, not a quiet success — the
   // consumer branch in workflows/draft-first-workflow.md already documents
@@ -249,7 +258,7 @@ export async function runMarkIssueListItemDone(options: MarkDoneOptions): Promis
   // Idempotent re-runs (already marked done) still resolve normally.
   if (result.reasonCode === 'not-found') {
     throw new ValidationError(
-      `Issue URL not found in the list: ${options.issueUrl} (${filePath}). ` +
+      `Issue URL not found in the list: ${input.issueUrl} (${filePath}). ` +
         'Check the URL and --list-path; the entry must exist before it can be marked done.',
     );
   }
@@ -272,7 +281,7 @@ export async function runMarkIssueListItemDone(options: MarkDoneOptions): Promis
   return {
     marked: result.marked,
     filePath,
-    url: options.issueUrl,
+    url: input.issueUrl,
     repoHeadingStruck: result.repoHeadingStruck,
     remainingUnderRepo: result.remainingUnderRepo,
     reason: result.reason,

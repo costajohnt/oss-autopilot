@@ -10,10 +10,13 @@
  */
 
 import type { Command } from 'commander';
-import { errorMessage, resolveErrorCode } from './core/errors.js';
+import { ConcurrencyError, ValidationError, errorMessage, resolveErrorCode } from './core/errors.js';
 import { outputJson, outputJsonError, outputJsonValidated } from './formatters/json.js';
 import type { ZodType } from 'zod';
+import { debug } from './core/logger.js';
 import { pacingLines } from './core/pacing.js';
+
+const MODULE = 'cli';
 
 /** Options commander parses for `search`; typed so reads are not `any`. */
 interface SearchCliOptions {
@@ -43,9 +46,11 @@ interface PrCreateCliOptions {
   json?: boolean;
   dir?: string;
   base?: string;
-  head: string;
+  head?: string;
   titleFile: string;
   bodyFile: string;
+  expectTitleSha256: string;
+  expectBodySha256: string;
   templateFile?: string;
   draft?: boolean;
   allowScriptMismatch?: boolean;
@@ -79,16 +84,34 @@ interface CLICommandDef {
  * Shared error handler for CLI action catch blocks. Exported so cli.ts can
  * route preAction-hook rejections (corrupt Gist, missing gist scope, rate
  * limit during bootstrap) through the same formatting instead of letting
- * them surface as raw unhandled rejections (#1386).
+ * them surface as raw unhandled rejections (#1386). argv is read too: a
+ * variadic option (`setup --set --json`) takes the flag as its value.
  */
 export function handleCommandError(err: unknown, json?: boolean): never {
   const msg = errorMessage(err);
-  if (json) {
+  if (json || process.argv.includes('--json')) {
     outputJsonError(msg, resolveErrorCode(err));
   } else {
     console.error(`Error: ${msg}`);
   }
   process.exit(1);
+}
+
+/** Parse a whole-number argument. `label` names it in the error, e.g. `count`. Trailing text (`5abc`) is refused. */
+function parsePositiveInteger(value: string, label: string): number {
+  const parsed = Number(value);
+  if (!Number.isSafeInteger(parsed) || parsed < 1) {
+    throw new ValidationError(`Invalid ${label} "${value}". Must be a positive integer.`);
+  }
+  return parsed;
+}
+
+function parsePort(value: string): number {
+  const port = Number(value);
+  if (!Number.isSafeInteger(port) || port < 1 || port > 65_535) {
+    throw new ValidationError(`Invalid port number: "${value}". Must be an integer between 1 and 65535.`);
+  }
+  return port;
 }
 
 /**
@@ -163,6 +186,38 @@ async function executeAction<T>(
   } catch (err) {
     handleCommandError(err, options.json);
   }
+}
+
+/** How many times a state-only command is run before a concurrent write is reported (#2200). */
+const CONFLICT_ATTEMPTS = 5;
+
+/**
+ * Run a command again when another process wrote state meanwhile (#2200):
+ * reload what it wrote, then re-run the command, up to CONFLICT_ATTEMPTS
+ * times. Only for commands that record a value in state and nothing else
+ * (no GitHub call, no file): each of their mutations is an absolute set, so a
+ * re-run on the reloaded state costs one more save. A search that conflicts
+ * keeps its results instead (search.ts). Twenty-four `dismiss` runs at once
+ * used to end with most of them failing with CONCURRENCY.
+ *
+ * The re-run happens only when the reload replaced the state held here. A
+ * failed save leaves its mutation in memory, so with nothing new on disk (a
+ * lock timeout, a lock taken over) the re-run would find the value already
+ * set, save nothing and report success for a write that never happened.
+ */
+export function withConflictRetry<T>(run: () => Promise<T>): () => Promise<T> {
+  return async () => {
+    for (let attempt = 1; ; attempt++) {
+      try {
+        return await run();
+      } catch (err) {
+        if (!(err instanceof ConcurrencyError) || attempt >= CONFLICT_ATTEMPTS) throw err;
+        const { getStateManager } = await import('./core/index.js');
+        if (!getStateManager().reloadIfChanged()) throw err;
+        debug(MODULE, `Another process wrote state; attempt ${attempt} of ${CONFLICT_ATTEMPTS} is run again`);
+      }
+    }
+  };
 }
 
 /** Print local repos in human-readable format (used by local-repos command). */
@@ -362,6 +417,7 @@ export const commands: CLICommandDef[] = [
   // ── State ──────────────────────────────────────────────────────────────
   {
     name: 'state',
+    localOnly: true,
     register(program) {
       program
         .command('state')
@@ -381,6 +437,7 @@ export const commands: CLICommandDef[] = [
               async () => (await import('./commands/state-cmd.js')).runStateUnlink(),
               (data) => {
                 console.log(`State written to ${data.localStatePath}`);
+                if (data.warning) console.error(`Warning: ${data.warning}`);
                 console.log('Persistence switched to local mode.');
                 if (data.previousGistId) {
                   console.log(`Previous Gist (${data.previousGistId}) was NOT deleted.`);
@@ -414,7 +471,7 @@ export const commands: CLICommandDef[] = [
                 );
                 if (data.gistId) console.log(`Gist ID: ${data.gistId}`);
                 if (data.gistDegraded) console.log('Status: DEGRADED (using local cache)');
-                console.log(`Last run: ${data.lastRunAt ?? 'Never'}`);
+                console.log(`Last saved: ${data.lastRunAt ?? 'Never'}`);
                 if (data.invalidEntries) {
                   if (data.invalidEntries.length === 0) {
                     console.log('Validation: no invalid PR URLs in stored state.');
@@ -465,14 +522,7 @@ export const commands: CLICommandDef[] = [
               const { runSearch, MAX_SEARCH_RESULTS, DEFAULT_SEARCH_RESULTS, parseSearchStrategies, readExcludeFile } =
                 await import('./commands/search.js');
               const strategies = parseSearchStrategies(options.strategy);
-              let maxResults = DEFAULT_SEARCH_RESULTS;
-              if (count !== undefined) {
-                const parsed = Number(count);
-                if (!Number.isFinite(parsed) || parsed < 1 || !Number.isInteger(parsed)) {
-                  throw new Error(`Invalid count "${count}". Must be a positive integer.`);
-                }
-                maxResults = parsed;
-              }
+              let maxResults = count === undefined ? DEFAULT_SEARCH_RESULTS : parsePositiveInteger(count, 'count');
               if (maxResults > MAX_SEARCH_RESULTS) {
                 console.warn(`Capping search to ${MAX_SEARCH_RESULTS} results (requested: ${maxResults})`);
                 maxResults = MAX_SEARCH_RESULTS;
@@ -490,11 +540,13 @@ export const commands: CLICommandDef[] = [
               if (data.reposAtCap.length > 0) {
                 console.log(`Skipped repos at your open-PR cap: ${data.reposAtCap.join(', ')}.`);
               }
+              // The results are complete; what could not be saved is said once (#2200).
+              if (data.seenRecordError) console.warn(`Warning: ${data.seenRecordError}`);
               if (data.candidates.length === 0) {
                 if (data.rateLimitWarning) {
                   console.warn(`\n${data.rateLimitWarning}\n`);
                 } else {
-                  console.log('No matching issues found.');
+                  console.log(data.noResultsMessage ?? 'No matching issues found.');
                 }
                 return;
               }
@@ -547,14 +599,7 @@ export const commands: CLICommandDef[] = [
             options,
             async () => {
               const { runFeatures, MAX_FEATURES_RESULTS } = await import('./commands/features.js');
-              let maxResults = 10;
-              if (count !== undefined) {
-                const parsed = Number(count);
-                if (!Number.isFinite(parsed) || parsed < 1 || !Number.isInteger(parsed)) {
-                  throw new Error(`Invalid count "${count}". Must be a positive integer.`);
-                }
-                maxResults = parsed;
-              }
+              let maxResults = count === undefined ? 10 : parsePositiveInteger(count, 'count');
               if (maxResults > MAX_FEATURES_RESULTS) {
                 console.warn(`Capping features to ${MAX_FEATURES_RESULTS} results (requested: ${maxResults})`);
                 maxResults = MAX_FEATURES_RESULTS;
@@ -563,7 +608,7 @@ export const commands: CLICommandDef[] = [
               if (options.anchorThreshold !== undefined) {
                 const parsed = Number(options.anchorThreshold);
                 if (!Number.isFinite(parsed) || !Number.isInteger(parsed) || parsed < 1 || parsed > 50) {
-                  throw new Error(
+                  throw new ValidationError(
                     `Invalid --anchor-threshold "${options.anchorThreshold}". Must be an integer in [1, 50].`,
                   );
                 }
@@ -573,7 +618,9 @@ export const commands: CLICommandDef[] = [
               if (options.splitRatio !== undefined) {
                 const parsed = Number(options.splitRatio);
                 if (!Number.isFinite(parsed) || parsed < 0 || parsed > 1) {
-                  throw new Error(`Invalid --split-ratio "${options.splitRatio}". Must be a number in [0, 1].`);
+                  throw new ValidationError(
+                    `Invalid --split-ratio "${options.splitRatio}". Must be a number in [0, 1].`,
+                  );
                 }
                 splitRatio = parsed;
               }
@@ -636,11 +683,13 @@ export const commands: CLICommandDef[] = [
             options,
             async () => (await import('./commands/vet.js')).runVet({ issueUrl }),
             (data) => {
-              const { issue, recommendation, reasonsToApprove, reasonsToSkip, grade } = data;
+              const { issue, recommendation, reasonsToApprove, reasonsToSkip, grade, verification, verifyError } = data;
               console.log(`\nVetting issue: ${issueUrl}\n`);
               console.log(`[${recommendation.toUpperCase()}] ${issue.repo}#${issue.number}: ${issue.title}`);
               console.log(`  URL: ${issue.url}`);
               console.log(`  Success score: ${grade.score}/10 (${grade.reason})`);
+              if (verification) console.log(`  Availability: ${verification.verdict} — ${verification.verdictReason}`);
+              if (verifyError) console.log(`  Availability: not verified (${verifyError}); check before starting`);
               if (reasonsToApprove.length > 0) console.log(`  Approve: ${reasonsToApprove.join(', ')}`);
               if (reasonsToSkip.length > 0) console.log(`  Skip: ${reasonsToSkip.join(', ')}`);
             },
@@ -731,10 +780,10 @@ export const commands: CLICommandDef[] = [
             options,
             async () => {
               const { runVetList } = await import('./commands/vet-list.js');
-              const concurrency = options.concurrency ? parseInt(options.concurrency, 10) : undefined;
-              if (concurrency !== undefined && (!Number.isFinite(concurrency) || concurrency < 1)) {
-                throw new Error(`Invalid concurrency "${options.concurrency}". Must be a positive integer.`);
-              }
+              const concurrency =
+                options.concurrency === undefined
+                  ? undefined
+                  : parsePositiveInteger(options.concurrency, 'concurrency');
               return runVetList({ issueListPath: options.path, concurrency, prune: options.prune });
             },
             (data) => {
@@ -881,7 +930,7 @@ export const commands: CLICommandDef[] = [
             async () => {
               const tier = String(options.tier).toLowerCase();
               if (tier !== 'pursue' && tier !== 'maybe' && tier !== 'skip') {
-                throw new Error(`Invalid --tier "${options.tier}". Must be one of: pursue, maybe, skip.`);
+                throw new ValidationError(`Invalid --tier "${options.tier}". Must be one of: pursue, maybe, skip.`);
               }
               return (await import('./commands/list-move-tier.js')).runListMoveTier({
                 issueUrl,
@@ -1168,19 +1217,20 @@ export const commands: CLICommandDef[] = [
     register(program) {
       program
         .command('config [key] [value]')
-        .description('Show or update configuration')
+        .description('Show configuration, read one setting (key only) or update it (key and value)')
         .option('--json', 'Output as JSON')
         .option('--list-keys', 'List every known config key with descriptions')
         .action(async (key, value, options) => {
           const { ConfigCommandOutputSchema } = await import('./formatters/json.js');
           await executeAction(
             options,
-            async () =>
+            withConflictRetry(async () =>
               (await import('./commands/config.js')).runConfig({
                 key,
                 value,
                 listKeys: options.listKeys,
               }),
+            ),
             (data) => {
               if ('keys' in data) {
                 console.log('\nConfig keys\n');
@@ -1196,11 +1246,13 @@ export const commands: CLICommandDef[] = [
               } else if ('config' in data) {
                 console.log('\n\u{2699}\u{FE0F} Current Configuration:\n');
                 console.log(JSON.stringify(data.config, null, 2));
-              } else {
+              } else if ('success' in data) {
                 console.log(`Set ${data.key} to: ${data.value}`);
                 if (data.warnings) {
                   for (const w of data.warnings) console.warn(w);
                 }
+              } else {
+                console.log(`${data.key}: ${JSON.stringify(data.value)}`);
               }
             },
             ConfigCommandOutputSchema,
@@ -1215,7 +1267,7 @@ export const commands: CLICommandDef[] = [
     register(program) {
       program
         .command('init <username>')
-        .description('Initialize with your GitHub username and import open PRs')
+        .description('Save your GitHub username (open PRs are fetched fresh by `daily`, nothing is imported)')
         .option('--json', 'Output as JSON')
         .action(async (username, options) => {
           const { InitOutputSchema } = await import('./formatters/json.js');
@@ -1247,7 +1299,9 @@ export const commands: CLICommandDef[] = [
           const { SetupOutputSchema } = await import('./formatters/json.js');
           await executeAction(
             options,
-            async () => (await import('./commands/setup.js')).runSetup({ reset: options.reset, set: options.set }),
+            withConflictRetry(async () =>
+              (await import('./commands/setup.js')).runSetup({ reset: options.reset, set: options.set }),
+            ),
             (data) => {
               if ('success' in data) {
                 // --set mode
@@ -1341,11 +1395,7 @@ export const commands: CLICommandDef[] = [
         .option('--no-open', 'Do not open browser automatically')
         .action(async (options) => {
           try {
-            const port = parseInt(options.port, 10);
-            if (isNaN(port) || port < 1 || port > 65_535) {
-              console.error(`Invalid port number: "${options.port}". Must be an integer between 1 and 65535.`);
-              process.exit(1);
-            }
+            const port = parsePort(options.port);
             const { serveDashboard } = await import('./commands/dashboard.js');
             await serveDashboard({ port, open: options.open });
           } catch (err) {
@@ -1358,18 +1408,11 @@ export const commands: CLICommandDef[] = [
         .option('--port <port>', 'Port to try first', '3000')
         .option('--json', 'Output as JSON')
         .action(async (options: { port: string; json?: boolean }) => {
-          const port = Number(options.port);
-          if (!Number.isSafeInteger(port) || port < 1 || port > 65_535) {
-            handleCommandError(
-              new Error(`Invalid port number: "${options.port}". Must be an integer between 1 and 65535.`),
-              options.json,
-            );
-          }
           const { DashboardLaunchOutputSchema } = await import('./formatters/json.js');
           const { runDashboardLaunch } = await import('./commands/dashboard-lifecycle.js');
           await executeAction(
             options,
-            () => runDashboardLaunch({ port }),
+            async () => runDashboardLaunch({ port: parsePort(options.port) }),
             (data) => {
               const note = data.status === 'already_running' ? ' (already running)' : '';
               console.log(`Dashboard: ${data.url}${note}`);
@@ -1577,9 +1620,9 @@ export const commands: CLICommandDef[] = [
             if (options.json) {
               if (options.compact) {
                 const { toCompactStartupOutput } = await import('./formatters/json.js');
-                outputJson(toCompactStartupOutput(data));
+                outputJson(toCompactStartupOutput(data), { clearStateNotices: true });
               } else {
-                outputJson(data);
+                outputJson(data, { clearStateNotices: true });
               }
             } else {
               if (!data.setupComplete) {
@@ -1614,7 +1657,7 @@ export const commands: CLICommandDef[] = [
           const { MoveOutputSchema } = await import('./formatters/json.js');
           await executeAction(
             options,
-            async () => (await import('./commands/move.js')).runMove({ prUrl, target }),
+            withConflictRetry(async () => (await import('./commands/move.js')).runMove({ prUrl, target })),
             (data) => {
               console.log(data.description);
             },
@@ -1640,7 +1683,9 @@ export const commands: CLICommandDef[] = [
         .action((url: string, options: { head?: string; json?: boolean }) =>
           executeAction(
             options,
-            async () => (await import('./commands/dismiss.js')).runDismiss({ url, head: options.head }),
+            withConflictRetry(async () =>
+              (await import('./commands/dismiss.js')).runDismiss({ url, head: options.head }),
+            ),
             (data) => {
               if (data.dismissed) {
                 console.log(`Dismissed: ${url}`);
@@ -1676,7 +1721,7 @@ export const commands: CLICommandDef[] = [
         .action((url, options) =>
           executeAction(
             options,
-            async () => (await import('./commands/dismiss.js')).runUndismiss({ url }),
+            withConflictRetry(async () => (await import('./commands/dismiss.js')).runUndismiss({ url })),
             (data) => {
               if (data.undismissed) {
                 console.log(`Undismissed: ${url}`);
@@ -1737,7 +1782,7 @@ export const commands: CLICommandDef[] = [
             const verbs = { claimed: 'Claimed', renewed: 'Renewed', 'took-over': 'Took over' } as const;
             await executeAction(
               options,
-              () =>
+              withConflictRetry(() =>
                 runWorkClaim({
                   url,
                   kind: options.kind as 'implementation' | 'pr',
@@ -1748,6 +1793,7 @@ export const commands: CLICommandDef[] = [
                   ttlHours: options.ttl,
                   takeover: options.takeover,
                 }),
+              ),
               (data) => {
                 console.log(
                   `${verbs[data.outcome]} ${data.claim.kind} on ${data.claim.url} for session ${data.claim.session} (expires ${data.claim.expiresAt})`,
@@ -1770,7 +1816,7 @@ export const commands: CLICommandDef[] = [
           const { runWorkFinish } = await import('./commands/work.js');
           await executeAction(
             options,
-            () => runWorkFinish({ url, session: options.session }),
+            withConflictRetry(() => runWorkFinish({ url, session: options.session })),
             (data) => {
               console.log(data.claim ? `Finished: ${url} (session ${data.claim.session})` : `No live claim on ${url}.`);
               if (data.gistSyncWarning) console.log(`Warning: ${data.gistSyncWarning}`);
@@ -1795,13 +1841,14 @@ export const commands: CLICommandDef[] = [
             const { runWorkRelease } = await import('./commands/work.js');
             await executeAction(
               options,
-              () =>
+              withConflictRetry(() =>
                 runWorkRelease({
                   url,
                   session: options.session,
                   kind: options.kind as 'implementation' | 'pr' | undefined,
                   pr: options.pr,
                 }),
+              ),
               (data) => {
                 if (data.recordedPR) console.log(`Recorded new PR ${data.recordedPR} for the pacing caps.`);
                 const lines = data.released.map((u) => '  ' + u).join('\n');
@@ -1867,8 +1914,12 @@ export const commands: CLICommandDef[] = [
               if (data.template) {
                 console.log(`\nPR template found at: ${data.source}\n`);
                 console.log(data.template);
+                if (data.error) console.error(`\nWarning: ${data.error}`);
               } else if (data.error) {
                 console.error(`\nWarning: Could not check for PR template: ${data.error}`);
+              } else if (data.templates.length > 0) {
+                console.log('\nThis repository has no default PR template; pick one of these when it fits:');
+                for (const t of data.templates) console.log(`\n--- ${t.source}\n${t.template}`);
               } else {
                 console.log('\nNo PR template found for this repository.');
               }
@@ -2004,12 +2055,23 @@ export const commands: CLICommandDef[] = [
         .description(
           'Run the PR preflight checks on the staged title and body, then open the PR with exactly that title, body and draft value; nothing is created on a failed check',
         )
-        .requiredOption('--head <head>', 'The PR head: <fork-owner>:<branch>, or <branch> in the same repo')
+        .option(
+          '--head <head>',
+          'The PR head: <fork-owner>:<branch>, or <branch> in the same repo (default: the checked-out branch in the repo origin points at)',
+        )
         .requiredOption('--title-file <path>', 'Staged PR title (a file in the draft directory)')
         .requiredOption('--body-file <path>', 'Staged PR body (a file in the draft directory)')
+        .requiredOption(
+          '--expect-title-sha256 <hex>',
+          'The sha256 `draft show` returned for the title the user approved; nothing is created when the file changed since',
+        )
+        .requiredOption(
+          '--expect-body-sha256 <hex>',
+          'The sha256 `draft show` returned for the body the user approved; nothing is created when the file changed since',
+        )
         .option(
           '--template-file <path>',
-          "The repo's PR template (a file in the draft directory); body lines copied from it are not a description",
+          "The repo's PR template (a file in the draft directory); body lines copied from it are not a description, as far as the repo's own templates have them",
         )
         .option('--dir <path>', 'Local clone or worktree with the head branch checked out (default: current directory)')
         .option('--base <branch>', 'Branch the PR will target (default: the upstream default branch)')
@@ -2017,21 +2079,27 @@ export const commands: CLICommandDef[] = [
         .option('--allow-script-mismatch', ALLOW_SCRIPT_MISMATCH_HELP)
         .option(
           '--accept <keys>',
-          'Comma-separated <id>:<state> keys the user agreed to, as a refusal prints them in brackets (repo-cap:warn, competing-work:at-risk); a competing-work fail only by its exact verdict',
+          "Comma-separated <id>:<state> keys the user agreed to: each check's acceptKeys, as a refusal prints them in brackets (repo-cap:at-cap, repo-policy:cla, competing-work:at-risk); a competing-work fail only by its exact verdict",
         )
         .option('--json', 'Output as JSON')
         .action(async (issue: string | undefined, options: PrCreateCliOptions) => {
           const { PrCreateOutputSchema } = await import('./formatters/json.js');
           const { runPrCreate, printPrCreate } = await import('./commands/pr-create.js');
-          const { readDraft } = await import('./commands/draft.js');
+          const { assertSha256, readDraft } = await import('./commands/draft.js');
+          /** The staged text, only when it is still what the user approved (#2145). */
+          const approved = (file: string, sha256: string, flag: string) => {
+            const { content } = readDraft(file);
+            assertSha256(content, sha256, flag);
+            return content;
+          };
           const run = async () =>
             runPrCreate({
               issue,
               dir: options.dir,
               base: options.base,
               head: options.head,
-              title: readDraft(options.titleFile).content,
-              body: readDraft(options.bodyFile).content,
+              title: approved(options.titleFile, options.expectTitleSha256, '--expect-title-sha256'),
+              body: approved(options.bodyFile, options.expectBodySha256, '--expect-body-sha256'),
               template: options.templateFile === undefined ? undefined : readDraft(options.templateFile).content,
               draft: options.draft === true,
               allowScriptMismatch: options.allowScriptMismatch === true,
@@ -2090,6 +2158,11 @@ export const commands: CLICommandDef[] = [
               if (data.mergeRate.percent !== null) {
                 console.log(
                   `  Merge rate (90d): ${data.mergeRate.percent.toFixed(0)}% (${data.mergeRate.merged}/${data.mergeRate.opened})`,
+                );
+              }
+              if (data.mergeRate.coveredSince) {
+                console.log(
+                  `  Too many PRs to read: merge time, merge rate and score cover only PRs opened since ${data.mergeRate.coveredSince}, and lean low`,
                 );
               }
             },
@@ -2173,7 +2246,7 @@ export const commands: CLICommandDef[] = [
               console.log(`Overnight report: ${data.reportPath}`);
               console.log(`  ${data.prepare.length} to prepare, ${data.judgment.length} need your judgment`);
               if (data.carriedPrepared > 0)
-                console.log(`  ${data.carriedPrepared} branch(es) carried over from an earlier run today`);
+                console.log(`  ${data.carriedPrepared} branch(es) carried over from an earlier run`);
               if (data.failures.length > 0)
                 console.log(`  ${data.failures.length} PR(s) could not be fetched (listed in the report)`);
               if (data.gistSyncWarning) console.log(`  Warning: ${data.gistSyncWarning}`);
@@ -2231,6 +2304,26 @@ export const commands: CLICommandDef[] = [
               }),
             (data) => {
               console.log(`Recorded as blocked (${data.attemptCount} attempts on the list): ${data.url}`);
+              if (data.gistSyncWarning) console.log(`  Warning: ${data.gistSyncWarning}`);
+            },
+          );
+        });
+
+      group
+        .command('publish')
+        .description(
+          'Publish the morning report as it is now to the Gist and the handoff directory (last step of a run)',
+        )
+        .requiredOption('--report <path>', 'The `reportPath` that `overnight run` returned')
+        .requiredOption('--run-at <iso>', 'The `runAt` that `overnight run` returned')
+        .option('--json', 'Output as JSON')
+        .action(async (options: { json?: boolean; report: string; runAt: string }) => {
+          const { runOvernightPublish } = await import('./commands/overnight.js');
+          await executeAction(
+            options,
+            async () => runOvernightPublish({ report: options.report, runAt: options.runAt }),
+            (data) => {
+              console.log(`Published where configured: ${data.reportPath}`);
               if (data.gistSyncWarning) console.log(`  Warning: ${data.gistSyncWarning}`);
             },
           );
@@ -2516,7 +2609,9 @@ Load it with:
         .action(async (options) => {
           await executeAction(
             options,
-            async () => (await import('./commands/guidelines.js')).runMarkExtracted({ repo: options.repo }),
+            withConflictRetry(async () =>
+              (await import('./commands/guidelines.js')).runMarkExtracted({ repo: options.repo }),
+            ),
             (data) => {
               console.log(`Marked ${data.marked} PR(s) in ${data.repo} as extracted.`);
             },
@@ -2533,10 +2628,10 @@ Load it with:
         .action(async (options: { repo: string; json?: boolean }) => {
           await executeAction(
             options,
-            async () => {
+            withConflictRetry(async () => {
               const { runMarkProposed } = await import('./commands/guidelines.js');
               return runMarkProposed({ repo: options.repo });
-            },
+            }),
             (data) => {
               console.log(`Marked ${data.marked} PR(s) in ${data.repo} as proposed (${data.path}).`);
             },
@@ -2566,7 +2661,7 @@ Load it with:
         .command('fetch-corpus')
         .description('Fetch raw PR comment bundles for the host extract-learnings prompt to consume')
         .requiredOption('--repo <owner/repo>', 'Repository identifier')
-        .option('--limit <n>', 'Max PRs to process (1-10, default 5)', (v: string) => parseInt(v, 10))
+        .option('--limit <n>', 'Max PRs to process (1-10, default 5)')
         .option('--force', 'Re-fetch even when commentsFetchedAt is already set')
         .option('--json', 'Output as JSON')
         .action(async (options) => {
@@ -2575,13 +2670,17 @@ Load it with:
             async () =>
               (await import('./commands/guidelines.js')).runFetchCorpus({
                 repo: options.repo,
-                limit: options.limit,
+                limit: options.limit === undefined ? undefined : parsePositiveInteger(options.limit, 'limit'),
                 forceRefetch: options.force,
               }),
             (data) => {
               console.log(`Fetched ${data.prCount} PR comment bundle(s) for ${data.repo}.`);
               if (data.skipped > 0) {
                 console.log(`  Skipped ${data.skipped} PR(s) already processed (use --force to re-fetch).`);
+              }
+              // A truncated bundle, or stamps that could not be saved (#2200).
+              if (data.warnings) {
+                for (const warning of data.warnings) console.log(`  Warning: ${warning}`);
               }
             },
           );
@@ -2659,7 +2758,7 @@ Load it with:
           const { maxOpenAiPrs, ...rest } = options;
           await executeAction(
             options,
-            () => runPolicySet({ ...rest, maxOpenAiPRs: maxOpenAiPrs }),
+            withConflictRetry(() => runPolicySet({ ...rest, maxOpenAiPRs: maxOpenAiPrs })),
             (data) => {
               printPolicy(data);
               const change = { added: `  Added ${data.repo} to`, removed: `  Removed ${data.repo} from` };
@@ -2681,7 +2780,7 @@ Load it with:
           const { runPolicyReset } = await import('./commands/policy.js');
           await executeAction(
             options,
-            () => runPolicyReset({ repo: options.repo }),
+            withConflictRetry(() => runPolicyReset({ repo: options.repo })),
             (data) => {
               console.log(data.deleted ? `Deleted the policy for ${data.repo}.` : `No policy stored for ${data.repo}.`);
             },
@@ -2790,7 +2889,7 @@ function printPolicy(data: import('./commands/policy.js').PolicyGetOutput): void
 /** Read full stdin content. Used when `guidelines store` content isn't passed inline. */
 async function readStdin(): Promise<string> {
   if (process.stdin.isTTY) {
-    throw new Error('No --content provided and stdin is a TTY. Pipe content or pass --content "...".');
+    throw new ValidationError('No --content provided and stdin is a TTY. Pipe content or pass --content "...".');
   }
   let data = '';
   for await (const chunk of process.stdin) data += chunk;

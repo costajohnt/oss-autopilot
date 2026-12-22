@@ -8,6 +8,7 @@
  */
 
 import { FetchedPR, ActionReason, WaitReason } from './types.js';
+import { signoffHints } from './ci-analysis.js';
 import { warn } from './logger.js';
 
 const ACTION_DISPLAY: Record<ActionReason, { label: string; description: (pr: FetchedPR) => string }> = {
@@ -26,7 +27,7 @@ const ACTION_DISPLAY: Record<ActionReason, { label: string; description: (pr: Fe
       const checks = pr.classifiedChecks || [];
       const actionable = checks.filter((c) => c.category === 'actionable');
       if (actionable.length > 0)
-        return `${actionable.length} check${actionable.length === 1 ? '' : 's'} failed: ${actionable.map((c) => c.name).join(', ')}`;
+        return `${actionable.length} check${actionable.length === 1 ? '' : 's'} failed: ${actionable.map((c) => c.name).join(', ')}${signoffHints(actionable)}`;
       const infrastructure = checks.filter((c) => c.category === 'infrastructure');
       if (infrastructure.length > 0)
         return `${infrastructure.length} check${infrastructure.length === 1 ? '' : 's'} cancelled/timed out (infrastructure)`;
@@ -68,7 +69,12 @@ const WAIT_DISPLAY: Record<WaitReason, { label: string; description: (pr: Fetche
   },
   pending_merge: {
     label: '[Waiting on Maintainer]',
-    description: () => 'Approved and CI passes — waiting for merge',
+    // The status tree reaches pending_merge with CI passing or unknown; an
+    // unknown status (no checks reported, or the lookup failed) is not a pass.
+    description: (pr) =>
+      pr.ciStatus === 'passing'
+        ? 'Approved and CI passes — waiting for merge'
+        : 'Approved, CI status unknown — waiting for merge',
   },
   changes_addressed: {
     label: '[Waiting on Maintainer]',

@@ -7,11 +7,13 @@
  */
 
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
+import { createHash } from 'node:crypto';
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 import * as os from 'node:os';
 import type { FetchedPR, DailyDigest, CommentedIssue, StoredMergedPR } from '../core/types.js';
 import { makeFetchedPR } from '../core/test-utils.js';
+import { GistConcurrencyError } from '../core/errors.js';
 import type { FetchPRsResult } from '../core/pr-monitor.js';
 import type { ReleaseIssueResult } from '../core/state.js';
 
@@ -42,6 +44,8 @@ const mockReleaseIssue = vi.fn<(issueUrl: string, claimedBefore?: string) => Rel
 // StateManager method mocks
 const mockGetState = vi.fn();
 const mockIsGistMode = vi.fn(() => false);
+const mockCheckpoint = vi.fn(() => Promise.resolve(true));
+const mockForgetUnpushedChanges = vi.fn();
 const mockUpdateRepoScore = vi.fn();
 const mockAddTrustedProject = vi.fn();
 const mockSetMonthlyMergedCounts = vi.fn();
@@ -66,6 +70,7 @@ const mockGetMergedPRWatermark = vi.fn((): string | undefined => undefined);
 const mockGetClosedPRWatermark = vi.fn((): string | undefined => undefined);
 // Search client behind the merged-ledger gap fetch (#1924); empty unless a test routes it.
 const mockSearchPRs = vi.fn();
+const mockGetRepo = vi.fn();
 
 // daily.ts imports everything from '../core/index.js', so we mock the whole barrel export.
 // PRMonitor and IssueConversationMonitor are used as classes (new PRMonitor(...)),
@@ -130,6 +135,8 @@ vi.mock('../core/index.js', async (importOriginal) => {
       getStateStaleness: vi.fn(() => null),
       getLoadRecovery: vi.fn(() => null),
       isGistMode: mockIsGistMode,
+      checkpoint: mockCheckpoint,
+      forgetUnpushedChanges: mockForgetUnpushedChanges,
       isGistDegraded: vi.fn(() => false),
       // Mirrors the real StateManager.getGistHealth (#1444), derived from
       // the same mocks so existing isGistMode/getState setups keep driving
@@ -151,7 +158,8 @@ vi.mock('../core/index.js', async (importOriginal) => {
     })),
     requireGitHubToken: vi.fn(() => 'test-token'),
     // The merged-ledger gap fetch (#1924) searches through this client.
-    getOctokit: vi.fn(() => ({ search: { issuesAndPullRequests: mockSearchPRs } })),
+    // A possible repo rename is confirmed by reading the old name (#2141).
+    getOctokit: vi.fn(() => ({ search: { issuesAndPullRequests: mockSearchPRs }, repos: { get: mockGetRepo } })),
     formatRelativeTime: vi.fn(() => '2 days ago'),
     PRMonitor: MockPRMonitor,
     IssueConversationMonitor: MockIssueConversationMonitor,
@@ -373,6 +381,18 @@ describe('executeDailyCheck()', () => {
     // State persistence is handled by batch() + autoSave() inside mutations
     // Verify the key mutation was called (setLastDigest)
     expect(mockSetLastDigest).toHaveBeenCalled();
+  });
+
+  it.each([
+    ['drops its changes after a conflict, which would undo removals made during the run', true, 1],
+    ['keeps them for the next sync after any other failure', false, 0],
+  ])('%s', async (_what, isConflict, times) => {
+    mockIsGistMode.mockReturnValue(true);
+    mockCheckpoint.mockRejectedValueOnce(isConflict ? new GistConcurrencyError(null, null) : new Error('offline'));
+    const { warnings } = await executeDailyCheck('test-token');
+    mockIsGistMode.mockReturnValue(false);
+    expect(mockForgetUnpushedChanges).toHaveBeenCalledTimes(times);
+    expect(warnings).toContainEqual(expect.objectContaining({ phase: 'gist-checkpoint' }));
   });
 
   it('calls setLastDigest to persist digest in state', async () => {
@@ -777,12 +797,31 @@ describe('executeDailyCheck() — repo score updates', () => {
       ...makeMergedResult(new Map([['new-org/tool', { count: 1, lastMergedAt: '2026-01-01T00:00:00Z' }]])),
       searchedPRs: [{ url: 'https://github.com/new-org/tool/pull/7', title: 'fix: thing' }],
     });
+    mockGetRepo.mockResolvedValue({ data: { full_name: 'new-org/tool' } });
 
     await executeDailyCheck('test-token');
 
     expect(mockRenameRepo).toHaveBeenCalledWith('old-owner/tool', 'new-org/tool');
     // The rename must land before the merged counts are written.
     expect(mockRenameRepo.mock.invocationCallOrder[0]).toBeLessThan(mockUpdateRepoScore.mock.invocationCallOrder[0]);
+  });
+
+  it('does not score a moved repo under the old name the cached counts still have (#2198)', async () => {
+    const PR = { title: 'fix: thing', mergedAt: '2026-01-01T00:00:00Z' };
+    mockGetMergedPRs.mockReturnValue([{ ...PR, url: 'https://github.com/new-org/tool/pull/7' }]);
+    mockFetchUserMergedPRCounts.mockResolvedValue({
+      ...makeMergedResult(new Map([['old-owner/tool', { count: 1, lastMergedAt: PR.mergedAt }]])),
+      searchedPRs: [{ url: 'https://github.com/old-owner/tool/pull/7', title: 'fix: thing' }],
+    });
+    mockFetchUserClosedPRCounts.mockResolvedValue(makeClosedResult(new Map([['old-owner/tool', 2]])));
+    mockGetRepo.mockResolvedValue({ data: { full_name: 'new-org/tool' } });
+
+    await executeDailyCheck('test-token');
+
+    const scored = mockUpdateRepoScore.mock.calls.map(([repo]) => repo as string);
+    expect(scored).not.toContain('old-owner/tool');
+    expect(mockUpdateRepoScore).toHaveBeenCalledWith('new-org/tool', { mergedPRCount: 1, lastMergedAt: PR.mergedAt });
+    expect(mockUpdateRepoScore).toHaveBeenCalledWith('new-org/tool', { closedWithoutMergeCount: 2 });
   });
 
   it('evicts reopened PRs from the closed ledger before the closed counts are written (#1923)', async () => {
@@ -1180,6 +1219,29 @@ describe('executeDailyCheck() — error resilience', () => {
 // ---------------------------------------------------------------------------
 // executeDailyCheck() — scout pass removal (#1458)
 // ---------------------------------------------------------------------------
+
+describe('executeDailyCheck() — HTTP cache sweep (#2159)', () => {
+  it('drops responses cached over a week ago and keeps newer ones, whose ETags still save requests', async () => {
+    const { getHttpCache } = await import('../core/http-cache.js');
+    const { getCacheDir } = await import('../core/paths.js');
+    const cache = getHttpCache();
+    const daysAgo = (days: number) => new Date(Date.now() - days * 86_400_000).toISOString();
+    for (const [url, days] of [
+      ['/old', 8],
+      ['/recent', 2],
+    ] as const) {
+      cache.set(url, 'etag', {});
+      const file = path.join(getCacheDir(), `${createHash('sha256').update(url).digest('hex')}.json`);
+      const entry = JSON.parse(fs.readFileSync(file, 'utf8')) as object;
+      fs.writeFileSync(file, JSON.stringify({ ...entry, cachedAt: daysAgo(days) }));
+    }
+
+    await executeDailyCheck('test-token');
+
+    expect(cache.get('/old')).toBeNull();
+    expect(cache.get('/recent')).not.toBeNull();
+  });
+});
 
 describe('executeDailyCheck() — persistence mode from a newer release (#2005)', () => {
   it('warns that a persistence mode a newer release added runs local-only (#2005)', async () => {
@@ -1890,6 +1952,80 @@ describe('executeDailyCheck() — status overrides (#644)', () => {
     expect(result.digest.waitingOnMaintainerPRs).toContain(overriddenPR.url);
     expect(result.digest.needsAddressingPRs).toHaveLength(0);
     expect(result.actionableIssues.map((i) => i.prUrl)).not.toContain(overriddenPR.url);
+  });
+
+  it('saves the previous row of a PR whose details failed to load, for the dashboard to show (#2148)', async () => {
+    const loaded = makePR({ repo: 'owner/repo', number: 1 });
+    const failed = makePR({ repo: 'owner/repo', number: 2 });
+    mockFetchUserOpenPRs.mockResolvedValue({ prs: [loaded], failures: [{ prUrl: failed.url, error: 'HTTP 502' }] });
+    mockIsPRShelved.mockReturnValue(false);
+    mockGetState.mockReturnValue({ ...stateWithOverrides({}), lastDigest: makeDigest([failed]) });
+    mockGenerateDigest.mockImplementation((prs: FetchedPR[]) => makeDigest(prs));
+
+    const result = await executeDailyCheck('test-token');
+
+    const persisted = mockSetLastDigest.mock.calls[0][0] as DailyDigest;
+    expect(persisted.openPRs.map((pr) => pr.url)).toEqual([loaded.url, failed.url]);
+    // This run's own output still lists what it loaded; `failures` has the rest.
+    expect(result.digest.openPRs.map((pr) => pr.url)).toEqual([loaded.url]);
+  });
+
+  it('keeps the rows a truncated open-PR search did not return, and names every carried row', async () => {
+    const loaded = makePR({ repo: 'owner/repo', number: 1 });
+    const failed = makePR({ repo: 'owner/repo', number: 2 });
+    const unseen = makePR({ repo: 'owner/repo', number: 3 });
+    const yesterday = new Date(Date.now() - 24 * 60 * 60 * 1000);
+    mockFetchUserOpenPRs.mockResolvedValue({
+      prs: [loaded],
+      failures: [{ prUrl: failed.url, error: 'HTTP 502' }],
+      searchTruncated: true,
+    });
+    const lastDigest = { ...makeDigest([failed, unseen]), generatedAt: yesterday.toISOString() };
+    mockGetState.mockReturnValue({ ...stateWithOverrides({}), lastDigest });
+    mockGenerateDigest.mockImplementation((prs: FetchedPR[]) => makeDigest(prs));
+
+    await executeDailyCheck('test-token');
+
+    const persisted = mockSetLastDigest.mock.calls[0][0] as DailyDigest;
+    expect(persisted.openPRs.map((pr) => pr.url)).toEqual([loaded.url, failed.url, unseen.url]);
+    expect(Object.keys(persisted.carriedPRs ?? {})).toEqual([failed.url, unseen.url]);
+  });
+
+  it('counts carried rows in the saved active and shelved totals, by their overridden status', async () => {
+    const loaded = makePR({ repo: 'owner/repo', number: 1 });
+    const active = makePR({ repo: 'owner/repo', number: 2 });
+    const dormant = makePR({ repo: 'owner/repo', number: 3, status: 'needs_addressing', stalenessTier: 'dormant' });
+    mockFetchUserOpenPRs.mockResolvedValue({
+      prs: [loaded],
+      failures: [active, dormant].map((pr) => ({ prUrl: pr.url, error: 'HTTP 502' })),
+    });
+    // Waiting by override, so the dormant rule shelves it.
+    const override = { status: 'waiting_on_maintainer', setAt: '2026-01-20T00:00:00Z', lastActivityAt: 'x' };
+    const state = { ...stateWithOverrides({ [dormant.url]: override }), lastDigest: makeDigest([active, dormant]) };
+    mockGetState.mockReturnValue(state);
+    setupOverrideMock(dormant.url, override);
+    mockGenerateDigest.mockImplementation((prs: FetchedPR[]) => makeDigest(prs));
+
+    await executeDailyCheck('test-token');
+
+    const persisted = mockSetLastDigest.mock.calls[0][0] as DailyDigest;
+    expect(persisted.summary.totalActivePRs).toBe(2);
+    expect(persisted.shelvedPRs.map((ref) => ref.url)).toEqual([dormant.url]);
+    // The rows themselves keep the raw status (#1445).
+    expect(persisted.openPRs.at(-1)?.status).toBe('needs_addressing');
+  });
+
+  it('treats a PR that failed to load as open for the closed ledger and engaged for its issue', async () => {
+    const loaded = makePR({ repo: 'owner/repo', number: 1 });
+    const failed = makePR({ repo: 'owner/repo', number: 2, issueUrl: 'https://github.com/owner/repo/issues/20' });
+    mockFetchUserOpenPRs.mockResolvedValue({ prs: [loaded], failures: [{ prUrl: failed.url, error: 'HTTP 502' }] });
+    mockGetState.mockReturnValue({ ...stateWithOverrides({}), lastDigest: makeDigest([failed]) });
+
+    await executeDailyCheck('test-token');
+
+    expect(mockEvictClosedPRs).toHaveBeenCalledWith([loaded.url, failed.url]);
+    const { engaged } = mockFetchCommentedIssues.mock.calls[0][0] as { engaged: Map<string, unknown> };
+    expect(Array.from(engaged, ([key]) => key)).toEqual(['owner/repo#20']);
   });
 
   it('PR overridden to needs_addressing appears in actionable issues', async () => {

@@ -25,13 +25,17 @@ const mockIsDashboardServeProcess = vi.fn();
 const mockIsDashboardServerRunning = vi.fn();
 const mockReadDashboardServerInfo = vi.fn();
 const mockRemoveDashboardServerInfo = vi.fn();
-vi.mock('./dashboard-process.js', () => ({
-  probeDashboardServer: () => mockProbeDashboardServer(),
-  isDashboardServeProcess: (pid: number) => mockIsDashboardServeProcess(pid),
-  isDashboardServerRunning: (port: number, pid: number) => mockIsDashboardServerRunning(port, pid),
-  readDashboardServerInfo: () => mockReadDashboardServerInfo(),
-  removeDashboardServerInfo: () => mockRemoveDashboardServerInfo(),
-}));
+vi.mock('./dashboard-process.js', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('./dashboard-process.js')>();
+  return {
+    dashboardUrl: actual.dashboardUrl,
+    probeDashboardServer: () => mockProbeDashboardServer(),
+    isDashboardServeProcess: (pid: number) => mockIsDashboardServeProcess(pid),
+    isDashboardServerRunning: (port: number, pid: number) => mockIsDashboardServerRunning(port, pid),
+    readDashboardServerInfo: () => mockReadDashboardServerInfo(),
+    removeDashboardServerInfo: () => mockRemoveDashboardServerInfo(),
+  };
+});
 
 const mockGetCLIVersion = vi.fn().mockReturnValue('0.44.6');
 const mockGetDataDir = vi.fn().mockReturnValue('/tmp');
@@ -53,7 +57,7 @@ function runningServer(info: ServerInfo): void {
     info,
     status: 'running',
     port: info.port,
-    url: `http://oss.localhost:${info.port}`,
+    url: `http://127.0.0.1:${info.port}`,
   });
 }
 
@@ -156,7 +160,7 @@ describe('launchDashboardServer', () => {
 
     const result = await launchDashboardServer();
 
-    expect(result).toEqual({ url: 'http://oss.localhost:3000', port: 3000, alreadyRunning: true });
+    expect(result).toEqual({ url: 'http://127.0.0.1:3000', port: 3000, alreadyRunning: true });
     expect(mockSpawn).not.toHaveBeenCalled();
   });
 
@@ -165,7 +169,7 @@ describe('launchDashboardServer', () => {
 
     const result = await launchDashboardServer();
 
-    expect(result).toEqual({ url: 'http://oss.localhost:3000', port: 3000, alreadyRunning: true });
+    expect(result).toEqual({ url: 'http://127.0.0.1:3000', port: 3000, alreadyRunning: true });
     expect(mockSpawn).not.toHaveBeenCalled();
   });
 
@@ -188,7 +192,7 @@ describe('launchDashboardServer', () => {
     expect(processKillSpy).toHaveBeenCalledWith(12_345, 'SIGTERM');
     expect(mockRemoveDashboardServerInfo).toHaveBeenCalled();
     expect(mockSpawn).toHaveBeenCalled();
-    expect(result).toEqual({ url: 'http://oss.localhost:3000', port: 3000, alreadyRunning: false });
+    expect(result).toEqual({ url: 'http://127.0.0.1:3000', port: 3000, alreadyRunning: false });
   });
 
   it('should return existing server when kill fails with EPERM (#548)', async () => {
@@ -208,7 +212,7 @@ describe('launchDashboardServer', () => {
     expect(mockRemoveDashboardServerInfo).not.toHaveBeenCalled();
     // Should NOT spawn — return existing server rather than a doomed attempt
     expect(mockSpawn).not.toHaveBeenCalled();
-    expect(result).toEqual({ url: 'http://oss.localhost:3000', port: 3000, alreadyRunning: true });
+    expect(result).toEqual({ url: 'http://127.0.0.1:3000', port: 3000, alreadyRunning: true });
   });
 
   it('should not kill server when getCLIVersion returns fallback 0.0.0', async () => {
@@ -221,12 +225,12 @@ describe('launchDashboardServer', () => {
     // Should NOT kill — unreliable version read
     expect(processKillSpy).not.toHaveBeenCalled();
     expect(mockSpawn).not.toHaveBeenCalled();
-    expect(result).toEqual({ url: 'http://oss.localhost:3000', port: 3000, alreadyRunning: true });
+    expect(result).toEqual({ url: 'http://127.0.0.1:3000', port: 3000, alreadyRunning: true });
   });
 
   it('should spawn detached child process when no server running', async () => {
     // PID file appears on first poll, server responds on probe
-    mockReadDashboardServerInfo.mockReturnValueOnce({ pid: 12_345, port: 3000, startedAt: '2026-01-01T00:00:00Z' });
+    mockReadDashboardServerInfo.mockReturnValueOnce({ pid: 99_999, port: 3000, startedAt: '2026-01-01T00:00:00Z' });
     mockIsDashboardServerRunning.mockResolvedValueOnce(true);
 
     const result = await launchDashboardServer();
@@ -236,11 +240,11 @@ describe('launchDashboardServer', () => {
       expect.arrayContaining(['dashboard', 'serve', '--port', '3000', '--no-open']),
       expect.objectContaining({ detached: true, stdio: 'ignore' }),
     );
-    expect(result).toEqual({ url: 'http://oss.localhost:3000', port: 3000, alreadyRunning: false });
+    expect(result).toEqual({ url: 'http://127.0.0.1:3000', port: 3000, alreadyRunning: false });
   });
 
   it('should use custom port when specified', async () => {
-    mockReadDashboardServerInfo.mockReturnValueOnce({ pid: 12_345, port: 8080, startedAt: '2026-01-01T00:00:00Z' });
+    mockReadDashboardServerInfo.mockReturnValueOnce({ pid: 99_999, port: 8080, startedAt: '2026-01-01T00:00:00Z' });
     mockIsDashboardServerRunning.mockResolvedValueOnce(true);
 
     const result = await launchDashboardServer({ port: 8080 });
@@ -251,12 +255,32 @@ describe('launchDashboardServer', () => {
 
   it('should handle port auto-increment by reading actual port from PID file', async () => {
     // Server auto-incremented from 3000 to 3001
-    mockReadDashboardServerInfo.mockReturnValueOnce({ pid: 12_345, port: 3001, startedAt: '2026-01-01T00:00:00Z' });
+    mockReadDashboardServerInfo.mockReturnValueOnce({ pid: 99_999, port: 3001, startedAt: '2026-01-01T00:00:00Z' });
     mockIsDashboardServerRunning.mockResolvedValueOnce(true);
 
     const result = await launchDashboardServer({ port: 3000 });
 
-    expect(result).toEqual({ url: 'http://oss.localhost:3001', port: 3001, alreadyRunning: false });
+    expect(result).toEqual({ url: 'http://127.0.0.1:3001', port: 3001, alreadyRunning: false });
+  });
+
+  it("reports another launch's server as already running when its record appears first (#2201)", async () => {
+    // Two launches at once: the other one's server claimed the PID file while this child was still starting.
+    mockReadDashboardServerInfo.mockReturnValueOnce({
+      pid: 12_345,
+      port: 3000,
+      startedAt: '2026-01-01T00:00:00Z',
+      lastBrowserOpenedAt: '2026-01-01T00:00:05Z',
+    });
+    mockIsDashboardServerRunning.mockResolvedValueOnce(true);
+
+    const result = await launchDashboardServer({ port: 3000 });
+
+    expect(result).toEqual({
+      url: 'http://127.0.0.1:3000',
+      port: 3000,
+      alreadyRunning: true,
+      lastBrowserOpenedAt: '2026-01-01T00:00:05Z',
+    });
   });
 
   it('should return null on timeout and kill orphan process', async () => {
@@ -287,7 +311,7 @@ describe('launchDashboardServer', () => {
   it('should unref the child process so parent can exit', async () => {
     const mockUnref = vi.fn();
     mockSpawn.mockReturnValue({ unref: mockUnref, on: vi.fn(), pid: 99_999 });
-    mockReadDashboardServerInfo.mockReturnValueOnce({ pid: 12_345, port: 3000, startedAt: '2026-01-01T00:00:00Z' });
+    mockReadDashboardServerInfo.mockReturnValueOnce({ pid: 99_999, port: 3000, startedAt: '2026-01-01T00:00:00Z' });
     mockIsDashboardServerRunning.mockResolvedValueOnce(true);
 
     await launchDashboardServer();
@@ -332,13 +356,38 @@ describe('launchDashboardServer', () => {
     expect(consoleSpy).toHaveBeenCalledWith(expect.stringContaining('exited prematurely'));
     consoleSpy.mockRestore();
   });
+
+  it('reuses the server another launch started when the child stops for it (#2201)', async () => {
+    // Two launches at once: this one's server found the other's PID file and exited 0.
+    mockSpawn.mockReturnValue({
+      unref: vi.fn(),
+      pid: 99_999,
+      on: vi.fn((event: string, cb: (...args: unknown[]) => void) => {
+        if (event === 'exit') queueMicrotask(() => cb(0));
+      }),
+    });
+    mockReadDashboardServerInfo.mockReturnValue(null);
+    mockProbeDashboardServer
+      .mockResolvedValueOnce({ status: 'none' }) // before the spawn
+      .mockResolvedValue({
+        info: { pid: 12_345, port: 3000, startedAt: '2026-01-01T00:00:00Z', version: '0.44.6' },
+        status: 'running',
+        port: 3000,
+        url: 'http://127.0.0.1:3000',
+      });
+
+    const result = await launchDashboardServer();
+
+    expect(result).toEqual({ url: 'http://127.0.0.1:3000', port: 3000, alreadyRunning: true });
+    expect(processKillSpy).not.toHaveBeenCalled();
+  });
 });
 
 describe('stopStaleDashboardServer version rules (#1882)', () => {
   let processKillSpy: ReturnType<typeof vi.spyOn>;
   let consoleSpy: ReturnType<typeof vi.spyOn>;
   const SERVER = { pid: 12_345, port: 3000, startedAt: '2026-01-01T00:00:00Z' };
-  const RUNNING = { url: 'http://oss.localhost:3000', port: 3000, alreadyRunning: true };
+  const RUNNING = { url: 'http://127.0.0.1:3000', port: 3000, alreadyRunning: true };
 
   beforeEach(() => {
     vi.clearAllMocks();
@@ -458,7 +507,7 @@ describe('runDashboardLaunch (#2039)', () => {
 
     expect(await runDashboardLaunch({ port: 3000 })).toEqual({
       status: 'already_running',
-      url: 'http://oss.localhost:3001',
+      url: 'http://127.0.0.1:3001',
       port: 3001,
       logFile: path.join(dataDir, 'dashboard.log'),
     });
@@ -466,14 +515,14 @@ describe('runDashboardLaunch (#2039)', () => {
   });
 
   it('starts a server with its output appended to the log file', async () => {
-    mockReadDashboardServerInfo.mockReturnValueOnce({ pid: 12_345, port: 3000, startedAt: '2026-01-01T00:00:00Z' });
+    mockReadDashboardServerInfo.mockReturnValueOnce({ pid: 99_999, port: 3000, startedAt: '2026-01-01T00:00:00Z' });
     mockIsDashboardServerRunning.mockResolvedValueOnce(true);
 
     const result = await runDashboardLaunch({ port: 3000 });
 
     expect(result).toEqual({
       status: 'launched',
-      url: 'http://oss.localhost:3000',
+      url: 'http://127.0.0.1:3000',
       port: 3000,
       logFile: path.join(dataDir, 'dashboard.log'),
     });

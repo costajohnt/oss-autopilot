@@ -8,6 +8,19 @@ import * as path from 'node:path';
 import type { ParseIssueListOutput, ParsedIssueItem } from '../formatters/json.js';
 import { errorMessage } from '../core/errors.js';
 import { parseGitHubUrl } from '../core/urls.js';
+import {
+  closedFenceLines,
+  copyUrl,
+  directNotes,
+  ENTRY_URL_RE,
+  entryBlockEnd,
+  fencedLines,
+  indentWidth,
+  isStruck,
+  listsOtherIssue,
+  opensWithUrl,
+  ownUrl,
+} from './curated-list.js';
 
 interface ParseListOptions {
   filePath: string;
@@ -32,49 +45,132 @@ function extractGitHubUrl(line: string): { repo: string; number: number; url: st
   return null;
 }
 
+/** A checked checkbox right after the list marker; `[x](url)` is a link titled "x". */
+const CHECKED_BOX_RE = /^\s*(?:(?:[-*+]|\d+\.)\s+)?\[x\](?!\()/i;
+
+/** A list item. Bullet markers need a space after them, so a `**bold**` paragraph is not one. */
+const LIST_ITEM_RE = /^\s*(?:[-*+]\s|\d+\.\s|\[[ x]\])/i;
+
+/** True for a list item with an issue or PR URL; a URL in prose does not make an entry. */
+function isEntryLine(line: string): boolean {
+  return LIST_ITEM_RE.test(line) && ENTRY_URL_RE.test(line);
+}
+
+/** A markdown link (one level of brackets allowed in its text) or a bare URL. */
+const LINK_RE = /\[(?:[^[\]]|\[[^[\]]*\])*\]\([^()]*\)|https?:\/\/\S+/g;
+
+/** Stands in for a link while looking for a tag, so a linked title is never read as a status. */
+const LINK = '\u{E000}';
+
+/**
+ * Where a "Done" status tag can start (#2138): at the start of the text, right
+ * after the leading link, or after a dash with a space on both sides (`--done`
+ * and `todo–done` are words of a title).
+ */
+const DONE_TAG_RE =
+  /(?:(?<=^\u{E000}?)|\s(?:--?|[—–])(?=\s))[\s*]*(?:[✓\p{Extended_Pictographic}]\u{FE0F}?[\s*]*)?(?:status:[\s*]*)?done/giu;
+
+/**
+ * What may follow the tag, up to the end of the line: punctuation, "merged", a
+ * PR number and a date. Any other word makes it a title ("Done button is
+ * misaligned", "Done - label wraps"), which sits after a dash too in
+ * `- [#12](url) — title`. `pruneIssueList` deletes on this match, so an
+ * unusual tag that is missed is better than a live entry that is lost.
+ */
+const DONE_TAG_END_RE =
+  /^(?:[\s*.,;:!()—–✓\p{Extended_Pictographic}\u{FE0F}-]|merged|(?:in\s+)?PR\s*(?:#\d+|\u{E000})|in\s+#\d+|\d{4}-\d{2}-\d{2})*$/iu;
+
+/** What makes a bold tag final: a numbered or linked PR, or "merged". `**Done** PR was reverted` is still live. */
+const BOLD_DONE_END_RE = /^\*\*(?:\s+merged\b|[\s—–:(-]+(?:in\s+)?PR\s*(?:#\d|\u{E000}))/iu;
+
+/** A tag in front of the entry's link: `Done: [#12](url) Title`. */
+const DONE_BEFORE_LINK_RE = /^(?:[\s*.:!—–-]|\d{4}-\d{2}-\d{2})*\u{E000}/u;
+
+const FIXED_DONE_RE = /\s(?:--?|[—–])\s+fixed \(done\)[\s.]*$/i;
+
+/** `line` without its "Done" status tag, or null when it has none. */
+function withoutDoneTag(line: string): string | null {
+  const links: string[] = [];
+  const masked = line.replaceAll(LINK_RE, (link) => {
+    links.push(link);
+    return LINK;
+  });
+  const prefix = /^\s*(?:(?:[-*+]|\d+\.)\s+)?(?:\[[ x]\]\s*)?/i.exec(masked)![0];
+  const text = masked.slice(prefix.length);
+  const restore = (untagged: string): string => {
+    let next = 0;
+    return (prefix + untagged).replaceAll(LINK, () => links[next++] ?? '');
+  };
+
+  for (const match of text.matchAll(DONE_TAG_RE)) {
+    const rest = text.slice(match.index + match[0].length);
+    const isBoldAfterDash = /[—–-]\s+\*\*done$/i.test(match[0]) && BOLD_DONE_END_RE.test(rest);
+    const isBeforeLink = match.index === 0 && DONE_BEFORE_LINK_RE.test(rest) && ENTRY_URL_RE.test(links[0]);
+    if (isBoldAfterDash || isBeforeLink || DONE_TAG_END_RE.test(rest)) {
+      return restore(text.slice(0, match.index) + rest);
+    }
+  }
+  return FIXED_DONE_RE.test(text) ? restore(text.replace(FIXED_DONE_RE, '')) : null;
+}
+
+const TITLE_EDGE_RE = /[\s\-\u2013\u2014:]/;
+
+/** Remove leading and trailing spaces, dashes and colons. A `[...]+$` regex takes quadratic time on a long run. */
+function trimTitle(text: string): string {
+  let start = 0;
+  let end = text.length;
+  while (start < end && TITLE_EDGE_RE.test(text[start])) start++;
+  while (end > start && TITLE_EDGE_RE.test(text[end - 1])) end--;
+  return text.slice(start, end);
+}
+
 /** Extract issue title from a markdown line (text after URL or checkbox) */
 function extractTitle(line: string): string {
+  // Remove the "Done" marker, if the entry has one
+  const untagged = withoutDoneTag(line) ?? line;
   // Remove markdown link syntax: [title](url) -> title
-  let cleaned = line.replaceAll(/\[([^\]]+)\]\([^)]+\)/g, '$1');
+  let cleaned = untagged.replaceAll(/\[([^\]]+)\]\([^)]+\)/g, '$1');
   // Remove bare URLs
   cleaned = cleaned.replaceAll(/https?:\/\/\S+/g, '');
   // Remove list markers (-, *, +, numbered)
   cleaned = cleaned.replace(/^\s*[-*+]\s*/, '').replace(/^\s*\d+\.\s*/, '');
-  // Remove checkboxes
-  cleaned = cleaned.replace(/\[[ x]\]\s*/i, '');
+  // Remove the checkbox (a `[x]` later in the text belongs to the title)
+  cleaned = cleaned.replace(/^(?:~~)?\[[ x]\]\s*/i, '');
   // Remove strikethrough markers
   cleaned = cleaned.replaceAll('~~', '');
-  // Remove "Done" markers
-  cleaned = cleaned.replaceAll(/\bdone\b/gi, '');
-  // Remove leading/trailing punctuation and whitespace
-  cleaned = cleaned.replace(/^[\s\-\u2013\u2014:]+/, '').replace(/[\s\-\u2013\u2014:]+$/, '');
-  return cleaned.trim();
+  return trimTitle(cleaned);
 }
 
 /** Determine if a line represents a completed item */
 function isCompleted(line: string): boolean {
-  // Strikethrough: ~~text~~
-  if (/~~.+~~/.test(line)) return true;
-  // Checked checkbox: [x] or [X]
-  if (/\[x\]/i.test(line)) return true;
-  // "Done" marker (standalone word, case insensitive). Hyphenated
-  // continuations ("Done-ish", "well-done") are prose, not markers.
-  if (/(?<!-)\bdone\b(?!-)/i.test(line)) return true;
-  return false;
+  return isStruck(line) || CHECKED_BOX_RE.test(line) || withoutDoneTag(line) !== null;
+}
+
+const SCORE_RE = /Score\s+(\d+(?:\.\d+)?)\/10/gi;
+
+/**
+ * Extract a score from a sub-bullet line: the last `Score 8/10` in the line,
+ * or any bare `N/10` / `N.N/10` inside the first bold span
+ * (`**Pursue (7/10)**`, `**Vetted 2026-09-16: 7/10, pursue first.**`) (#1730).
+ */
+function extractScore(line: string): number | undefined {
+  const match = [...line.matchAll(SCORE_RE)].at(-1) ?? firstBoldSpan(line)?.match(/(?<![\d.])(\d+(?:\.\d+)?)\/10\b/);
+  return match ? parseFloat(match[1]) : undefined;
 }
 
 /**
- * Extract a score from a sub-bullet line. Accepts `Score 8/10` anywhere in the
- * line, or any bare `N/10` / `N.N/10` inside the first bold span
- * (`**Pursue (7/10)**`, `**Vetted 2026-09-16: 7/10, pursue first.**`) (#1730).
- *
- * `strict` (used by the on-disk prune) accepts only `Score N/10` and the pinned
- * `(N/10)` form, so a date-like `3/10` in a span never deletes an entry.
+ * The score the on-disk prune goes by: the highest `N/10` of the note, since
+ * `Score 3/10, now 8/10` and `Score 8/10, was 3/10` are both live. A low one
+ * counts only as `Score N/10` or as `(N/10)` in a leading bold span, so a
+ * date-like `3/10` or a `Complexity score 3/10` never deletes an entry.
  */
-function extractScore(line: string, strict = false): number | undefined {
-  const bare = strict ? /\((\d+(?:\.\d+)?)\/10\)/ : /(?<![\d.])(\d+(?:\.\d+)?)\/10\b/;
-  const match = line.match(/Score\s+(\d+(?:\.\d+)?)\/10/i) ?? firstBoldSpan(line)?.match(bare);
-  return match ? parseFloat(match[1]) : undefined;
+function pruneScore(note: string, minScore: number): number | undefined {
+  const score = Math.max(
+    ...[...note.matchAll(/(?<![\d.])(\d+(?:\.\d+)?)\/10\b/g)].map((match) => parseFloat(match[1])),
+  );
+  // The lookbehind follows the word: in front of it, Node 22 rescans every run of spaces (quadratic).
+  const isPinned = /\bScore(?<!\p{L}\s+Score)\s+[\d.]+\/10|^\*\*[^*]*\([\d.]+\/10\)/iu.test(note);
+  return isPinned || score >= minScore ? score : undefined;
 }
 
 /**
@@ -126,7 +222,7 @@ function spanStartsWithKeyword(line: string, keywords: RegExp): boolean {
  * equivalent for the question `parseIssueList` answers
  * ("which URLs are still pursuable?").
  *
- * `pruneIssueList` uses the stricter {@link isSubBulletDeletable} instead,
+ * `pruneIssueList` uses the stricter {@link DELETABLE_NOTE_RE} instead,
  * since on-disk deletion must not silently remove items the curator
  * explicitly parked.
  */
@@ -138,23 +234,35 @@ function isSubBulletTerminal(line: string): boolean {
 }
 
 /**
- * Check if a sub-bullet's first bold span is a "delete-from-disk" status.
- * Strictly the original five keywords — `pruneIssueList` mutates the
- * markdown file in place, and a curator's `**Hold**` annotation means
- * "park", not "delete" (#1179).
+ * A "delete-from-disk" status at the start of a note. Strictly the original
+ * five keywords — `pruneIssueList` mutates the markdown file in place, and a
+ * curator's `**Hold**` annotation means "park", not "delete" (#1179).
  *
- * Stricter than the in-memory matchers: the keyword must be followed by
- * end-of-span or a separator character, never whitespace + another word.
- * `**Merged upstream fix doesn't cover our case — still pursue.**` is a
- * sentence, not a status tag; deleting on it destroys curator entries.
- * Under-counting availability is acceptable, disk deletion is not.
+ * Stricter than the in-memory matchers: the bold tag must lead the note, and
+ * the keyword must be followed, inside the span or after it, by a separator, a
+ * date, an emoji or the end of the line. `**Merged upstream fix doesn't cover
+ * our case**`, `**Skip** CI when testing`, `**Closed**, still want this` and
+ * `**Done-ish**` are prose, not status tags, and `**Done:** reproduced it` is a
+ * progress label; deleting on them destroys curator entries. Under-counting
+ * availability is acceptable, disk deletion is not.
  */
-function isSubBulletDeletable(line: string): boolean {
-  const kw = normalizedBoldSpan(line);
-  if (!kw) return false;
-  // Negative lookahead: the keyword must not continue as a hyphenated word
-  // ("Done-ish", "Merged-in-part" are hedged prose, not status tags).
-  return /^(?:Skip|Done|Dropped|Merged|Closed)(?![\p{L}\p{N}-])\s*(?:$|[—–\-:.,;()!])/iu.test(kw);
+const DELETABLE_NOTE_RE =
+  /^[^\p{L}\p{N}*~[>]*\*\*[^\p{L}\p{N}*~]*(?!Done[\s*]*:)(?:Skip|Done|Dropped|Merged|Closed)\s*(?:\*\*\s*)?(?:$|[—–:.;(!✓\p{Extended_Pictographic}]|--?(?:\s|$)|\d{4}-\d{2}-\d{2})/iu;
+
+/**
+ * The part of a note that is about its parent, without the list marker. In a
+ * note with a PR URL that is the text before the URL; the rest is about the
+ * PR. A tag in front of an issue is that issue's own (`**Done** — backend part
+ * <issue url>`), unless the note says why the parent goes (`duplicate of`).
+ */
+function textAboutParent(line: string): string {
+  const note = line.replace(/^\s*(?:(?:[-*+]|\d+\.)\s+)?/, '');
+  const url = ENTRY_URL_RE.exec(note);
+  if (!url) return note;
+  const before = note.slice(0, url.index).replace(/\[[^[\]]*\]\($/, '');
+  const isAboutParent =
+    url[0].includes('/pull/') || /\b(?:dup(?:e|licate)? of|superseded by|covered by|see)[\s:]*$/i.test(before);
+  return isAboutParent ? before : '';
 }
 
 /**
@@ -186,11 +294,6 @@ function isBlockedSection(heading: string): boolean {
   return /^Queued\b/i.test(heading) || /\bblocked\b/i.test(heading);
 }
 
-/** Leading-whitespace width with tabs expanded to two columns. */
-function indentWidth(line: string): number {
-  return line.match(/^\s*/)![0].replaceAll('\t', '  ').length;
-}
-
 /** Parse a markdown string into structured issue items */
 export function parseIssueList(content: string): ParseIssueListOutput {
   const lines = content.split('\n');
@@ -212,12 +315,17 @@ export function parseIssueList(content: string): ParseIssueListOutput {
     to.push(lastItem!);
     lastBucket = to;
   };
-  // Indentation of the line that created lastItem — a line is a sub-bullet
-  // only when indented deeper than its parent (handles wholly-indented lists
-  // whose sibling items share the same indent).
-  let lastItemIndent = 0;
+  // Indentation of the last entry line, or null when there is no entry above —
+  // a line is a sub-bullet only when indented deeper than its parent (handles
+  // wholly-indented lists whose sibling items share the same indent). A PR
+  // entry has an indent but no lastItem: its notes are read, and credited to
+  // no issue (#2191).
+  let entryIndent: number | null = null;
+  const fenced = closedFenceLines(lines);
 
-  for (const line of lines) {
+  for (const [i, line] of lines.entries()) {
+    if (fenced[i]) continue;
+
     // Check for section headings (# or ##)
     const headingMatch = line.match(/^(#{1,3})\s+(.+)/);
     if (headingMatch) {
@@ -232,13 +340,12 @@ export function parseIssueList(content: string): ParseIssueListOutput {
         sectionBlocked = isBlockedSection(text);
       }
       lastItem = null;
+      entryIndent = null;
       continue;
     }
 
-    // Skip empty lines and non-list items. Bullet markers need trailing
-    // whitespace so a `**bold**`-opening paragraph isn't mistaken for a
-    // `*` bullet; each alternative is anchored to line start.
-    if (!line.trim() || !/^\s*(?:[-*+]\s|\d+\.\s|\[[ x]\])/i.test(line)) {
+    // Skip empty lines and non-list items
+    if (!LIST_ITEM_RE.test(line)) {
       continue;
     }
 
@@ -249,10 +356,13 @@ export function parseIssueList(content: string): ParseIssueListOutput {
     // through to create items. URL-less lines can't create items anyway, so
     // any >=2-space indent makes them sub-bullets, even at the parent's own
     // indent (a `  - **Done**` status line beside an equally-indented item).
-    // Tabs count as two columns so `\t- ...` sub-bullets nest correctly.
+    // Tabs count by column so `\t- ...` sub-bullets nest correctly.
     const indent = indentWidth(line);
     const ghUrl = extractGitHubUrl(line);
-    if (lastItem && indent >= 2 && (ghUrl ? indent > lastItemIndent : true)) {
+    // `**Merged** — <pr>` and `Competing PR <pr>` are notes, not PR entries
+    const isEntry = ghUrl !== null || opensWithUrl(line);
+    if (entryIndent !== null && indent >= 2 && (isEntry ? indent > entryIndent : true)) {
+      if (!lastItem) continue;
       const score = extractScore(line);
       if (score !== undefined) {
         lastItem.score = score;
@@ -266,8 +376,12 @@ export function parseIssueList(content: string): ParseIssueListOutput {
       continue;
     }
 
-    // Skip top-level lines without a GitHub URL
+    // A line without an issue URL is not an item, but the notes below it are
+    // its own, not those of the item above. Issues under a bullet without any
+    // URL (`- owner/repo`) are items.
     if (!ghUrl) {
+      lastItem = null;
+      entryIndent = ENTRY_URL_RE.test(line) ? indent : null;
       continue;
     }
 
@@ -284,7 +398,7 @@ export function parseIssueList(content: string): ParseIssueListOutput {
     lastBucket = isCompleted(line) ? completed : sectionBlocked ? blocked : available;
     lastBucket.push(item);
     lastItem = item;
-    lastItemIndent = indent;
+    entryIndent = indent;
   }
 
   // Dedupe by URL across both buckets (#1179). Curated lists routinely
@@ -322,125 +436,140 @@ export function parseIssueList(content: string): ParseIssueListOutput {
 }
 
 /**
+ * Number of lines in the YAML frontmatter block that opens the file, fences
+ * included; 0 when there is none. A leading `---` is a rule, not a fence, when
+ * a tier heading or a list entry with a URL comes before the next `---`, unless
+ * the block opens with a `key:`. A single `#` does not count as a heading here:
+ * it is also a YAML comment.
+ */
+function frontmatterLength(lines: string[]): number {
+  if (!/^\u{FEFF}?---\s*$/u.test(lines[0])) return 0;
+  const end = lines.findIndex((line, i) => i > 0 && /^(?:---|\.\.\.)\s*$/.test(line));
+  if (end === -1) return 0;
+  if (/^[\w-]+:(?:\s|$)/.test(lines[1])) return end + 1;
+  return lines.slice(1, end).some((line) => /^#{2,6}\s/.test(line) || isEntryLine(line)) ? 0 : end + 1;
+}
+
+const HEADING_RE = /^(#{1,3})\s+/;
+
+/** An entry with its notes, or a single line outside the entries. */
+interface ListBlock {
+  start: number;
+  /** Exclusive end index. */
+  end: number;
+  /** The URL it shares with its other copies, if that is clear. */
+  url?: string;
+  isFinished?: boolean;
+  /** Another issue is listed below it, so it does not go with a finished copy. */
+  hasNestedIssue?: boolean;
+  hasLowScore?: boolean;
+}
+
+/**
  * Prune a markdown issue list: remove completed, skipped, and low-score items.
  * Rewrites the file in place, removing:
  * - Items with strikethrough, [x], Done, Skip, or Dropped status
  * - Items with score < minScore
+ * - Other copies of a finished item
  * - Empty section headings left after removal
  * - Sub-bullets belonging to removed items
+ *
+ * Notes go or stay with their entry (`entryBlockEnd`). An indented line
+ * is judged on its own only when it is a list item with an issue or PR URL and
+ * not already a note of such an item, so issues nested under a repo bullet can
+ * be pruned while a ticked `- [x] reproduced` note never is, whether or not
+ * its parent has a URL. A live issue nested under a finished entry goes with
+ * it.
+ *
+ * Once one copy of an issue is finished, by its line or by a status note, every
+ * entry that is clearly about that URL goes (`copyUrl`): `parseIssueList`
+ * counts the issue as finished, and a copy left behind would make it available
+ * again (#2191). A copy with another issue nested below it stays. A low score rates one copy and removes only that one, as the
+ * issue is still available through the others.
+ *
+ * A leading frontmatter block (#2138), fenced code and text outside the entries
+ * (rules, quotes, paragraphs) are copied through untouched.
  *
  * @returns Count of items removed
  */
 export function pruneIssueList(content: string, minScore: number = 6): { pruned: string; removedCount: number } {
-  const lines = content.split('\n');
-  const output: string[] = [];
-  let removedCount = 0;
-  let skipSubBullets = false;
+  const allLines = content.split('\n');
+  const bodyStart = frontmatterLength(allLines);
+  const lines = allLines.slice(bodyStart);
+  const fenced = fencedLines(lines);
+  const blocks: ListBlock[] = [];
 
-  for (let i = 0; i < lines.length; i++) {
+  let end: number;
+  for (let i = 0; i < lines.length; i = end) {
     const line = lines[i];
-
-    // Always keep headings (we'll clean empty ones in a second pass)
-    if (/^#{1,3}\s+/.test(line)) {
-      skipSubBullets = false;
-      output.push(line);
-      continue;
-    }
-
-    // Sub-bullet of a removed item — skip it
-    if (skipSubBullets && indentWidth(line) >= 2) {
-      continue;
-    }
-    skipSubBullets = false;
-
-    // Check if this is a list item
-    const isList = /^\s*[-*+]\s/.test(line);
-
-    // Remove any completed list item (even without a GitHub URL)
-    if (isList && isCompleted(line)) {
-      removedCount++;
-      skipSubBullets = true;
-      continue;
-    }
-
+    end = i + 1;
     // Prune looks at issue AND PR entries: a curator's PR line with a MERGED
     // sub-bullet must still be removable even though extractGitHubUrl (Guard 1)
     // refuses PR URLs as issue candidates (#1637).
-    if (/https:\/\/github\.com\/[^/]+\/[^/]+\/(?:issues|pull)\/\d+/.test(line)) {
-      // Look ahead at sub-bullets for terminal status or low score
-      let shouldRemove = false;
-      let j = i + 1;
-      while (j < lines.length && indentWidth(lines[j]) >= 2) {
-        if (isSubBulletDeletable(lines[j])) {
-          shouldRemove = true;
-        }
-        const score = extractScore(lines[j], true);
-        if (score !== undefined && score < minScore) {
-          shouldRemove = true;
-        }
-        j++;
-      }
+    const isEntry = isEntryLine(line);
 
-      if (shouldRemove) {
-        removedCount++;
-        skipSubBullets = true;
-        continue;
-      }
-    }
-
-    // Skip cruft lines: "Skip (N issues)", standalone "---", old "Removed" labels
-    if (/^\s*skip\s*\(\d+\s*issues?\)/i.test(line.replaceAll(/[#*]/g, '').trim())) {
-      continue;
-    }
-    if (/^---\s*$/.test(line)) {
-      continue;
-    }
-    if (/^\s*(?:###?\s*)?(?:Removed|Previously dropped)/i.test(line)) {
-      continue;
-    }
-    // Skip blockquote metadata lines ("> Sources: ...", "> Prioritized ...")
-    if (/^>\s/.test(line)) {
+    // Headings stay for now (empty ones go in a second pass)
+    if (fenced[i] || HEADING_RE.test(line) || (!isEntry && indentWidth(line) > 0)) {
+      blocks.push({ start: i, end });
       continue;
     }
 
-    // Non-list lines, metadata, and surviving items — keep
-    output.push(line);
+    // A completed list item goes even without a GitHub URL
+    const isDone = /^\s*[-*+]\s/.test(line) && isCompleted(line);
+    if (!isDone && !isEntry) {
+      blocks.push({ start: i, end });
+      continue;
+    }
+    end = entryBlockEnd(lines, i);
+    const notes = directNotes(lines, i, fenced).map((k) => textAboutParent(lines[k]));
+    // A later score replaces an earlier one
+    const score = notes.flatMap((note) => pruneScore(note, minScore) ?? []).at(-1);
+    blocks.push({
+      start: i,
+      end,
+      url: copyUrl(line),
+      hasNestedIssue: lines
+        .slice(i + 1, end)
+        .some((note, k) => !fenced[i + 1 + k] && listsOtherIssue(note, ownUrl(line))),
+      isFinished: isDone || notes.some((note) => DELETABLE_NOTE_RE.test(note)),
+      hasLowScore: score !== undefined && score < minScore,
+    });
   }
 
-  // Second pass: remove empty section headings (heading followed by another heading or end of file)
-  const cleaned: string[] = [];
-  for (let i = 0; i < output.length; i++) {
-    const isHeading = /^#{1,3}\s+/.test(output[i]);
-    if (isHeading) {
-      // Check if next non-empty line is another heading or end of content
-      let nextContentIdx = i + 1;
-      while (nextContentIdx < output.length && output[nextContentIdx].trim() === '') {
-        nextContentIdx++;
-      }
-      const nextIsHeadingOrEnd = nextContentIdx >= output.length || /^#{1,3}\s+/.test(output[nextContentIdx]);
-      if (nextIsHeadingOrEnd) {
-        // Skip this empty heading and any blank lines after it
-        continue;
-      }
-    }
-    cleaned.push(output[i]);
-  }
+  const finishedUrls = new Set(blocks.filter((block) => block.isFinished).map((block) => block.url));
+  const kept = blocks.filter(
+    ({ url, isFinished, hasLowScore, hasNestedIssue }) =>
+      !isFinished && !hasLowScore && (hasNestedIssue || url === undefined || !finishedUrls.has(url)),
+  );
+  const removedCount = blocks.length - kept.length;
+  const output = kept.flatMap(({ start, end: blockEnd }) =>
+    lines.slice(start, blockEnd).map((text, k) => ({ text, isFenced: fenced[start + k] })),
+  );
+
+  // Second pass: remove empty section headings (nothing but deeper headings up
+  // to the next heading of the same or a higher level, or the end of the file).
+  // A heading with an issue or PR URL is content, not a section.
+  const headingLevel = (line: (typeof output)[number]): number =>
+    line.isFenced || ENTRY_URL_RE.test(line.text) ? 0 : (HEADING_RE.exec(line.text)?.[1].length ?? 0);
+  const cleaned = output.filter((line, i) => {
+    const level = headingLevel(line);
+    if (level === 0) return true;
+    const next = output.slice(i + 1).find((later) => later.text.trim() !== '' && headingLevel(later) <= level);
+    return next !== undefined && headingLevel(next) === 0;
+  });
 
   // Collapse consecutive blank lines into at most one
-  const collapsed: string[] = [];
-  for (const line of cleaned) {
-    if (line.trim() === '' && collapsed.length > 0 && collapsed[collapsed.length - 1].trim() === '') {
-      continue;
-    }
-    collapsed.push(line);
-  }
+  const collapsed = cleaned.filter(
+    (line, i) => line.isFenced || line.text.trim() !== '' || i === 0 || cleaned[i - 1].text.trim() !== '',
+  );
 
   // Remove trailing blank lines
-  while (collapsed.length > 0 && collapsed[collapsed.length - 1].trim() === '') {
+  while (collapsed.at(-1)?.text.trim() === '') {
     collapsed.pop();
   }
 
-  return { pruned: collapsed.join('\n') + '\n', removedCount };
+  const pruned = [...allLines.slice(0, bodyStart), ...collapsed.map((line) => line.text)].join('\n') + '\n';
+  return { pruned, removedCount };
 }
 
 // eslint-disable-next-line @typescript-eslint/require-await -- async keeps the Promise-returning contract callers rely on; the body has no await yet

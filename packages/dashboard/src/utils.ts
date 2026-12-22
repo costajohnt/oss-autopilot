@@ -33,6 +33,15 @@ export function pillColorClass(label: string): string {
   }
 }
 
+/**
+ * The lower-cased text a list search runs over. A row shows `owner/repo#N`,
+ * so that form and the GitHub URL must match too, not only the bare number
+ * (#2172). The spaced form is kept so every earlier match still works.
+ */
+export function searchText(item: { title: string; repo: string; number: number; url: string }): string {
+  return `${item.title} ${item.repo} ${item.number} ${item.repo}#${item.number} ${item.url}`.toLowerCase();
+}
+
 export function truncate(text: string, max: number): string {
   return text.length > max ? text.slice(0, max) + '...' : text;
 }

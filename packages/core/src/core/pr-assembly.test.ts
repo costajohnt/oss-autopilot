@@ -4,7 +4,8 @@
  */
 
 import { describe, it, expect } from 'vitest';
-import { assembleFetchedPR, type PRSignals, type AssemblyConfig } from './pr-assembly.js';
+import type { BranchCommit } from './commit-date.js';
+import { assembleFetchedPR, type PRSignals, type AssemblyConfig, type BranchHistory } from './pr-assembly.js';
 import { shouldSuggestClose } from './pr-attention.js';
 
 const CONFIG: AssemblyConfig = { githubUsername: 'contributor', dormantThresholdDays: 30, approachingDormantDays: 25 };
@@ -29,10 +30,15 @@ function signals(overrides: Partial<PRSignals> = {}): PRSignals {
     comments: [],
     reviews: [],
     reviewComments: [],
-    ciStatus: { status: 'passing', failingCheckNames: [], failingCheckConclusions: new Map() },
+    ciStatus: { status: 'passing', failingCheckNames: [], failingChecks: [] },
     ...overrides,
   };
 }
+
+/** A branch known only by its HEAD commit, authored by the contributor. */
+const headOnly = (authorDate: string): BranchHistory => ({
+  commits: [{ authorDate, authorLogin: 'contributor', isMerge: false }],
+});
 
 describe('assembleFetchedPR dormancy clock', () => {
   it("the contributor's own pings do not reset dormancy", async () => {
@@ -101,6 +107,16 @@ describe('assembleFetchedPR dormancy clock', () => {
   });
 });
 
+describe('assembleFetchedPR maintainer hints (#2171)', () => {
+  it('reads a request past the 200 characters kept for display', async () => {
+    const body = `${'Thanks, the approach looks right to me. '.repeat(8)}Please add tests for the retry path.`;
+    const comments = [{ user: { login: 'maintainer' }, body, created_at: daysAgo(1) }];
+    const pr = await assembleFetchedPR(signals({ comments }), CONFIG, undefined);
+    expect(pr.maintainerActionHints).toEqual(['tests_requested']);
+    expect(pr.lastMaintainerComment?.body).toBe(`${body.slice(0, 200)}...`);
+  });
+});
+
 describe('assembleFetchedPR incomplete checklist', () => {
   it('keeps the PR waiting and shows the checklist as a note', async () => {
     const pr = await assembleFetchedPR(
@@ -151,7 +167,7 @@ function approvalBy(login: string, days: number, body = '') {
 
 describe('assembleFetchedPR approved PR with a maintainer comment (#1920)', () => {
   const question = { user: { login: 'maintainer' }, body: 'Can you add a test for the empty case?' };
-  const noChecks = { status: 'unknown' as const, failingCheckNames: [], failingCheckConclusions: new Map() };
+  const noChecks = { status: 'unknown' as const, failingCheckNames: [], failingChecks: [] };
 
   it('someone else approving before the question does not settle it', async () => {
     const pr = await assembleFetchedPR(
@@ -284,7 +300,7 @@ describe('assembleFetchedPR approved PR with a maintainer comment (#1920)', () =
         comments: [{ ...question, created_at: daysAgo(20) }],
       }),
       CONFIG,
-      { date: daysAgo(30), author: 'contributor' },
+      headOnly(daysAgo(30)),
     );
     expect(pr.reviewDecision).toBe('approved');
     expect(pr.hasUnrespondedComment).toBe(true);
@@ -352,10 +368,279 @@ describe('assembleFetchedPR approved PR with a maintainer comment (#1920)', () =
         ],
       }),
       CONFIG,
-      { date: daysAgo(20), author: 'contributor' },
+      headOnly(daysAgo(20)),
     );
     expect(pr.reviewDecision).toBe('changes_requested');
     expect(pr.status).toBe('needs_addressing');
     expect(pr.actionReasons).toEqual(['needs_response', 'needs_changes']);
+  });
+});
+
+/** A commit made (and committed) `days` ago; `rewrittenDays` moves only its committer date. */
+function commit(sha: string, days: number, parentSha: string, overrides: Partial<BranchCommit> = {}): BranchCommit {
+  return {
+    sha,
+    parentSha,
+    isMerge: false,
+    authorDate: daysAgo(days),
+    committerDate: daysAgo(days),
+    authorLogin: 'contributor',
+    committerLogin: 'contributor',
+    ...overrides,
+  };
+}
+
+const MAINTAINER = { authorLogin: 'maintainer', committerLogin: 'maintainer' };
+/** A commit by an author whose email is linked to no GitHub account, so it carries no login. */
+const unlinked = (sha: string, days: number, parentSha: string, email: string) =>
+  commit(sha, days, parentSha, { authorLogin: undefined, committerLogin: undefined, authorEmail: email });
+const REVIEWED = commit('reviewed', 20, 'base');
+const REVIEWED_PARENTS = new Map([['reviewed', 'base']]);
+/** The reviewed commit after its author rewrote it 5 days ago, on `parentSha`. */
+const rewritten = (parentSha: string) => commit('rewritten', 20, parentSha, { committerDate: daysAgo(5) });
+
+function reviewOf(state: string, commitId = 'reviewed', days = 10) {
+  return {
+    state,
+    id: days,
+    user: { login: 'maintainer' },
+    body: 'This misses the empty case.',
+    submitted_at: daysAgo(days),
+    commit_id: commitId,
+  };
+}
+
+const afterReview = (history: BranchHistory) =>
+  assembleFetchedPR(signals({ reviews: [reviewOf('CHANGES_REQUESTED')] }), CONFIG, history);
+
+describe('assembleFetchedPR: which commits answer a change request (#2135)', () => {
+  it('merging the base branch does not', async () => {
+    const merge = commit('merge', 5, 'reviewed', { isMerge: true });
+    const pr = await afterReview({ commits: [REVIEWED, merge] });
+    expect(pr.status).toBe('needs_addressing');
+    expect(pr.actionReasons).toEqual(['needs_response', 'needs_changes']);
+    // HEAD is still what the PR records, so a status override clears on it (#1713).
+    expect(pr.latestCommitDate).toBe(merge.committerDate);
+  });
+
+  it.each([
+    ['branch update', commit('head', 4, 'fix', { ...MAINTAINER, isMerge: true })],
+    ['own commit', commit('head', 4, 'fix', MAINTAINER)],
+  ])("a fix still does under a maintainer's %s", async (_label, head) => {
+    const pr = await afterReview({ commits: [REVIEWED, commit('fix', 5, 'reviewed'), head] });
+    expect(pr.waitReason).toBe('changes_addressed');
+  });
+
+  it("a maintainer's own commit does not", async () => {
+    const pr = await afterReview({ commits: [REVIEWED, commit('head', 5, 'reviewed', MAINTAINER)] });
+    expect(pr.actionReasons).toContain('needs_changes');
+  });
+
+  it("a CI-fix bot's commit after a base merge does not", async () => {
+    const bot = { authorLogin: 'pre-commit-ci[bot]', committerLogin: 'pre-commit-ci[bot]' };
+    const merge = commit('merge', 6, 'reviewed', { isMerge: true });
+    const pr = await afterReview({ commits: [REVIEWED, merge, commit('autofix', 5, 'merge', bot)] });
+    expect(pr.actionReasons).toContain('needs_changes');
+  });
+
+  describe('a commit whose author email is linked to no GitHub account', () => {
+    it("does not count when it is a stranger's, followed by the maintainer's branch update", async () => {
+      const pr = await afterReview({
+        commits: [
+          REVIEWED,
+          unlinked('stranger', 5, 'reviewed', 'someone@example.com'),
+          commit('update', 4, 'stranger', { ...MAINTAINER, isMerge: true }),
+        ],
+      });
+      expect(pr.actionReasons).toContain('needs_changes');
+    });
+
+    it("counts when its email is the contributor's, known from a commit with their login", async () => {
+      const reviewed = { ...REVIEWED, authorEmail: 'me@example.com' };
+      const pr = await afterReview({ commits: [reviewed, unlinked('fix', 5, 'reviewed', 'me@example.com')] });
+      expect(pr.waitReason).toBe('changes_addressed');
+    });
+
+    it('counts when no commit on the branch has a login', async () => {
+      const pr = await afterReview({
+        commits: [unlinked('reviewed', 20, 'base', 'me@example.com'), unlinked('fix', 5, 'reviewed', 'me@example.com')],
+      });
+      expect(pr.waitReason).toBe('changes_addressed');
+    });
+
+    it("still counts under a maintainer's branch update, the only commit with a login", async () => {
+      const pr = await afterReview({
+        commits: [
+          unlinked('reviewed', 20, 'base', 'me@example.com'),
+          unlinked('fix', 5, 'reviewed', 'me@example.com'),
+          commit('update', 4, 'fix', { ...MAINTAINER, isMerge: true }),
+        ],
+      });
+      expect(pr.waitReason).toBe('changes_addressed');
+    });
+
+    it("does not count once a maintainer's own commit shows the branch has linked authors", async () => {
+      const pr = await afterReview({
+        commits: [
+          unlinked('reviewed', 20, 'base', 'me@example.com'),
+          unlinked('fix', 5, 'reviewed', 'me@example.com'),
+          commit('nit', 4, 'fix', MAINTAINER),
+        ],
+      });
+      expect(pr.actionReasons).toContain('needs_changes');
+    });
+  });
+
+  it('a commit written before the review but committed after it, on top of the reviewed one, does', async () => {
+    const late = commit('late', 15, 'other', { committerDate: daysAgo(5) });
+    const pr = await afterReview({
+      commits: [REVIEWED, commit('other', 12, 'reviewed'), late],
+      reviewedParents: REVIEWED_PARENTS,
+    });
+    expect(pr.waitReason).toBe('changes_addressed');
+  });
+});
+
+describe('assembleFetchedPR: a rebase does not answer a comment, an amend does (#2135)', () => {
+  const pushedAt = daysAgo(5);
+  const comment = { user: { login: 'maintainer' }, body: 'This misses the empty case.', created_at: daysAgo(10) };
+
+  it.each([
+    ['rebase', 'newbase', 'needs_addressing'],
+    ['amend', 'base', 'waiting_on_maintainer'],
+  ])('after a COMMENTED review: %s', async (_label, parentSha, status) => {
+    const pr = await assembleFetchedPR(signals({ reviews: [reviewOf('COMMENTED')] }), CONFIG, {
+      commits: [rewritten(parentSha)],
+      reviewedParents: REVIEWED_PARENTS,
+    });
+    expect(pr.status).toBe(status);
+  });
+
+  it.each([
+    ['rebase', 'newbase', 'needs_addressing'],
+    ['amend', 'base', 'waiting_on_maintainer'],
+  ])('after a plain comment, judged by the HEAD the force-push replaced: %s', async (_label, parentSha, status) => {
+    const pr = await assembleFetchedPR(signals({ comments: [comment] }), CONFIG, {
+      commits: [rewritten(parentSha)],
+      reviewedParents: REVIEWED_PARENTS,
+      forcePushes: [
+        { at: daysAgo(12), beforeSha: 'older' },
+        { at: pushedAt, beforeSha: 'reviewed' },
+      ],
+    });
+    expect(pr.status).toBe(status);
+  });
+
+  it.each([
+    ['only the force-push', [], 'needs_addressing'],
+    ['a new commit too', [commit('fix', 4, 'rewritten')], 'waiting_on_maintainer'],
+  ])('after a plain comment and a force-push that names no replaced HEAD (REST): %s', async (_label, more, status) => {
+    const pr = await assembleFetchedPR(signals({ comments: [comment] }), CONFIG, {
+      commits: [rewritten('newbase'), ...more],
+      forcePushes: [{ at: pushedAt }],
+    });
+    expect(pr.status).toBe(status);
+  });
+
+  describe('when force-pushes older than the listed ones were not fetched', () => {
+    it.each([
+      ['no listed force-push', []],
+      ['the oldest listed force-push after the comment', [{ at: daysAgo(3), beforeSha: 'rewritten-once' }]],
+    ])('a rewrite is not taken as an answer: %s', async (_label, forcePushes) => {
+      // The one that replaced the commented-on HEAD is among the missing, so the amend/rebase question is open.
+      const pr = await assembleFetchedPR(signals({ comments: [comment] }), CONFIG, {
+        forcePushes,
+        commits: [rewritten('base')],
+        reviewedParents: REVIEWED_PARENTS,
+        hasOlderForcePushes: true,
+      });
+      expect(pr.status).toBe('needs_addressing');
+    });
+
+    it('a new commit still answers', async () => {
+      const pr = await assembleFetchedPR(signals({ comments: [comment] }), CONFIG, {
+        commits: [rewritten('newbase'), commit('fix', 4, 'rewritten')],
+        forcePushes: [],
+        hasOlderForcePushes: true,
+      });
+      expect(pr.status).toBe('waiting_on_maintainer');
+    });
+
+    it.each([
+      ['rebase', 'newbase', 'needs_addressing'],
+      ['amend', 'base', 'waiting_on_maintainer'],
+    ])(
+      'a listed force-push from before the comment means every later one is listed: %s',
+      async (_l, parent, status) => {
+        const pr = await assembleFetchedPR(signals({ comments: [comment] }), CONFIG, {
+          commits: [rewritten(parent)],
+          reviewedParents: REVIEWED_PARENTS,
+          forcePushes: [
+            { at: daysAgo(12), beforeSha: 'older' },
+            { at: pushedAt, beforeSha: 'reviewed' },
+          ],
+          hasOlderForcePushes: true,
+        });
+        expect(pr.status).toBe(status);
+      },
+    );
+  });
+
+  it('a rebase followed by a new commit does', async () => {
+    const pr = await assembleFetchedPR(signals({ reviews: [reviewOf('COMMENTED')] }), CONFIG, {
+      commits: [rewritten('newbase'), commit('fix', 4, 'rewritten')],
+      reviewedParents: REVIEWED_PARENTS,
+    });
+    expect(pr.waitReason).toBe('changes_addressed');
+  });
+
+  it('a later comment on the rebased branch does not make the rebase answer the change request', async () => {
+    // Changes requested on `reviewed`, only rebased since, then a comment on the rebased commit.
+    const pr = await assembleFetchedPR(
+      signals({ reviews: [reviewOf('CHANGES_REQUESTED'), reviewOf('COMMENTED', 'rewritten', 3)] }),
+      CONFIG,
+      { commits: [rewritten('newbase')], reviewedParents: REVIEWED_PARENTS },
+    );
+    expect(pr.actionReasons).toEqual(['needs_response', 'needs_changes']);
+  });
+});
+
+describe('assembleFetchedPR: an approval from someone without write access (#2192)', () => {
+  const note = 'Tested this on my machine and it fixes the crash for me.';
+  const visitor = { ...approvalBy('visitor', 10, note), author_can_push: false };
+
+  it('leaves the PR waiting for a review, and its note needs no answer', async () => {
+    const pr = await assembleFetchedPR(signals({ reviews: [visitor] }), CONFIG, undefined);
+    expect(pr.reviewDecision).toBe('review_required');
+    expect(pr.waitReason).toBe('pending_review');
+    expect(pr.actionReasons).toBeUndefined();
+  });
+
+  it('counts once someone with write access approves too', async () => {
+    const reviews = [visitor, { ...approvalBy('maintainer', 9), author_can_push: true }];
+    const pr = await assembleFetchedPR(signals({ reviews }), CONFIG, undefined);
+    expect(pr.waitReason).toBe('pending_merge');
+  });
+});
+
+const failing = (name: string, conclusion: string) => ({
+  status: 'failing' as const,
+  failingCheckNames: [name],
+  failingChecks: [{ name, conclusion }],
+});
+
+describe('assembleFetchedPR: a missing DCO sign-off (#2193)', () => {
+  it('needs the contributor however long it has been failing', async () => {
+    const pr = await assembleFetchedPR(signals({ ciStatus: failing('DCO', 'action_required') }), CONFIG, undefined);
+    expect(pr.daysSinceActivity).toBeGreaterThan(5);
+    expect(pr.status).toBe('needs_addressing');
+    expect(pr.actionReason).toBe('failing_ci');
+    expect(pr.displayLabel).toBe('[CI Failing]');
+    expect(pr.displayDescription).toBe('1 check failed: DCO; sign off every commit (git commit -s)');
+  });
+
+  it('an ordinary old failure is still demoted', async () => {
+    const pr = await assembleFetchedPR(signals({ ciStatus: failing('build', 'failure') }), CONFIG, undefined);
+    expect(pr.waitReason).toBe('stale_ci_failure');
   });
 });

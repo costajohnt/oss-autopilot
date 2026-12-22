@@ -123,6 +123,12 @@ describe('getOctokit', () => {
 });
 
 describe('rate limit callbacks', () => {
+  it.each(['onRateLimit', 'onSecondaryRateLimit'] as const)('%s should not retry a wait over 65 s (#2180)', (name) => {
+    const callbacks = getRateLimitCallbacks();
+    expect(callbacks[name](65, { method: 'GET', url: '/user' }, {} as any, 0)).toBe(true);
+    expect(callbacks[name](66, { method: 'GET', url: '/user' }, {} as any, 0)).toBe(false);
+  });
+
   it('onRateLimit should retry on first attempt', () => {
     const { onRateLimit } = getRateLimitCallbacks();
     const result = onRateLimit(60, { method: 'GET', url: '/search/issues' }, {} as any, 0);

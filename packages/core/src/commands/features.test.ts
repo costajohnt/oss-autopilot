@@ -172,8 +172,9 @@ describe('runFeatures', () => {
 
     const result = await runFeatures({ maxResults: 5 });
 
-    for (const c of result.quickWins) expect(c.horizon).toBe('quick-win');
-    for (const c of result.biggerBets) expect(c.horizon).toBe('bigger-bet');
+    // Compared whole, so an empty bucket fails (#2187).
+    expect(result.quickWins.map((c) => c.horizon)).toEqual(['quick-win']);
+    expect(result.biggerBets.map((c) => c.horizon)).toEqual(['bigger-bet']);
   });
 
   it('sanitizes an out-of-contract viabilityScore from scout (#1043 boundary)', async () => {

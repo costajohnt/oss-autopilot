@@ -28,17 +28,20 @@ export async function runStatus(options: StatusOptions): Promise<StatusOutput> {
 
   // Status always reads from local state (no API calls), so offline mode
   // simply adds metadata about cache freshness.
-  const lastUpdated = state.lastDigestAt || state.lastRunAt;
+  // Both times come from the last saved digest (a daily run, or a dashboard
+  // refresh) and are absent before the first one. `state.lastRunAt` is no
+  // substitute: it defaults to now and every save moves it (#2184).
+  const lastRunAt = state.lastDigestAt;
 
   // Extract only the stats we want to output (exclude totalTracked)
   const { totalTracked: _totalTracked, ...outputStats } = stats as typeof stats & { totalTracked?: number };
   const output: StatusOutput = {
     stats: outputStats,
-    lastRunAt: state.lastRunAt,
+    ...(lastRunAt && { lastRunAt }),
   };
   if (options.offline) {
     output.offline = true;
-    output.lastUpdated = lastUpdated;
+    if (lastRunAt) output.lastUpdated = lastRunAt;
   }
   // Only when a pacing cap is set (#1911).
   const pacing = getPacingStatus(state);

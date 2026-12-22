@@ -22,7 +22,6 @@ let currentToken: string | null = null;
 
 vi.mock('../core/index.js', () => ({
   getStateManager: vi.fn(() => currentManager),
-  getGitHubToken: vi.fn(() => currentToken),
   maybeCheckpoint: (...args: unknown[]) => mockMaybeCheckpoint(...args),
   ensureGistPersistence: (...args: unknown[]) => mockEnsureGistPersistence(...args),
 }));
@@ -82,7 +81,7 @@ function makeDegradedLocalManager(): FakeManager {
 
 function makeCoordinator(token: string | null = null): GistSyncCoordinator {
   currentToken = token;
-  return new GistSyncCoordinator(token, 'dashboard-server');
+  return new GistSyncCoordinator(() => currentToken, 'dashboard-server');
 }
 
 describe('GistSyncCoordinator', () => {
@@ -322,7 +321,9 @@ describe('GistSyncCoordinator', () => {
 
       expect(sync.stateManager).toBe(armedManager);
       const failures = sync.withPendingGistWarnings(undefined)!;
-      expect(failures.some((m) => m.includes('2 change(s)') && m.includes('NOT merged'))).toBe(true);
+      expect(failures).toEqual([
+        expect.stringMatching(/2 change\(s\).*Exclusions, dismissals and shelves among them are merged into the Gist/),
+      ]);
 
       // Healthy now: further mutations are not counted as degraded, and the
       // count was reset — a hypothetical second recovery has nothing to report.

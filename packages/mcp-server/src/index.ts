@@ -26,8 +26,24 @@ Flags:
   --help, -h       Show this help and exit
   --version, -v    Show version and exit
 
-See docs/mcp.md in the oss-autopilot repo for client configuration examples.
+See packages/mcp-server/README.md in the oss-autopilot repo (the @oss-autopilot/mcp page on npm) for client configuration examples.
 `.trim();
+
+/**
+ * The path of a request URL without its query string, and without one
+ * trailing slash, so `/mcp/` and `/mcp?x=1` compare equal to `/mcp` (#2201).
+ * An unparseable URL compares equal to nothing.
+ */
+export function requestPath(url = ''): string | null {
+  let parsed: URL;
+  try {
+    parsed = new URL(url, 'http://127.0.0.1');
+  } catch {
+    return null;
+  }
+  const { pathname } = parsed;
+  return pathname.length > 1 && pathname.endsWith('/') ? pathname.slice(0, -1) : pathname;
+}
 
 async function readVersion(): Promise<string> {
   // Read our own package.json so `--version` doesn't drift from the npm manifest.
@@ -137,7 +153,8 @@ export async function main() {
         return;
       }
 
-      if (req.url !== '/mcp') {
+      // The path alone: `/mcp/` and `/mcp?x=1` are the endpoint too (#2201).
+      if (requestPath(req.url) !== '/mcp') {
         res.writeHead(404);
         res.end('Not Found');
         return;
@@ -153,9 +170,15 @@ export async function main() {
       // relying on the MCP SDK's transport-internal limits (which are not
       // documented to exist for the streamable HTTP POST reader) and closes
       // the "send chunked to skip the cap" bypass noted in #1028 review.
+      // A chunked body of any size has no length to compare: say so (#2201).
       const contentLengthHeader = req.headers['content-length'];
       const contentLength = typeof contentLengthHeader === 'string' ? parseInt(contentLengthHeader, 10) : NaN;
-      if (!Number.isFinite(contentLength) || contentLength < 0 || contentLength > MAX_BODY_BYTES) {
+      if (!Number.isFinite(contentLength) || contentLength < 0) {
+        res.writeHead(411);
+        res.end('Length Required');
+        return;
+      }
+      if (contentLength > MAX_BODY_BYTES) {
         res.writeHead(413);
         res.end('Payload Too Large');
         return;
@@ -187,6 +210,17 @@ export async function main() {
     };
     process.on('SIGINT', shutdown);
     process.on('SIGTERM', shutdown);
+
+    // A port in use (or any other bind failure) used to end in Node's raw
+    // stack trace for an unhandled 'error' event (#2201).
+    httpServer.on('error', (err: NodeJS.ErrnoException) => {
+      console.error(
+        err.code === 'EADDRINUSE'
+          ? `Port ${port} on 127.0.0.1 is already in use. Stop the other process or pass --port <N>.`
+          : `Could not listen on 127.0.0.1:${port}: ${err.message}`,
+      );
+      process.exit(1);
+    });
 
     httpServer.listen(port, '127.0.0.1', () => {
       console.error(`OSS Autopilot MCP server listening on http://127.0.0.1:${port}/mcp`);

@@ -21,7 +21,7 @@ vi.mock('node:child_process', () => ({
   execFileSync: mocks.execFileSync,
 }));
 
-import { getGitHubToken, getGitHubTokenAsync, resetGitHubTokenCache } from './auth.js';
+import { getGitHubToken, getGitHubTokenAsync, refetchGitHubToken, resetGitHubTokenCache } from './auth.js';
 
 type ExecFileCallback = (error: Error | null, stdout: string, stderr: string) => void;
 
@@ -111,6 +111,46 @@ describe('getGitHubTokenAsync latch semantics (#1415)', () => {
     process.env.GITHUB_TOKEN = 'ghp_env';
     expect(await getGitHubTokenAsync()).toBe('ghp_env');
     expect(mocks.execFile).not.toHaveBeenCalled();
+  });
+});
+
+describe('refetchGitHubToken (#2150)', () => {
+  it('asks gh without the inherited value, and the answer replaces it for later calls', async () => {
+    process.env.GITHUB_TOKEN = 'ghp_revoked';
+    vi.stubEnv('GH_TOKEN', 'ghp_revoked_too');
+    try {
+      expect(getGitHubToken()).toBe('ghp_revoked');
+
+      execFileOnce({ stdout: 'ghp_new\n' });
+      expect(await refetchGitHubToken()).toBe('ghp_new');
+
+      // With the variables set, gh prints them back instead of its own login.
+      const { env } = mocks.execFile.mock.calls[0][2] as { env: NodeJS.ProcessEnv };
+      expect(env).not.toHaveProperty('GITHUB_TOKEN');
+      expect(env).not.toHaveProperty('GH_TOKEN');
+      expect(env.PATH).toBe(process.env.PATH);
+      expect(getGitHubToken()).toBe('ghp_new');
+      expect(await getGitHubTokenAsync()).toBe('ghp_new');
+    } finally {
+      vi.unstubAllEnvs();
+      delete process.env.GITHUB_TOKEN;
+    }
+  });
+
+  it('gets past a latched failure: gh auth login may have run since', async () => {
+    execFileOnce({ error: enoentError() });
+    expect(await getGitHubTokenAsync()).toBeNull();
+
+    execFileOnce({ stdout: 'ghp_after_login\n' });
+    expect(await refetchGitHubToken()).toBe('ghp_after_login');
+  });
+
+  it.each([
+    ['gh fails', { error: enoentError() }],
+    ['gh has no token', { stdout: '\n' }],
+  ])('returns null when %s', async (_label, outcome) => {
+    execFileOnce(outcome);
+    expect(await refetchGitHubToken()).toBeNull();
   });
 });
 

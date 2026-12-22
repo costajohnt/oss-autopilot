@@ -24,6 +24,7 @@ import {
 } from './daily-logic.js';
 import { formatActionHint, formatBriefSummary, formatSummary } from '../commands/daily-render.js';
 import { summarizeAttentionBuckets } from './pr-attention.js';
+import { MAINTAINER_RESPONSE_RULE } from './review-analysis.js';
 import type { FetchedPR, MaintainerActionHint, AgentState, CommentedIssue } from './types.js';
 import {
   makeFetchedPR,
@@ -826,6 +827,11 @@ vi.mock('./state.js', () => ({
   })),
 }));
 
+/** A manual override record set well after the PR's last activity, so it still applies. */
+function overrideTo(status: 'needs_addressing' | 'waiting_on_maintainer') {
+  return { status, setAt: '2026-01-01T00:00:00Z', lastActivityAt: '2025-06-15T00:00:00Z' };
+}
+
 describe('applyStatusOverrides', () => {
   beforeEach(() => {
     vi.clearAllMocks();
@@ -884,6 +890,40 @@ describe('applyStatusOverrides', () => {
     expect(result[0].status).toBe('waiting_on_maintainer');
     expect(result[0].actionReason).toBeUndefined();
     expect(result[0].waitReason).toBe('pending_review');
+  });
+
+  it('moves the label and description with the status (#2172)', () => {
+    const toWaiting = makePR({
+      repo: 'owner/repo',
+      number: 1,
+      status: 'needs_addressing',
+      actionReason: 'needs_response',
+      displayLabel: '[Needs Response]',
+      displayDescription: '@maintainer commented',
+    });
+    const toAttention = makePR({
+      repo: 'owner/repo',
+      number: 2,
+      status: 'waiting_on_maintainer',
+      waitReason: 'pending_review',
+      displayLabel: '[Waiting on Maintainer]',
+      displayDescription: 'Awaiting review',
+    });
+    const state = makeState({
+      [toWaiting.url]: overrideTo('waiting_on_maintainer'),
+      [toAttention.url]: overrideTo('needs_addressing'),
+    });
+    mockGetStatusOverride.mockImplementation((url: string) =>
+      url === toWaiting.url ? overrideTo('waiting_on_maintainer') : overrideTo('needs_addressing'),
+    );
+
+    const [waiting, attention] = applyStatusOverrides([toWaiting, toAttention], state);
+
+    // A PR moved to waiting no longer wears the red "Needs Response" pill.
+    expect(waiting.displayLabel).toBe('[Waiting on Maintainer]');
+    expect(waiting.displayDescription).toBe('Moved to waiting by you');
+    expect(attention.displayLabel).toBe('[Needs Response]');
+    expect(attention.displayDescription).toBe('Moved to need attention by you');
   });
 
   it('ignores an override status a newer release added (#2005)', () => {
@@ -1164,7 +1204,7 @@ describe('computeLedgerRepoSignals', () => {
 
   it('does not grade fast when most PRs closed unanswered (censored, not dropped)', () => {
     const stale = Array.from({ length: 5 }, () =>
-      pr({ openedAt: isoDay(0), closedAt: isoDay(60), responseRule: 2, closeReason: 'stale' }),
+      pr({ openedAt: isoDay(0), closedAt: isoDay(60), responseRule: MAINTAINER_RESPONSE_RULE, closeReason: 'stale' }),
     );
     const avg = signals([...stale, answered(1)])?.avgResponseDays;
     expect(avg).toBe(60);
@@ -1181,8 +1221,18 @@ describe('computeLedgerRepoSignals', () => {
   });
 
   it('ignores quick unanswered closes and self-closes as lower bounds', () => {
-    const quick = pr({ openedAt: isoDay(0), closedAt: isoDay(2), responseRule: 2, closeReason: 'rejected' });
-    const self = pr({ openedAt: isoDay(0), closedAt: isoDay(60), responseRule: 2, closeReason: 'self-closed' });
+    const quick = pr({
+      openedAt: isoDay(0),
+      closedAt: isoDay(2),
+      responseRule: MAINTAINER_RESPONSE_RULE,
+      closeReason: 'rejected',
+    });
+    const self = pr({
+      openedAt: isoDay(0),
+      closedAt: isoDay(60),
+      responseRule: MAINTAINER_RESPONSE_RULE,
+      closeReason: 'self-closed',
+    });
     expect(signals([quick, self, answered(20), answered(20)])?.avgResponseDays).toBeNull();
   });
 
@@ -1199,6 +1249,13 @@ describe('computeLedgerRepoSignals', () => {
     ];
     // samples: 4 (merge), 2 (answered open), 30 (waiting) -> median 4
     expect(signals([merged], open)?.avgResponseDays).toBe(4);
+  });
+
+  it('counts a PR in both the ledger and the open list once (#2187)', () => {
+    const both = pr({ openedAt: isoDay(0), firstMaintainerResponseAt: isoDay(3) });
+    const open = [{ url: both.url, createdAt: isoDay(0), firstMaintainerResponseAt: isoDay(3) }];
+    // Two PRs are too few samples; counting `both` twice would make three.
+    expect(signals([both, answered(1)], open)?.avgResponseDays).toBeNull();
   });
 
   it('skips closed PRs not yet checked for a response', () => {

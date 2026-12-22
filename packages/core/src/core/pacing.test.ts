@@ -20,14 +20,15 @@ interface Fixture {
   config?: Partial<AgentState['config']>;
   openPRs?: ReturnType<typeof pr>[];
   mergedPRs?: Array<{ url: string; title: string; mergedAt: string; openedAt?: string }>;
+  closedPRs?: Array<{ url: string; title: string; closedAt: string; openedAt?: string }>;
 }
 
-function pacingState({ config = {}, openPRs = [], mergedPRs = [] }: Fixture): AgentState {
+function pacingState({ config = {}, openPRs = [], mergedPRs = [], closedPRs = [] }: Fixture): AgentState {
   return {
     config: { githubUsername: 'me', ...config },
     lastDigestAt: ago(1),
     lastDigest: { openPRs, recentlyMergedPRs: [], recentlyClosedPRs: [] },
-    closedPRs: [],
+    closedPRs,
     mergedPRs,
   } as unknown as AgentState;
 }
@@ -83,6 +84,27 @@ describe('getPacingStatus (#1911)', () => {
     const status = getPacingStatus(pacingState({ config: { maxNewPrsPerDay: 9 }, openPRs: FIVE, mergedPRs }), NOW);
 
     expect(status?.prs?.count).toBe(5);
+  });
+
+  it('counts a PR only the closed ledger knows (#2186)', () => {
+    const closedPRs = [{ url: 'https://github.com/a/b/pull/1', title: 't', closedAt: ago(1), openedAt: ago(2) }];
+    const status = getPacingStatus(pacingState({ config: { maxNewPrsPerDay: 9 }, closedPRs }), NOW);
+
+    expect(status?.prs?.count).toBe(1);
+  });
+
+  it('keeps a dated record when a later one for the same PR has no date (#2186)', () => {
+    const mergedPRs = [{ url: FIVE[0].url, title: 't', mergedAt: ago(1) }];
+    const status = getPacingStatus(pacingState({ config: { maxNewPrsPerDay: 9 }, openPRs: FIVE, mergedPRs }), NOW);
+
+    expect(status?.prs?.count).toBe(5);
+  });
+
+  it('takes the free time from open times in any order (#2186)', () => {
+    const openPRs = [FIVE[3], FIVE[0], FIVE[4], FIVE[1], FIVE[2]];
+    const status = getPacingStatus(pacingState({ config: { maxNewPrsPerDay: 5 }, openPRs }), NOW);
+
+    expect(status?.prs?.freesAt).toBe(isoAt(NOW - 20 * HOUR + PACING_WINDOW_MS));
   });
 
   it('counts a fork for each repo whose first known PR is in the window', () => {

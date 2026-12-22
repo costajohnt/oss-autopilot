@@ -15,9 +15,9 @@
 import type { Octokit } from '@octokit/rest';
 import { isBotAuthor } from './comment-utils.js';
 import { commitDateOf } from './commit-date.js';
-import { ConfigurationError, describeError } from './errors.js';
+import { ConfigurationError } from './errors.js';
 import { THANKS_PATTERN, threadEntries, type MergedPRActivity } from './merged-pr-notes.js';
-import { searchAllPages } from './pagination.js';
+import { describePartialSearch, searchAllPages } from './pagination.js';
 import { isOwnRepo, parseGitHubUrl } from './urls.js';
 
 /** Someone else's PR merged into one of the user's own repos. */
@@ -108,12 +108,9 @@ export async function fetchMergedContributions(
     .sort((a, b) => Date.parse(b.mergedAt) - Date.parse(a.mergedAt));
 
   if (!search.truncated) return { contributions };
-  let cause = `read ${search.items.length} of ${search.totalCount} result(s)`;
-  if (search.incomplete) cause = 'GitHub flagged the results incomplete';
-  if (search.failure) cause = `page ${search.failure.page} failed (${describeError(search.failure.error)})`;
   return {
     contributions,
-    warning: `Search for PRs merged into your repos is partial: ${cause}. Some merged contributions may be missing this run.`,
+    warning: `Search for PRs merged into your repos is partial: ${describePartialSearch(search)}. Some merged contributions may be missing this run.`,
   };
 }
 

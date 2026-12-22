@@ -10,9 +10,16 @@ import * as path from 'node:path';
 import { AgentState } from './types.js';
 import { AgentStateSchema, NEWER_WRITER_HINT, malformedWorkClaimCount, unknownStateKeys } from './state-schema.js';
 import { serializeState } from './state-prune.js';
-import { getStatePath, getBackupDir, getDataDir, getLegacyStatePath, getLegacyBackupDir } from './paths.js';
+import { getStatePath, getBackupDir } from './paths.js';
 import { preserveRejected } from './stale-data.js';
-import { errorMessage, ConcurrencyError, NewerStateVersionError, StateLockTimeoutError } from './errors.js';
+import { recordStateNotice } from './state-notices.js';
+import {
+  errorMessage,
+  ConcurrencyError,
+  NewerStateVersionError,
+  OssAutopilotError,
+  StateLockTimeoutError,
+} from './errors.js';
 import { debug, warn } from './logger.js';
 
 const MODULE = 'state';
@@ -36,6 +43,19 @@ function sleepSync(ms: number): void {
 
 function errnoCode(err: unknown): string | undefined {
   return (err as NodeJS.ErrnoException | null)?.code;
+}
+
+/**
+ * True for a failure of {@link saveState} that is about the file, not the
+ * data (#2200): another writer (a {@link ConcurrencyError}, the lock timeout
+ * included) or the file system (an errno error such as ENOSPC). A command
+ * that spent GitHub quota before saving may keep its results with a warning
+ * on these. Anything else propagates: a state file from a newer release, a
+ * machine with no local copy, or a programming error in the mutation.
+ */
+export function isSaveFailure(error: unknown): boolean {
+  if (error instanceof ConcurrencyError) return true;
+  return !(error instanceof OssAutopilotError) && typeof errnoCode(error) === 'string';
 }
 
 /**
@@ -145,15 +165,35 @@ function removeStaleLock(lockPath: string, staleContent: string): void {
   fs.rmSync(claimed, { force: true });
 }
 
-/** Exclusive-create the lock file. False when one already exists; any other failure is rethrown. */
+/**
+ * Exclusive-create the lock file. False when one already exists; any other
+ * failure is rethrown. When the file was created but the content could not be
+ * written (a full disk), the file is removed first: left empty, it would read
+ * as a lock held by nobody until it expired, and every later writer would
+ * report a lock instead of the disk (#2201).
+ */
 function didCreateLock(lockPath: string, lockData: string): boolean {
+  let fd: number;
   try {
-    fs.writeFileSync(lockPath, lockData, { flag: 'wx' }); // Fails if file exists
-    return true;
+    fd = fs.openSync(lockPath, 'wx'); // Fails if file exists
   } catch (err) {
     if (errnoCode(err) !== 'EEXIST') throw err;
     return false;
   }
+  try {
+    fs.writeFileSync(fd, lockData);
+  } catch (err) {
+    try {
+      fs.closeSync(fd);
+      fs.rmSync(lockPath, { force: true });
+    } catch (cleanupErr) {
+      // The write error is the one to report; the lock then expires on its own.
+      warn(MODULE, `Could not remove the lock file after a failed write: ${errorMessage(cleanupErr)}`);
+    }
+    throw err;
+  }
+  fs.closeSync(fd);
+  return true;
 }
 
 /**
@@ -171,6 +211,19 @@ function didTakeLock(lockPath: string, lockData: string): boolean {
   }
 }
 
+function makeLockData(): string {
+  return JSON.stringify({ pid: process.pid, timestamp: Date.now(), token: randomUUID() });
+}
+
+/** One attempt at a lock, taking over a stale one: the content written, or null while another process holds it. */
+export function tryAcquireLock(lockPath: string, lockData = makeLockData()): string | null {
+  if (didTakeLock(lockPath, lockData)) return lockData;
+  const staleContent = readStaleLock(lockPath);
+  if (staleContent === null) return null;
+  removeStaleLock(lockPath, staleContent);
+  return didTakeLock(lockPath, lockData) ? lockData : null;
+}
+
 /**
  * Acquire an advisory file lock using exclusive-create (`wx` flag).
  * A held lock is retried for about a second; a stale one (see
@@ -182,15 +235,11 @@ function didTakeLock(lockPath: string, lockData: string): boolean {
  */
 export function acquireLock(lockPath: string): string {
   const startedAt = Date.now();
-  const lockData = JSON.stringify({ pid: process.pid, timestamp: startedAt, token: randomUUID() });
+  const lockData = makeLockData();
   for (let attempt = 0; attempt <= LOCK_RETRY_ATTEMPTS; attempt++) {
     if (attempt > 0) sleepSync(LOCK_RETRY_INTERVAL_MS);
-    if (didTakeLock(lockPath, lockData)) return lockData;
-    const staleContent = readStaleLock(lockPath);
-    if (staleContent !== null) {
-      removeStaleLock(lockPath, staleContent);
-      if (didTakeLock(lockPath, lockData)) return lockData;
-    }
+    const held = tryAcquireLock(lockPath, lockData);
+    if (held !== null) return held;
   }
   throw new StateLockTimeoutError(lockPath, Date.now() - startedAt);
 }
@@ -205,6 +254,17 @@ export function releaseLock(lockPath: string, held: string): void {
     if (readLockFile(lockPath) === held) fs.unlinkSync(lockPath);
   } catch (err) {
     if (errnoCode(err) !== 'ENOENT') warn(MODULE, `Could not release the state lock ${lockPath}: ${errorMessage(err)}`);
+  }
+}
+
+/** Run `action` holding the lock on `filePath`, so that a check and the write that relies on it are one step. */
+export function withFileLock<T>(filePath: string, action: () => T): T {
+  const lockPath = `${filePath}.lock`;
+  const held = acquireLock(lockPath);
+  try {
+    return action();
+  } finally {
+    releaseLock(lockPath, held);
   }
 }
 
@@ -320,108 +380,22 @@ export function migrateV3ToV4(rawState: Record<string, unknown>): Record<string,
   return rawState;
 }
 
+/** Run whatever schema migrations (v1 to v4) `raw` still needs; anything that is not an object is returned as is. */
+export function migrateState(raw: unknown): unknown {
+  if (typeof raw !== 'object' || raw === null) return raw;
+  let state = raw as Record<string, unknown>;
+  if (state.version === 1) state = migrateV1ToV2(state);
+  if (state.version === 2) state = migrateV2ToV3(state);
+  if (state.version === 3) state = migrateV3ToV4(state);
+  return state;
+}
+
 /**
  * Create a fresh state (v4).
  * Leverages Zod schema defaults to produce a complete state.
  */
 export function createFreshState(): AgentState {
   return AgentStateSchema.parse({ version: 4 });
-}
-
-/**
- * Migrate state from legacy ./data/ location to ~/.oss-autopilot/.
- * Returns true if migration was performed.
- */
-function migrateFromLegacyLocation(): boolean {
-  const newStatePath = getStatePath();
-  // Resolved via paths.js (not module constants) so tests can mock the
-  // legacy location into per-test temp dirs — see #1382.
-  const LEGACY_STATE_FILE = getLegacyStatePath();
-  const LEGACY_BACKUP_DIR = getLegacyBackupDir();
-
-  // If new state already exists, no migration needed
-  if (fs.existsSync(newStatePath)) {
-    return false;
-  }
-
-  // Check for legacy state file
-  if (!fs.existsSync(LEGACY_STATE_FILE)) {
-    return false;
-  }
-
-  debug(MODULE, 'Migrating state from ./data/ to ~/.oss-autopilot/...');
-
-  try {
-    // Ensure the new data directory exists
-    getDataDir();
-
-    // Copy state file
-    fs.copyFileSync(LEGACY_STATE_FILE, newStatePath);
-    debug(MODULE, `Migrated state file to ${newStatePath}`);
-
-    // Copy backups if they exist
-    if (fs.existsSync(LEGACY_BACKUP_DIR)) {
-      const newBackupDir = getBackupDir();
-      const backupFiles = fs
-        .readdirSync(LEGACY_BACKUP_DIR)
-        .filter((f) => f.startsWith('state-') && f.endsWith('.json'));
-
-      for (const backupFile of backupFiles) {
-        const srcPath = path.join(LEGACY_BACKUP_DIR, backupFile);
-        const destPath = path.join(newBackupDir, backupFile);
-        fs.copyFileSync(srcPath, destPath);
-      }
-      debug(MODULE, `Migrated ${backupFiles.length} backup files`);
-    }
-
-    // Remove legacy files
-    fs.unlinkSync(LEGACY_STATE_FILE);
-    debug(MODULE, 'Removed legacy state file');
-
-    // Remove legacy backup files
-    if (fs.existsSync(LEGACY_BACKUP_DIR)) {
-      const backupFiles = fs.readdirSync(LEGACY_BACKUP_DIR);
-      for (const file of backupFiles) {
-        fs.unlinkSync(path.join(LEGACY_BACKUP_DIR, file));
-      }
-      fs.rmdirSync(LEGACY_BACKUP_DIR);
-    }
-
-    // Try to remove legacy data directory if empty
-    const legacyDataDir = path.dirname(LEGACY_STATE_FILE);
-    if (fs.existsSync(legacyDataDir)) {
-      const remaining = fs.readdirSync(legacyDataDir);
-      if (remaining.length === 0) {
-        fs.rmdirSync(legacyDataDir);
-        debug(MODULE, 'Removed empty legacy data directory');
-      }
-    }
-
-    debug(MODULE, 'Migration complete!');
-    return true;
-  } catch (error) {
-    warn(MODULE, `Failed to migrate state: ${errorMessage(error)}`);
-
-    // Clean up partial migration to avoid inconsistent state
-    if (fs.existsSync(newStatePath) && fs.existsSync(LEGACY_STATE_FILE)) {
-      // If both files exist, the migration was partial - remove the new file
-      try {
-        fs.unlinkSync(newStatePath);
-        debug(MODULE, 'Cleaned up partial migration - removed incomplete new state file');
-      } catch (cleanupErr) {
-        warn(MODULE, 'Could not clean up partial migration file');
-        debug(MODULE, 'Partial migration cleanup failed', cleanupErr);
-      }
-    }
-
-    warn(MODULE, 'To resolve this issue:');
-    warn(MODULE, '  1. Ensure you have write permissions to ~/.oss-autopilot/');
-    warn(MODULE, '  2. Check available disk space');
-    warn(MODULE, '  3. Manually copy ./data/state.json to ~/.oss-autopilot/state.json');
-    warn(MODULE, '  4. Or delete ./data/state.json to start fresh');
-
-    return false;
-  }
 }
 
 /**
@@ -446,23 +420,7 @@ function tryRestoreFromBackup(): AgentState | null {
     const backupPath = path.join(backupDir, backupFile);
     try {
       const data = fs.readFileSync(backupPath, 'utf8');
-      let raw: unknown = JSON.parse(data);
-
-      // Chain migrations: v1 → v2 → v3 → v4
-      if (typeof raw === 'object' && raw !== null) {
-        const rawObj = raw as Record<string, unknown>;
-        if (rawObj.version === 1) {
-          raw = migrateV1ToV2(rawObj);
-        }
-        if ((raw as Record<string, unknown>).version === 2) {
-          raw = migrateV2ToV3(raw as Record<string, unknown>);
-        }
-        if ((raw as Record<string, unknown>).version === 3) {
-          raw = migrateV3ToV4(raw as Record<string, unknown>);
-        }
-      }
-
-      const parsed = AgentStateSchema.safeParse(raw);
+      const parsed = AgentStateSchema.safeParse(migrateState(JSON.parse(data)));
       if (parsed.success) {
         const state = parsed.data;
         debug(MODULE, `Successfully restored state from backup: ${backupFile}`);
@@ -493,6 +451,22 @@ function tryRestoreFromBackup(): AgentState | null {
   }
 
   return null;
+}
+
+/** Whether {@link tryRestoreFromBackup} would find a backup to restore. */
+export function hasUsableBackup(): boolean {
+  const backupDir = getBackupDir();
+  const names = fs.readdirSync(backupDir).filter((f) => f.startsWith('state-') && f.endsWith('.json'));
+  return names.some((name) => {
+    try {
+      const data = fs.readFileSync(path.join(backupDir, name), 'utf8');
+      const raw: unknown = JSON.parse(data);
+      return AgentStateSchema.safeParse(migrateState(raw)).success;
+    } catch (err) {
+      debug(MODULE, `Backup ${name} is not usable`, err);
+      return false;
+    }
+  });
 }
 
 /**
@@ -540,6 +514,21 @@ function isSameIdentity(a: StateFileIdentity, b: StateFileIdentity): boolean {
   return a.mtimeMs === b.mtimeMs && a.ino === b.ino && a.size === b.size;
 }
 
+/** The identity of `state.json` as it is now, or null when there is none. */
+export function stateFileIdentity(): StateFileIdentity | null {
+  return fs.existsSync(getStatePath()) ? statFileIdentity(getStatePath()) : null;
+}
+
+/** Run `action` under the state lock if `state.json` is still the file `expected` names; false when it is not. */
+export function didActOnStateFile(expected: StateFileIdentity, action: () => void): boolean {
+  return withFileLock(getStatePath(), () => {
+    const current = stateFileIdentity();
+    if (current === null || !isSameIdentity(current, expected)) return false;
+    action();
+    return true;
+  });
+}
+
 /**
  * Result of {@link loadState}: the loaded state, the file's identity for
  * change detection, and (only when the main file was rejected) recovery
@@ -551,6 +540,19 @@ export interface LoadStateResult {
   state: AgentState;
   fileId: StateFileIdentity | null;
   recovery?: LoadRecoveryInfo;
+}
+
+/** A {@link LoadStateResult} after a recovery, which the user is told about once, whichever command shows it (#2183). */
+function recovered(state: AgentState, fileId: StateFileIdentity | null, recovery: LoadRecoveryInfo): LoadStateResult {
+  const outcome =
+    recovery.source === 'backup'
+      ? 'It was restored from the newest usable backup, so the last saved change is lost.'
+      : 'There was no usable backup, so settings and history are back to their defaults.';
+  const kept = recovery.rejectedPath === null ? '' : ` The damaged file was kept at ${recovery.rejectedPath}.`;
+  recordStateNotice(`state.json was damaged (${recovery.reason}). ${outcome}${kept}`, {
+    isReset: recovery.source === 'fresh',
+  });
+  return { state, fileId, recovery };
 }
 
 /**
@@ -642,7 +644,6 @@ function rethrowUnlessCorrupt(error: unknown): void {
 /**
  * Load state from file, or create initial state if none exists.
  * If the main state file is corrupted, attempts to restore from the most recent backup.
- * Performs migration from legacy ./data/ location if needed.
  * @returns Object with the loaded state, the file's identity (for change detection),
  *   and recovery details when the main file was rejected.
  * @throws Error when the state file exists but cannot be read due to a file
@@ -651,9 +652,6 @@ function rethrowUnlessCorrupt(error: unknown): void {
  *   restore-or-fresh would mask it and risk clobbering data. No file is touched.
  */
 export function loadState(): LoadStateResult {
-  // Try to migrate from legacy location first
-  migrateFromLegacyLocation();
-
   const statePath = getStatePath();
   // Outside the try so the fresh-state recovery in the catch keeps it (#2006).
   let fileId: StateFileIdentity | null = null;
@@ -706,11 +704,10 @@ export function loadState(): LoadStateResult {
 
         const restoredState = tryRestoreFromBackup();
         if (restoredState) {
-          const recovery: LoadRecoveryInfo = { source: 'backup', rejectedPath, reason };
-          return { state: restoredState, fileId: statFileIdentity(statePath), recovery };
+          return recovered(restoredState, statFileIdentity(statePath), { source: 'backup', rejectedPath, reason });
         }
         warn(MODULE, 'No valid backup found, starting fresh');
-        return { fileId, state: createFreshState(), recovery: { source: 'fresh', rejectedPath, reason } };
+        return recovered(createFreshState(), fileId, { source: 'fresh', rejectedPath, reason });
       }
 
       // Save migrated state only after validation succeeds
@@ -747,11 +744,10 @@ export function loadState(): LoadStateResult {
 
     const restoredState = tryRestoreFromBackup();
     if (restoredState) {
-      const recovery: LoadRecoveryInfo = { source: 'backup', rejectedPath, reason };
-      return { state: restoredState, fileId: statFileIdentity(statePath), recovery };
+      return recovered(restoredState, statFileIdentity(statePath), { source: 'backup', rejectedPath, reason });
     }
     warn(MODULE, 'No valid backup found, starting fresh');
-    return { fileId, state: createFreshState(), recovery: { source: 'fresh', rejectedPath, reason } };
+    return recovered(createFreshState(), fileId, { source: 'fresh', rejectedPath, reason });
   }
 
   debug(MODULE, 'No existing state found, initializing...');

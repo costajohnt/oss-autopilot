@@ -4,6 +4,7 @@
  */
 
 import { z, type ZodType } from 'zod';
+import { peekStateNotices, takeStateNotices } from '../core/state-notices.js';
 import { fenceFetchedPR } from '../core/untrusted-content.js';
 import type { AttentionSummary } from '../core/pr-attention.js';
 import type {
@@ -19,6 +20,8 @@ import type {
   CompactActionableIssue,
   ActionMenu,
   WorkClaim,
+  CIStatus,
+  CIStatusCategorization,
 } from '../core/types.js';
 import { RepoPolicySchema, WorkClaimSchema } from '../core/state-schema.js';
 import type { RepoPolicySummary } from '../core/repo-policy.js';
@@ -40,6 +43,8 @@ import type { IssueAvailabilityVerdict, IssueVerification, VerifiedLinkedPR } fr
 
 export type ErrorCode =
   | 'AUTH_REQUIRED'
+  /** GitHub refused the action although the login is valid (a 403), e.g. on a locked thread. */
+  | 'FORBIDDEN'
   | 'RATE_LIMITED'
   | 'VALIDATION'
   | 'CONFIGURATION'
@@ -67,6 +72,11 @@ export interface JsonOutput<T = unknown> {
    * exactly once, there. Consumers should check `data.warnings` first and
    * fall back to this field for commands without a warnings array. */
   gistInitWarning?: string;
+  /** What happened to the user's state since the last JSON result (#2183):
+   * settings restored from a backup or reset, a deleted Gist created again,
+   * local choices merged into a Gist. Every JSON result carries the waiting
+   * notices until `startup`, which shows them to the user, has done so. */
+  stateNotices?: string[];
 }
 
 // Process-level gist degradation warning threaded into every JSON envelope
@@ -142,7 +152,8 @@ export type DailyWarningPhase =
   | 'merged-pr-notes'
   | 'reviewed-prs'
   | 'contributor-thanks'
-  | 'issue-list';
+  | 'issue-list'
+  | 'overnight-carry';
 
 /**
  * A single non-fatal failure surfaced from the `daily` pipeline. Unlike
@@ -208,7 +219,7 @@ export interface MergedPRListUpdate {
 export interface DailyOutput {
   digest: DailyDigestCompact;
   capacity: CapacityAssessment;
-  summary: string; // Pre-formatted markdown for Claude to display verbatim
+  summary: string; // Pre-formatted markdown inside one `<github-content>` fence: it quotes titles and comments (#2173)
   briefSummary: string; // One-liner for action-first flow
   actionableIssues: CompactActionableIssue[]; // Structured list referencing PRs by URL
   /** Unified attention-bucket counts (#1352) — same classifier the dashboard stamps per-PR. */
@@ -462,6 +473,7 @@ const DailyWarningPhaseSchema = z.enum([
   'reviewed-prs',
   'contributor-thanks',
   'issue-list',
+  'overnight-carry',
 ]);
 
 const DailyWarningSchema = z.object({
@@ -495,8 +507,10 @@ export const StatusOutputSchema = z.object({
     mergeRate: z.string(),
     needsResponse: z.number().int().nonnegative(),
   }),
-  lastRunAt: z.string(),
+  /** When `daily` (or a dashboard refresh) last saved a digest; absent before the first one (#2184). */
+  lastRunAt: z.string().optional(),
   offline: z.boolean().optional(),
+  /** With `offline`: same time as `lastRunAt`, absent under the same condition. */
   lastUpdated: z.string().optional(),
   warnings: z.array(DailyWarningSchema).optional(),
   pacing: PacingStatusSchema.optional(),
@@ -860,6 +874,7 @@ export const RepoPolicySummarySchema = RepoPolicySchema.pick({
   prGate: true,
   commitRules: true,
   maxOpenAiPRs: true,
+  aiPolicyCaution: true,
   reviewedByUser: true,
 });
 
@@ -957,6 +972,7 @@ const PrPreflightCheckSchema = z.object({
   status: z.enum(['pass', 'warn', 'fail', 'skipped']),
   summary: z.string(),
   details: z.record(z.string(), z.unknown()).optional(),
+  acceptKeys: z.array(z.string()).optional(),
 });
 
 /** `pr-preflight` (#1952). A later check is one more `checks` entry, so the shape does not change. */
@@ -967,6 +983,7 @@ export const PrPreflightOutputSchema = z.object({
   issueUrl: z.string().nullable(),
   branch: z.string().nullable(),
   remote: z.string().nullable(),
+  remoteRepo: z.string().nullable(),
   base: z.string().nullable(),
   mergeBase: z.string().nullable(),
   ahead: z.number().int().nonnegative().nullable(),
@@ -986,10 +1003,14 @@ export const PrCreateOutputSchema = z.object({
   verdict: z.enum(['pass', 'warn', 'fail']),
   accepted: z.array(z.string()),
   checks: z.array(PrPreflightCheckSchema),
+  templateNote: z.string().nullable(),
+  recordWarning: z.string().optional(),
 });
 
 const ForkOwnBranchSchema = z.object({ name: z.string(), prStates: z.array(z.string()) });
 const ForkStringsSchema = z.array(z.string());
+const NullableStringSchema = z.string().nullable();
+const ForkSafeBranchSchema = z.object({ name: z.string(), tipOid: NullableStringSchema, why: z.string() });
 
 const ForkRowSchema = z.object({
   repo: z.string(),
@@ -999,6 +1020,7 @@ const ForkRowSchema = z.object({
   openPRsToFork: z.number().int().nonnegative(),
   hasOpenPRFromFork: z.boolean(),
   ownBranches: z.array(ForkOwnBranchSchema),
+  safeBranches: z.array(ForkSafeBranchSchema),
   reasons: ForkStringsSchema,
 });
 
@@ -1012,6 +1034,8 @@ export const ForkPruneOutputSchema = z.object({
   prunable: z.number().int().nonnegative(),
   kept: z.number().int().nonnegative(),
   setDigest: z.string(),
+  unresolvedKeepForks: ForkStringsSchema.optional(),
+  unresolvedReferences: ForkStringsSchema.optional(),
   applyCommand: z.string().optional(),
   requests: z.number().int().nonnegative(),
   deleted: ForkStringsSchema.optional(),
@@ -1028,7 +1052,13 @@ export const SearchOutputSchema = z.object({
   hiddenOwnPRCount: z.number().int().nonnegative(),
   reposAtCap: z.array(z.string()),
   policyBannedRepos: z.array(PolicyBanSchema).optional(),
+  // The seen-set did not reach the Gist (#1629), so the listed issues will come back.
+  gistSyncWarning: z.string().optional(),
   rateLimitWarning: z.string().optional(),
+  // The seen-set and rotation cursor could not be saved; the candidates are complete (#2200).
+  seenRecordError: z.string().optional(),
+  // Scout's explanation when no phase found a candidate (#2139).
+  noResultsMessage: z.string().optional(),
   // Skip file unreadable — search ran with an empty skip list (#1448).
   // Optional: absent on clean runs.
   skipListUnavailable: z.boolean().optional(),
@@ -1308,10 +1338,17 @@ const ConfigListKeysOutputSchema = z.object({
   keys: z.array(ConfigKeyDefSchema),
 });
 
+// `config <key>` with no value: one setting, null when unset (#2201).
+const ConfigValueOutputSchema = z.object({
+  key: z.string(),
+  value: z.unknown(),
+});
+
 export const ConfigCommandOutputSchema = z.union([
   ConfigGetOutputSchema,
   ConfigSetOutputSchema,
   ConfigListKeysOutputSchema,
+  ConfigValueOutputSchema,
 ]);
 
 export const MoveOutputSchema = z.object({
@@ -1322,9 +1359,12 @@ export const MoveOutputSchema = z.object({
   gistSyncWarning: z.string().optional(),
 });
 
+const PRTemplateSchema = z.object({ source: z.string(), template: z.string() });
+
 export const PRTemplateOutputSchema = z.object({
   template: z.string().nullable(),
   source: z.string().nullable(),
+  templates: z.array(PRTemplateSchema),
   error: z.string().optional(),
 });
 
@@ -1360,6 +1400,13 @@ export const RepoVetOutputSchema = z.object({
     opened: z.number().int().nonnegative(),
     percent: z.number().nullable(),
     windowDays: z.literal(90),
+    /**
+     * True when the repo opens more PRs in 90 days than were read (#2168):
+     * the rate and `prMergeTime` then cover only PRs opened since
+     * `coveredSince`, and lean low because recent PRs are often still open.
+     */
+    incomplete: z.boolean().optional(),
+    coveredSince: z.string().optional(),
   }),
   maintainerActivity: z.object({
     lastCommitISO: z.string().nullable(),
@@ -1487,6 +1534,7 @@ const FormatterNameSchema = z.enum([
   'gofmt',
   'clang-format',
   'rubocop',
+  'oxfmt',
 ]);
 
 const DetectedFormatterSchema = z.object({
@@ -1662,6 +1710,19 @@ export interface SearchOutput {
   /** Present when rate limits affected the search — either low pre-flight quota or mid-search rate limit hits (#100). */
   rateLimitWarning?: string;
   /**
+   * Set when the surfaced issues and the rotation cursor could not be saved
+   * (another process wrote state at that moment, a held lock, a full disk;
+   * #2200). `candidates` is complete all the same; the next search may show
+   * these issues again. Absent when the save worked.
+   */
+  seenRecordError?: string;
+  /**
+   * Scout's explanation when no phase found a candidate (#2139), including any
+   * phase that failed. `candidates` is then empty. When no phase completed
+   * the search is an error instead.
+   */
+  noResultsMessage?: string;
+  /**
    * Set when the configured skipped-issues file exists but could not be read
    * (#1448). The search ran with an EMPTY skip list, so explicitly-skipped
    * issues may appear in `candidates`. Absent on success.
@@ -1696,7 +1757,24 @@ export interface TrackOutput {
     number: number;
     title: string;
     url: string;
+    /** Aggregate CI status of the PR's head commit, as `daily` computes it. */
+    ciStatus: CIStatus;
+    /** Names of the failing checks (empty unless `ciStatus` is `failing`). */
+    failingCheckNames: string[];
+    /**
+     * The 5-state CI categorization (#1272) the pr-health-checker agent reads
+     * (#2164): derived from `ciStatus` and the classified failing checks by the
+     * same `categorizeCIStatus()` the daily digest uses.
+     */
+    ciCategorization: CIStatusCategorization;
   };
+  /**
+   * Present when the CI lookup failed (a 5xx, a network error, unreadable
+   * check runs): `ciStatus` is then `unknown` and `ciCategorization` is
+   * `not_running` for that reason, not because the repo has no CI. Absent
+   * when the status was read.
+   */
+  warnings?: string[];
 }
 
 export interface ConfigOutput {
@@ -1745,7 +1823,7 @@ export interface StartupOutput {
   autoDetected?: boolean;
   authError?: string;
   daily?: DailyOutput;
-  /** URL of the interactive SPA dashboard server, when running (e.g., "http://localhost:3000") */
+  /** URL of the interactive SPA dashboard server, when running (e.g., "http://127.0.0.1:3000") */
   dashboardUrl?: string;
   /**
    * Set when the dashboard launch or refresh failed (assets missing, port
@@ -1866,6 +1944,16 @@ export interface CheckIntegrationOutput {
 export type VetListItemStatus =
   'still_available' | 'claimed' | 'closed' | 'has_pr' | 'has_stalled_pr' | 'at_risk' | 'own_open_pr' | 'error';
 
+/** The deterministic verify-issue facts `vet` and `vet-list` report (#1494, #2166). */
+export interface VerificationSummary {
+  verdict: IssueAvailabilityVerdict;
+  verdictReason: string;
+  state: IssueVerification['state'];
+  stateReason: IssueVerification['stateReason'];
+  assignees: string[];
+  linkedPRs: VerifiedLinkedPR[];
+}
+
 /** Output of the vet-list command (#764). */
 export interface VetListOutput {
   results: Array<
@@ -1886,14 +1974,7 @@ export interface VetListOutput {
        * verify itself errored (then `listStatus` comes from the scout fallback
        * and `verifyError` records why).
        */
-      verification?: {
-        verdict: IssueAvailabilityVerdict;
-        verdictReason: string;
-        state: IssueVerification['state'];
-        stateReason: IssueVerification['stateReason'];
-        assignees: string[];
-        linkedPRs: VerifiedLinkedPR[];
-      };
+      verification?: VerificationSummary;
     }
   >;
   summary: {
@@ -1964,6 +2045,17 @@ export interface VetOutput {
    * haven't been touched in 30+ days as revive opportunities.
    */
   linkedPR?: CandidateLinkedPR;
+  /**
+   * The verify-issue verdict (#2166). A `closed`, `taken` or `own-open-pr`
+   * verdict makes the recommendation `skip`. Absent when the check failed
+   * (`verifyError` says why) or a work claim already ruled the issue out.
+   */
+  verification?: VerificationSummary;
+  /**
+   * Why the verify-issue check failed: the recommendation then rests on scout's
+   * weaker linked-PR check, so an `approve` is returned as `needs_review`.
+   */
+  verifyError?: string;
   /**
    * The live implementation claim on this issue (#1856), when a session is
    * already building a fix for it. The recommendation is then `skip` and
@@ -2134,17 +2226,27 @@ export function jsonError(message: string, errorCode?: ErrorCode): JsonOutput<ne
 }
 
 /**
+ * Print an envelope with the waiting state notices (#2183). Only a command
+ * whose reader shows them to the user may clear them: a subagent or a script
+ * can run any other one first and never mention what it saw.
+ */
+function printEnvelope(envelope: JsonOutput, shouldClearNotices = false): void {
+  const stateNotices = shouldClearNotices ? takeStateNotices() : peekStateNotices();
+  console.log(JSON.stringify({ ...envelope, ...(stateNotices.length > 0 && { stateNotices }) }, null, 2));
+}
+
+/**
  * Output JSON to stdout
  */
-export function outputJson<T>(data: T): void {
-  console.log(JSON.stringify(jsonSuccess(data), null, 2));
+export function outputJson<T>(data: T, options: { clearStateNotices?: boolean } = {}): void {
+  printEnvelope(jsonSuccess(data), options.clearStateNotices);
 }
 
 /**
  * Output error JSON to stdout (sets success: false)
  */
 export function outputJsonError(message: string, errorCode?: ErrorCode): void {
-  console.log(JSON.stringify(jsonError(message, errorCode), null, 2));
+  printEnvelope(jsonError(message, errorCode));
 }
 
 /**
@@ -2180,7 +2282,7 @@ export function formatJson<T>(schema: ZodType<T>, data: unknown): JsonOutput<T> 
  * {@link formatJson}; the validated envelope is what gets printed.
  */
 export function outputJsonValidated<T>(schema: ZodType<T>, data: unknown): void {
-  console.log(JSON.stringify(formatJson(schema, data), null, 2));
+  printEnvelope(formatJson(schema, data));
 }
 
 export {

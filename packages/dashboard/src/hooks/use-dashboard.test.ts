@@ -183,6 +183,52 @@ describe('useDashboard', () => {
     expect(result.current.data?.stats.activePRs).toBe(4);
   });
 
+  it('says how long to wait when an action is rate-limited (#2172)', async () => {
+    const data = makeDashboardData();
+    mockFetchOk(data);
+
+    const { result } = renderHook(() => useDashboard());
+
+    await vi.waitFor(() => {
+      expect(result.current.loading).toBe(false);
+    });
+
+    mockFetch.mockResolvedValueOnce({
+      ok: false,
+      status: 429,
+      headers: new Headers({ 'Retry-After': '42' }),
+      json: () => Promise.resolve({ error: 'Too many requests' }),
+    });
+    // Post-failure re-sync GET /api/data
+    mockFetchOk(data);
+
+    await expect(
+      act(async () => {
+        await result.current.performAction({ action: 'move', url: 'https://github.com/x/y/pull/1', target: 'shelved' });
+      }),
+    ).rejects.toThrow('Too many requests. Try again in 42 seconds.');
+  });
+
+  it('passes a rate-limit error through unchanged when Retry-After is missing', async () => {
+    const data = makeDashboardData();
+    mockFetchOk(data);
+
+    const { result } = renderHook(() => useDashboard());
+
+    await vi.waitFor(() => {
+      expect(result.current.loading).toBe(false);
+    });
+
+    mockFetchError(429, { error: 'Too many requests' });
+    mockFetchOk(data);
+
+    await expect(
+      act(async () => {
+        await result.current.performAction({ action: 'move', url: 'https://github.com/x/y/pull/1', target: 'shelved' });
+      }),
+    ).rejects.toThrow(/^Too many requests$/);
+  });
+
   it('clearError resets error to null', async () => {
     mockFetchError(500, { error: 'Something went wrong' });
 
@@ -230,6 +276,22 @@ describe('useDashboard', () => {
 
     // Data updated with refreshed data
     expect(result.current.data?.stats.mergedPRs).toBe(7);
+  });
+
+  it('marks only the automatic refresh as one the server may answer without GitHub', async () => {
+    const data = makeDashboardData();
+    for (let i = 0; i < 3; i++) mockFetchOk(data);
+    const { result } = renderHook(() => useDashboard());
+    await vi.waitFor(() => expect(result.current.loading).toBe(false));
+
+    await triggerAutoRefresh();
+    await act(async () => {
+      await result.current.refresh();
+    });
+
+    const calls = mockFetch.mock.calls as Array<[string, { headers?: Record<string, string> }?]>;
+    const refreshes = calls.filter(([url]) => url === '/api/refresh');
+    expect(refreshes.map(([, init]) => init?.headers?.['X-Dashboard-Auto-Refresh'])).toEqual(['1', undefined]);
   });
 
   it('auto-refresh failure preserves cached data and does not set error', async () => {
@@ -302,6 +364,28 @@ describe('useDashboard', () => {
 
     await vi.waitFor(() => {
       expect(result.current.refreshing).toBe(false);
+    });
+  });
+
+  describe('lastUpdated is the age of the data (#2150)', () => {
+    it('comes from the payload, for a cached load and for an action alike', async () => {
+      mockFetchOk(makeDashboardData({ lastUpdated: '2025-06-01T00:00:00Z' }));
+      const { result } = renderHook(() => useDashboard());
+      await vi.waitFor(() => expect(result.current.loading).toBe(false));
+      expect(result.current.lastUpdated).toBe(Date.parse('2025-06-01T00:00:00Z'));
+
+      mockFetchOk(makeDashboardData({ lastUpdated: '2025-06-02T00:00:00Z' }));
+      await act(async () => {
+        await result.current.performAction({ action: 'move', url: 'https://github.com/o/r/pull/1', target: 'auto' });
+      });
+      expect(result.current.lastUpdated).toBe(Date.parse('2025-06-02T00:00:00Z'));
+    });
+
+    it.each([undefined, 'not a date'])('claims no age when the payload says %s', async (lastUpdated) => {
+      mockFetchOk(makeDashboardData({ lastUpdated }));
+      const { result } = renderHook(() => useDashboard());
+      await vi.waitFor(() => expect(result.current.loading).toBe(false));
+      expect(result.current.lastUpdated).toBeNull();
     });
   });
 

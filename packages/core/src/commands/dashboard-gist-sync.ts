@@ -10,7 +10,6 @@
 
 import {
   getStateManager,
-  getGitHubToken,
   maybeCheckpoint,
   ensureGistPersistence,
   type StateManager,
@@ -38,6 +37,14 @@ const GIST_STALE_BOOTSTRAP_WARNING =
 // cause must reach the banner — the detached spawn discards stderr.
 const RECOVERY_RETRY_INTERVAL_MS = 30_000;
 
+/** A change the user made on the page, which can be made again on another copy of the state. */
+export interface DashboardAction {
+  /** For a notice, e.g. `move <url> to waiting`. */
+  label: string;
+  /** Make the change and push it; returns the push's warning, or null. */
+  run: () => Promise<string | null>;
+}
+
 export class GistSyncCoordinator {
   // Mutable (#1433): a degraded gist recovery replaces the core singleton, and
   // this long-lived server must re-resolve its reference or every handler
@@ -50,6 +57,8 @@ export class GistSyncCoordinator {
   // exactly the event that can destroy it (refreshFromGist wholesale-replaces
   // state). These clear only when a checkpoint PUSH succeeds.
   private pendingGistSyncWarnings: string[] = [];
+  /** The actions those warnings are about, oldest first. */
+  private pendingActions: DashboardAction[] = [];
   /** `refreshGeneration` when the oldest pending warning was recorded. */
   private pendingSince = 0;
 
@@ -65,8 +74,8 @@ export class GistSyncCoordinator {
   private recoveryLossNotices: string[] = [];
 
   constructor(
-    /** Token from server options; falls back to getGitHubToken() per recovery attempt. */
-    private readonly token: string | null,
+    /** The server's current token, read per recovery attempt: it can be renewed (#2150). */
+    private readonly getToken: () => string | null,
     /** Logger module tag (kept identical to the server's so log output is unchanged). */
     private readonly module: string,
   ) {
@@ -79,10 +88,64 @@ export class GistSyncCoordinator {
     return this.manager;
   }
 
+  /**
+   * GitHub rejected the server's token and it now uses `token` (#2150). Gist
+   * sync goes on with it at once: changes that could not be pushed meanwhile
+   * are pushed whole, then the Gist is pulled. Where that is not possible,
+   * because another machine pushed in the meantime or the Gist was never
+   * reached, the Gist is bootstrapped again and the changes made here are
+   * applied on top. Never throws.
+   */
+  async adoptRenewedToken(token: string): Promise<void> {
+    // The rejected token may be what halted recovery, or used up its last attempt.
+    this.unhaltRecovery();
+    this.lastRecoveryAttemptAt = 0;
+    try {
+      await this.manager.renewGistToken(token);
+      if (this.manager.isGistMode() && !this.manager.needsGistBootstrap()) {
+        await this.flushPendingGistSync();
+        if (this.pendingGistSyncWarnings.length === 0) await this.pullFromGist({ force: true });
+        // The push failed, so a pull would drop the changes.
+        else this.manager.markStale(this.pendingGistSyncWarnings[0]);
+      }
+      await this.recoverWithPendingActions();
+    } catch (err) {
+      warn(this.module, `Gist sync could not go on with the renewed token: ${errorMessage(err)}`);
+    }
+  }
+
+  /** {@link maybeRecoverGist}, then the actions that were never synced again, on top of what the Gist holds. */
+  private async recoverWithPendingActions(): Promise<void> {
+    const before = [...this.pendingActions];
+    await this.maybeRecoverGist({ isReplayed: true });
+    // Still pending, with their warnings: a later recovery or push settles them.
+    if (this.gistBootstrapDegraded() || this.gistConfiguredButLocal()) return;
+    // Those of requests that came in meanwhile too. All are absolute, so one that is synced already does no harm.
+    const actions = [...before, ...this.pendingActions.filter((action) => !before.includes(action))];
+    this.pendingActions = [];
+    this.pendingGistSyncWarnings = [];
+    if (actions.length === 0) return;
+    for (const action of actions) this.recordGistSyncOutcome(await this.runAgain(action), action);
+    this.recoveryLossNotices.push(
+      'Gist sync started over with the renewed GitHub token. The changes made here that were not synced before were ' +
+        `applied again on top of what the Gist holds now: ${actions.map((action) => action.label).join('; ')}.`,
+    );
+  }
+
+  /** Make `action` again; returns its warning, also when it throws, so that the ones after it still run. */
+  private async runAgain(action: DashboardAction): Promise<string | null> {
+    try {
+      return await this.manager.runMutation(action.run);
+    } catch (err) {
+      return `Could not ${action.label} again: ${errorMessage(err)}`;
+    }
+  }
+
   /** Record a mutation's checkpoint outcome. `null` means the push succeeded
    * (or local mode) — and a successful push carries the FULL current state,
-   * so any previously pending warning is resolved with it. */
-  recordGistSyncOutcome(warning: string | null): void {
+   * so any previously pending warning is resolved with it. `action` is the
+   * mutation itself, kept while its warning is pending. */
+  recordGistSyncOutcome(warning: string | null, action?: DashboardAction): void {
     if (warning === null) {
       // ...unless a Gist refresh replaced state since the warning was
       // recorded (a mutation's own conflict recovery does that without going
@@ -90,8 +153,10 @@ export class GistSyncCoordinator {
       // un-pushed change, so it is a loss, not a resolution (#1443 invariant).
       if (this.manager.refreshGeneration !== this.pendingSince) this.convertPendingWarningsToLossNotices();
       this.pendingGistSyncWarnings = [];
+      this.pendingActions = [];
       return;
     }
+    if (action) this.pendingActions.push(action);
     if (this.pendingGistSyncWarnings.length === 0) this.pendingSince = this.manager.refreshGeneration;
     if (!this.pendingGistSyncWarnings.includes(warning)) {
       this.pendingGistSyncWarnings.push(warning);
@@ -187,11 +252,15 @@ export class GistSyncCoordinator {
    * next refresh cycle. */
   convertPendingWarningsToLossNotices(): void {
     if (this.pendingGistSyncWarnings.length === 0) return;
+    const count = this.pendingActions.length || this.pendingGistSyncWarnings.length;
+    const labels = this.pendingActions.map((action) => action.label).join('; ');
+    const named = labels && ` (${labels})`;
     this.recoveryLossNotices.push(
-      `A Gist read replaced local state while ${this.pendingGistSyncWarnings.length} change(s) were still un-pushed — ` +
+      `A Gist read replaced local state while ${count} change(s) were still un-pushed${named} — ` +
         'they were NOT synced to the Gist and may have been reverted in this view. Re-apply anything missing.',
     );
     this.pendingGistSyncWarnings = [];
+    this.pendingActions = [];
   }
 
   /** Pull from the Gist, converting still-pending push warnings into a loss
@@ -214,8 +283,11 @@ export class GistSyncCoordinator {
    *
    * Covers BOTH degraded shapes (#1443): a local-only manager under a gist
    * config, and a gist-backed manager whose bootstrap fell back to the local
-   * cache (disarmed store — refreshFromGist can never heal it on its own). */
-  async maybeRecoverGist(): Promise<void> {
+   * cache (disarmed store — refreshFromGist can never heal it on its own).
+   *
+   * With `isReplayed` the caller makes the pending actions again, so they are
+   * not reported as lost with the state a recovery replaces. */
+  async maybeRecoverGist({ isReplayed = false } = {}): Promise<void> {
     // One probe covers both degraded shapes — health.degraded is non-null
     // for configured-but-local AND bootstrap-degraded (#1444).
     const degraded = this.probeGistHealth()?.degraded;
@@ -224,7 +296,7 @@ export class GistSyncCoordinator {
     if (this.recoveryHaltedReason !== null) return;
     const now = Date.now();
     if (now - this.lastRecoveryAttemptAt < RECOVERY_RETRY_INTERVAL_MS) return;
-    const currentToken = this.token || getGitHubToken();
+    const currentToken = this.getToken();
     // A token-less probe is free (the auth cache answers instantly) and must
     // not burn the retry window — stamp only when a real attempt starts.
     if (!currentToken) return;
@@ -245,16 +317,16 @@ export class GistSyncCoordinator {
       // and must not produce a recovery notice (#1443).
       const health = this.manager.getGistHealth();
       const recovered = health.mode === 'gist' && health.degraded === null;
-      if (recovered) {
+      if (recovered && !isReplayed) {
         // The re-bootstrap pulled the existing Gist: un-pushed mutations
         // from the degraded window are not in the replacement state.
         this.convertPendingWarningsToLossNotices();
       }
       if (recovered && this.degradedMutationCount > 0) {
         this.recoveryLossNotices.push(
-          `Gist persistence recovered, but ${this.degradedMutationCount} change(s) made while degraded were ` +
-            'saved locally only and were NOT merged into the Gist — they may have been reverted in this view. ' +
-            'Re-apply anything missing.',
+          `Gist persistence recovered after ${this.degradedMutationCount} change(s) made while degraded. Exclusions, ` +
+            'dismissals and shelves among them are merged into the Gist; other changes are not, and may have been ' +
+            'reverted in this view. Re-apply anything missing.',
         );
         this.degradedMutationCount = 0;
       }

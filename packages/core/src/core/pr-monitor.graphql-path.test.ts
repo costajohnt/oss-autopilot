@@ -75,6 +75,7 @@ function makeNode(number: number, overrides: Fields = {}, commit: Fields = makeC
     reviews: { totalCount: 0, nodes: [] },
     reviewThreads: { totalCount: 0, nodes: [] },
     timelineItems: { nodes: [] },
+    forcePushes: { pageInfo: { hasPreviousPage: false }, nodes: [] },
     commits: { nodes: [{ commit }] },
     ...overrides,
   };
@@ -126,9 +127,10 @@ function restMocks() {
 }
 
 /** Run fetchUserOpenPRs for `prCount` open PRs (numbers 1..prCount) against a mocked Octokit. */
-async function fetchOpenPRs(graphql: ReturnType<typeof vi.fn>, prCount = 1) {
+async function fetchOpenPRs(graphql: ReturnType<typeof vi.fn>, prCount = 1, restReviews: Fields[] = []) {
   const urls = Array.from({ length: prCount }, (_, i) => prUrl(i + 1));
   const rest = restMocks();
+  rest.pulls.listReviews.mockResolvedValue({ data: restReviews });
   const octokit = {
     graphql,
     ...rest,
@@ -144,10 +146,11 @@ async function fetchOpenPRs(graphql: ReturnType<typeof vi.fn>, prCount = 1) {
   vi.mocked(getOctokit).mockReturnValue(octokit as never);
   const logged = vi.spyOn(console, 'error').mockImplementation(() => {});
   const monitor = new PRMonitor('fake-token');
-  const { prs, failures } = await monitor.fetchUserOpenPRs();
+  const { prs, failures, warnings } = await monitor.fetchUserOpenPRs();
   const stderr = logged.mock.calls.map((args) => String(args[0]));
   return {
     failures,
+    warnings,
     stderr,
     restGet: rest.pulls.get,
     /** PR title by number: the title says which transport built the PR. */
@@ -231,6 +234,63 @@ describe('fetchUserOpenPRs status inputs from a successful GraphQL batch', () =>
 
     expect(pr.hasUnrespondedComment).toBe(true);
     expect(pr.lastMaintainerComment?.author).toBe('maintainer');
+  });
+});
+
+const accessPage = (nodes: Fields[], endCursor: string | null = null) => ({
+  repository: { pullRequest: { reviews: { nodes, pageInfo: { endCursor, hasNextPage: endCursor !== null } } } },
+});
+
+describe('write access of reviewers (#2192)', () => {
+  const approval = { id: 900, state: 'APPROVED', body: '', submitted_at: '2026-02-05T00:00:00Z' };
+  const restReview = { ...approval, user: { login: 'visitor' } };
+  it('comes with the GraphQL batch', async () => {
+    const review = { databaseId: 900, state: 'APPROVED', body: '', submittedAt: '2026-02-05T00:00:00Z' };
+    const nodes = [{ ...review, author: { login: 'visitor' }, authorCanPushToRepository: false }];
+
+    const pr = await fetchViaGraphQL(makeNode(1, { reviews: { nodes, totalCount: 1 } }));
+
+    expect(pr.reviewDecision).toBe('review_required');
+  });
+
+  it('is looked up, past the first page, for a PR enriched through REST', async () => {
+    const graphql = vi
+      .fn()
+      .mockResolvedValueOnce(batchOf(null))
+      .mockResolvedValueOnce(accessPage([{ databaseId: 1, authorCanPushToRepository: true }], 'next'))
+      .mockResolvedValueOnce(accessPage([{ databaseId: 900, authorCanPushToRepository: false }]));
+
+    const { byNumber, warnings } = await fetchOpenPRs(graphql, 1, [restReview]);
+
+    expect(byNumber.get(1)?.reviewDecision).toBe('review_required');
+    expect(warnings).toBeUndefined();
+    expect(graphql.mock.calls.slice(1).map(([, variables]) => variables)).toEqual([
+      { owner: 'upstream', repo: 'project', number: 1, after: null },
+      { owner: 'upstream', repo: 'project', number: 1, after: 'next' },
+    ]);
+  });
+
+  it.each([
+    ['the lookup fails', vi.fn().mockRejectedValue(new Error('GraphQL is down'))],
+    ['the PR is missing from the answer', vi.fn().mockResolvedValue({ repository: null })],
+  ])('counts every verdict, and warns, when %s', async (_label, lookup) => {
+    const graphql = vi.fn((query: string) =>
+      query.includes('reviewPushAccess') ? lookup() : Promise.resolve(batchOf(null)),
+    );
+
+    const { byNumber, failures, warnings } = await fetchOpenPRs(graphql, 1, [restReview]);
+
+    expect(failures).toEqual([]);
+    expect(byNumber.get(1)?.reviewDecision).toBe('approved');
+    expect(warnings).toEqual([expect.stringContaining('have write access')]);
+  });
+
+  it('is not looked up when no review holds a verdict', async () => {
+    const graphql = vi.fn().mockResolvedValue(batchOf(null));
+
+    await fetchOpenPRs(graphql, 1, [{ ...restReview, state: 'COMMENTED' }]);
+
+    expect(graphql).toHaveBeenCalledTimes(1);
   });
 });
 
@@ -322,17 +382,20 @@ type TokenStack = string[];
 /** GraphQL syntax the parser does not handle, by the token that introduces it, or undefined when it does. */
 function unsupportedSyntax(token: string, next: string | undefined): string | undefined {
   if (token === '...') return next === 'on' ? undefined : 'named fragment spreads';
-  if (token.endsWith(':')) return 'aliases';
   if (token.startsWith('@')) return 'directives';
   if (token === 'edges') return '`edges` connections';
-  return /^\w+$/.test(token) ? undefined : 'this token';
+  return /^\w+:?$/.test(token) ? undefined : 'this token';
 }
 
-/** Take one field: `name`, or `... on Type` (as "...Type"). */
+/** Take one field: `name`, `alias: name` (as "alias", the key the response uses), or `... on Type` (as "...Type"). */
 function takeFieldName(tokens: TokenStack): string {
   const token = tokens.pop() ?? '';
   const unsupported = unsupportedSyntax(token, tokens.at(-1));
   if (unsupported) throw new Error(`structural guard parser does not support ${unsupported} (at "${token}")`);
+  if (token.endsWith(':')) {
+    tokens.pop();
+    return token.slice(0, -1);
+  }
   if (token !== '...') return token;
   tokens.pop();
   return '...' + tokens.pop();
@@ -439,8 +502,16 @@ describe('buildBatchQuery structural guard', () => {
     expect([...absent], 'read by normalizePRNode but missing from PR_FIELDS').toEqual([]);
   });
 
+  it('keys an aliased field by its alias, as the response does', () => {
+    expect(
+      pullRequestSelection('{ repository { pullRequest { first: title pushes: timelineItems { nodes { x } } } } }'),
+    ).toEqual({
+      first: null,
+      pushes: { nodes: { x: null } },
+    });
+  });
+
   it.each([
-    ['aliases', '{ repository { pullRequest { first: title } } }'],
     ['named fragment spreads', '{ repository { pullRequest { ...prFields } } }'],
     ['directives', '{ repository { pullRequest { title @include(if: $x) } } }'],
     ['`edges` connections', '{ repository { pullRequest { comments { edges { node { body } } } } } }'],

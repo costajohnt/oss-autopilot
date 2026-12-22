@@ -91,20 +91,25 @@ A Commander program that loads command definitions from `cli-registry.ts`. Each 
 Key design:
 - **Lazy loading** — only the invoked command's module is evaluated (dynamic `import()` inside action handlers).
 - **Async token fetch** — the `preAction` hook fetches the GitHub token without blocking.
-- **`localOnly` registry flag** — 27 commands that skip the `preAction` GitHub token check. Note: some (like `startup` and `pr-preflight`) still make GitHub API calls but handle auth internally, returning structured errors instead of calling `process.exit`.
+- **`localOnly` registry flag** — 28 commands that skip the `preAction` GitHub token check. Note: some (like `startup` and `pr-preflight`) still make GitHub API calls but handle auth internally, returning structured errors instead of calling `process.exit`.
 
 ### JSON Contract
 
-Every command outputs a `JsonOutput<T>` envelope to stdout:
+Every command with a `--json` flag outputs a `JsonOutput<T>` envelope to stdout (`dashboard serve` has no `--json`; `stats --badge` prints shields.io endpoint JSON instead):
 
 ```typescript
 interface JsonOutput<T> {
   success: boolean;
-  data?: T;          // Command-specific payload
-  error?: string;    // Human-readable error message
-  timestamp: string; // ISO 8601
+  data?: T;              // Command-specific payload
+  error?: string;        // Human-readable error message
+  errorCode?: ErrorCode; // With success: false, see below
+  timestamp: string;     // ISO 8601
+  gistInitWarning?: string; // Gist sync configured but this process ran local-only (#1433)
+  stateNotices?: string[];  // What happened to the state since the last result, until startup has shown it (#2183)
 }
 ```
+
+`errorCode` (mostly from `resolveErrorCode` in `core/errors.ts`; a missing token and bad arguments set theirs directly) is one of `AUTH_REQUIRED` (no token, or HTTP 401), `FORBIDDEN` (HTTP 403 with a valid login, such as a locked thread: signing in again does not help), `RATE_LIMITED`, `VALIDATION`, `CONFIGURATION`, `NETWORK`, `NOT_FOUND`, `STATE_CORRUPTED`, `CONCURRENCY` or `UNKNOWN`.
 
 Debug and warning output goes to stderr via the logger, so it never contaminates the JSON contract on stdout.
 
@@ -121,7 +126,7 @@ Debug and warning output goes to stderr via the logger, so it never contaminates
 | `track` | `track.ts` | Inspect a PR: read-only metadata lookup (despite the name, nothing is tracked or persisted; `untrack` removed in v4 / #1133) |
 | `status` | `status.ts` | Show contribution stats from local state |
 | `config` | `config.ts` | Read/write user configuration |
-| `init` | `init.ts` | Initialize with GitHub username and import open PRs |
+| `init` | `init.ts` | Save the GitHub username; nothing is imported, `daily` fetches open PRs fresh |
 | `setup` / `checkSetup` | `setup.ts` | First-run setup and setup verification |
 | `vet` | `vet.ts` | Vet a single issue for claimability |
 | `verify-issue` | `verify-issue.ts` | Deterministic issue state + linked-PR claim verification via GraphQL (#1353, #1354) |
@@ -148,14 +153,14 @@ Debug and warning output goes to stderr via the logger, so it never contaminates
 | `policy get` / `set` / `reset` | `policy.ts` | Per-repo contribution policy: AI policy, disclosure, CLA, commit rules, PR gate (#1953) |
 | `attestation-prs` | `attestation-prs.ts` | List the user's open PRs in repos whose docs ask contributors to personally test, review or explain their change (#2101) |
 | `manifest` | `cli-registry.ts` | Print the registered command list + version (used by plugin contract tests) |
-| `pr-template` | `pr-template.ts` | Fetch a repository's PR description template |
+| `pr-template` | `pr-template.ts` | Fetch a repository's PR description templates and the default one |
 | `ledger-backfill` | `ledger-backfill.ts` | Fill missing outcome-ledger fields: opened date, closing issue, close reason, list vet score (#1824) |
 | `eval` | `eval.ts` | Calibration and outcome report from the outcome ledger (#1825) |
 | `repo-cap` | `repo-cap.ts` | Check `owner/repo` against the per-repo open-PR cap (live open-PR count from GitHub) and `excludeRepos` |
 | `fork-prune` | `fork-prune.ts`, `core/fork-prune.ts` | List the user's forks that back no open PR and hold no unmerged work of theirs, by paginated GraphQL; dry run by default (also the MCP tool). `--apply --expect <digest>` deletes exactly the reviewed set, terminal only, never unattended, after a per-fork re-check and a fresh REST fork check (#1912) |
 | `pr-preflight` | `pr-preflight.ts` | Gate before a PR is opened: upstream drift, base and head branch, working tree, competing work on the issue, repo cap, repo policy, commit rules, and a staged title and body that are still an empty template or carry a WIP marker on a non-draft PR, or are mostly in a non-Latin script the repo's docs do not use (Latin is never refused). One `checks` entry per check plus a `verdict`; exits 1 on `fail`. Reads only (`--fetch` refreshes the remote-tracking ref; `--local` makes no GitHub call) |
-| `pr-create` | `pr-create.ts` | The only way the plugin opens a PR (#2085): runs the `pr-preflight` checks on the staged title and body and refuses on a failed GitHub read, any `fail`, or a `warn` whose `<id>:<state>` key is not in `--accept` (`competing-work` is the only `fail` it can accept, by its exact verdict), naming each check. It requires the pushed head to be the checked commit, then creates the PR with exactly that title, body and draft value. Refused when unattended; the MCP tool asks the user first |
-| `overnight run` / `record` / `implement-blocked` / `report` / `push-prep` / `schedule` | `overnight.ts`, `overnight-push-prep.ts` | Overnight prepare-and-queue run: daily check, morning report, no external side effects (#1574) |
+| `pr-create` | `pr-create.ts` | The only way the plugin opens a PR (#2085): runs the `pr-preflight` checks on the staged title and body and refuses on a failed GitHub read, any `fail`, or a `warn` whose `<id>:<state>` keys (its `acceptKeys`, one per reason it warns) are not all in `--accept` (`competing-work` is the only `fail` it can accept, by its exact verdict), naming each check. The caps on new PRs run with or without an issue, and skipped checks are reported. The title and body must match the hashes `draft show` gave for the approved text. It requires the pushed head (default: the checked-out branch in the repo `origin` points at) to be the checked commit, then creates the PR with exactly that title, body and draft value and records it for the pacing caps. Refused when unattended; the MCP tool runs the checks, then shows the user their results and asks first |
+| `overnight run` / `record` / `implement-blocked` / `publish` / `report` / `push-prep` / `schedule` | `overnight.ts`, `overnight-push-prep.ts` | Overnight prepare-and-queue run: daily check, morning report, no external side effects (#1574) |
 
 ### Build
 
@@ -238,12 +243,15 @@ ETag-based caching for GitHub API responses:
 | `state-persistence.ts` | Low-level file I/O: read/write state.json with locking and backups |
 | `repo-score-manager.ts` | Repository score tracking with TTL-based staleness |
 | `gist-state-store.ts` | Gist-based persistence layer for cross-machine state sync |
+| `state-copies.ts` | A Gist machine's own copies: `state-cache.json`, and `state-unsynced.json` for changes the Gist has not taken in yet |
+| `gist-adoption.ts` | Merges this machine's exclusions, bans, dismissals and shelves into the Gist it connects to |
+| `state-notices.ts` | What happened to the state (recovered, Gist recreated), kept until `startup` has shown it |
 | `machine-id.ts` | `getMachineId` — the random UUID in `~/.oss-autopilot/machine-id` (local only) that tells work claims which machine a worktree path is on (#1856) |
 | `local-config.ts` | `getMachinePath` / `setMachinePath` / `getMachineRepoCache` — per-machine settings in `~/.oss-autopilot/local-config.json` (local only): the curated list path, the skipped-issues path and the local repo cache (#1950) |
 | `stats.ts` | Contribution statistics computation (merge rate, PR counts, timeline) |
 | `comment-utils.ts` | Bot detection and acknowledgment comment filtering |
 | `pr-template.ts` | Fetch PR description templates from repositories |
-| `fork-prune.ts` | The five keep conditions of `fork-prune` (`evaluateFork`) and its paginated GraphQL reads of forks, branches and PRs (#1912) |
+| `fork-prune.ts` | The keep conditions of `fork-prune` (`evaluateFork`), its paginated GraphQL reads of forks, branches, tags and PRs, and the REST comparison of branch tips with the parent (#1912, #2128, #2129) |
 
 ## Data Flow
 
@@ -266,7 +274,7 @@ CLI Layer (startup.ts)
   │  ├── StateManager.load()              → ~/.oss-autopilot/state.json
   │  └── computeActionMenu()              → Pre-computed menu items (daily-logic.ts)
   │
-  │  launchDashboardServer()              → http://localhost:3000 (SPA dashboard)
+  │  launchDashboardServer()              → http://127.0.0.1:3000 (SPA dashboard)
   │
   │  Returns JsonOutput<StartupOutput> to stdout
   │
@@ -329,13 +337,13 @@ Shelving, overrides, and dismissing state lives inside `config: AgentConfig`:
 With Gist sync, `state.json` is one document shared by every machine, so a filesystem path stored in it is replaced by whichever machine wrote last. Three values are per-machine and live in `local-config.json`, which no sync path reads or writes (#1950):
 
 - `issueListPath` and `skippedIssuesPath` — read through `getMachinePath(key, state.config)` in `core/local-config.ts`. `setup --set`, `config` and auto-detection write the local file only. Each is stored as `{ "path": "...", "source": "set" | "adopted" | "probe" }`: `set` by the user, `adopted` from the synced config, or found by a `probe` (the `skipped-issues.md` next to a configured list). Writes store absolute paths. A list found under the current directory is only suggested to the user (`source: "auto-detected"` in `startup`, and only when none is configured) and never stored. Detection refuses a relative value, a stored `probe` list path from an earlier build (the synced value applies instead), and a list not `set` on this machine that sits in a git checkout with a remote not owned by the configured user (#1933). `getMachinePathSource` returns the source (`synced` when the shared config is the fallback in effect). A bare string from an earlier file loads as `set`.
-- `localRepoCache` — read through `getMachineRepoCache`. Entries whose checkout is gone are dropped on every read; the file is rewritten by the next scan.
+- `localRepoCache` — read through `getMachineRepoCache`. Entries whose checkout is gone are dropped on every read; the file is rewritten by the next scan. `local-repos` uses it only when it is under a day old and covers the folders asked for, and never stores the result of a one-off `--paths` scan (#2181).
 
 The synced keys (`config.issueListPath`, `config.skippedIssuesPath`, `localRepoCache`) stay in the schema for clients that have not upgraded, and are only a fallback:
 
 - No local value: the synced value is used as before. If it is an absolute path to a regular file on this machine it is copied into the local file (it was most likely set here); if it does not exist it is not adopted, and the command behaves as it always has for a configured path that is missing.
 - A local value, including an explicit clear, always wins over the synced one.
-- New clients never write the two synced path keys and leave existing values in place. Any `local-repos` run that scans (`--scan`, or a run with no usable local cache) removes the synced `localRepoCache`, a regenerable cache that only adds to the Gist's size.
+- New clients never write the two synced path keys and leave existing values in place. Any `local-repos` run that stores a scan (`--scan`, or a run with no current local cache, without `--paths`) removes the synced `localRepoCache`, a regenerable cache that only adds to the Gist's size.
 
 Until every machine runs a release with this change, an older client can still overwrite the synced keys; a machine that already holds local values is unaffected.
 
@@ -355,7 +363,9 @@ PRs are **not** stored in state. On every `daily` run, all open PRs are fetched 
 ├── gist-id               # Gist ID for cross-machine state sync (opt-in)
 ├── machine-id            # Random UUID identifying this machine on work claims (local only, never synced)
 ├── local-config.json     # Per-machine paths and local repo cache (local only, never synced)
-├── state-cache.json      # Local cache of gist state for offline access
+├── state-cache.json      # Local copy of gist state; the only one read and written while the Gist cannot be used
+├── state-unsynced.json   # Changes that could not be pushed to the Gist, until a sync has merged them
+├── state-notices.jsonl   # What happened to the state (recovered, Gist recreated), until `startup` has shown it
 └── dashboard-server.pid  # Running dashboard server PID + port
 ```
 

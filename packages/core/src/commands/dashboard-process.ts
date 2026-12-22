@@ -4,6 +4,7 @@
  */
 
 import * as http from 'node:http';
+import { randomUUID } from 'node:crypto';
 import * as fs from 'node:fs';
 import { execFileSync } from 'node:child_process';
 import * as path from 'node:path';
@@ -22,36 +23,149 @@ export interface DashboardServerInfo {
   lastBrowserOpenedAt?: string;
 }
 
+/**
+ * The URL to open. It names the exact address the server binds: a hostname
+ * such as `oss.localhost` can resolve to `::1`, where another program may
+ * hold the same port (#2152).
+ */
+export function dashboardUrl(port: number): string {
+  return `http://127.0.0.1:${port}`;
+}
+
 // ── PID File Management ────────────────────────────────────────────────────────
 
 export function getDashboardPidPath(): string {
   return path.join(getDataDir(), 'dashboard-server.pid');
 }
 
+/** The record written whole to a file of this writer's own, so no reader ever sees it half written. */
+function writeOwnRecord(info: DashboardServerInfo): string {
+  const tmpPath = `${getDashboardPidPath()}.${process.pid}-${randomUUID()}.tmp`;
+  fs.writeFileSync(tmpPath, JSON.stringify(info), { mode: 0o600 });
+  return tmpPath;
+}
+
 export function writeDashboardServerInfo(info: DashboardServerInfo): void {
-  fs.writeFileSync(getDashboardPidPath(), JSON.stringify(info), { mode: 0o600 });
+  // A reader of a file being written saw an empty one and took the server for gone (#2201).
+  fs.renameSync(writeOwnRecord(info), getDashboardPidPath());
+}
+
+/**
+ * Record this server in the PID file, unless the file already names a server
+ * that answers `/api/health` as ours: then that server is returned and this
+ * one must stop (#2201). Several `dashboard launch` runs at once each check,
+ * find nothing, and each start a server; the PID file kept only the last one
+ * and the others ran on until the machine restarted. The link of a complete
+ * record is the atomic claim: it fails when a file exists, and the file never
+ * appears empty. A file naming a server that does not answer (dead, recycled
+ * PID, another program) is replaced, but only while it still holds what was
+ * read: a server that claimed it in between keeps it.
+ */
+export async function claimDashboardServerInfo(
+  info: DashboardServerInfo,
+): Promise<{ port: number; url: string } | null> {
+  const pidPath = getDashboardPidPath();
+  const ownRecord = writeOwnRecord(info);
+  try {
+    return await claimWith(pidPath, ownRecord);
+  } finally {
+    fs.rmSync(ownRecord, { force: true });
+  }
+}
+
+/** {@link claimDashboardServerInfo} with the record already in `ownRecord`. */
+async function claimWith(pidPath: string, ownRecord: string): Promise<{ port: number; url: string } | null> {
+  for (;;) {
+    try {
+      fs.linkSync(ownRecord, pidPath);
+      return null;
+    } catch (err) {
+      if ((err as NodeJS.ErrnoException).code !== 'EEXIST') throw err;
+    }
+    let recorded: string;
+    try {
+      recorded = fs.readFileSync(pidPath, 'utf8');
+    } catch (err) {
+      if ((err as NodeJS.ErrnoException).code !== 'ENOENT') throw err;
+      continue; // released between the create and the read
+    }
+    const other = parseDashboardServerInfo(recorded);
+    if (other && (await isDashboardServerRunning(other.port, other.pid))) {
+      return { port: other.port, url: dashboardUrl(other.port) };
+    }
+    removeRecordedServerInfo(pidPath, recorded);
+  }
+}
+
+/**
+ * Remove the PID file while it still holds `recorded`. The rename is the
+ * atomic claim: of several servers that read the same dead record, one gets
+ * the file and the rest find it gone. A file with other content was written
+ * by a server that claimed it since the read, so it is put back.
+ */
+function removeRecordedServerInfo(pidPath: string, recorded: string): void {
+  const claimed = `${pidPath}.stale-${process.pid}`;
+  try {
+    fs.renameSync(pidPath, claimed);
+  } catch (err) {
+    if ((err as NodeJS.ErrnoException).code !== 'ENOENT') throw err;
+    return;
+  }
+  let content: string | null = null;
+  try {
+    content = fs.readFileSync(claimed, 'utf8');
+  } catch (err) {
+    warn(MODULE, `Could not read the claimed PID file: ${(err as Error).message}`);
+  }
+  if (content !== recorded) {
+    try {
+      fs.linkSync(claimed, pidPath); // fails rather than overwrite a newer record
+    } catch (err) {
+      // Yet another record took the name: this copy is the older one.
+      if ((err as NodeJS.ErrnoException).code === 'EEXIST') {
+        warn(MODULE, 'The PID file of a server that started meanwhile was replaced before it could be put back');
+      } else {
+        // Claiming now would record this server over a live one; fail loudly instead.
+        fs.rmSync(claimed, { force: true });
+        throw err;
+      }
+    }
+  }
+  fs.rmSync(claimed, { force: true });
+}
+
+/** The PID file's content as a record, or null (with a warning) when it is not one. */
+function parseDashboardServerInfo(content: string): DashboardServerInfo | null {
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(content);
+  } catch (err) {
+    warn(MODULE, `Failed to read PID file: ${(err as Error).message}`);
+    return null;
+  }
+  const info = parsed as Partial<Record<keyof DashboardServerInfo, unknown>> | null;
+  if (
+    typeof info !== 'object' ||
+    info === null ||
+    typeof info.pid !== 'number' ||
+    !Number.isInteger(info.pid) ||
+    info.pid <= 0 ||
+    typeof info.port !== 'number' ||
+    typeof info.startedAt !== 'string'
+  ) {
+    warn(MODULE, 'PID file has invalid structure, ignoring');
+    return null;
+  }
+  if (info.lastBrowserOpenedAt !== undefined && typeof info.lastBrowserOpenedAt !== 'string') {
+    delete info.lastBrowserOpenedAt;
+  }
+  return info as DashboardServerInfo;
 }
 
 export function readDashboardServerInfo(): DashboardServerInfo | null {
+  let content: string;
   try {
-    const content = fs.readFileSync(getDashboardPidPath(), 'utf8');
-    const parsed = JSON.parse(content);
-    if (
-      typeof parsed !== 'object' ||
-      parsed === null ||
-      typeof parsed.pid !== 'number' ||
-      !Number.isInteger(parsed.pid) ||
-      parsed.pid <= 0 ||
-      typeof parsed.port !== 'number' ||
-      typeof parsed.startedAt !== 'string'
-    ) {
-      warn(MODULE, 'PID file has invalid structure, ignoring');
-      return null;
-    }
-    if (parsed.lastBrowserOpenedAt !== undefined && typeof parsed.lastBrowserOpenedAt !== 'string') {
-      delete parsed.lastBrowserOpenedAt;
-    }
-    return parsed as DashboardServerInfo;
+    content = fs.readFileSync(getDashboardPidPath(), 'utf8');
   } catch (err) {
     const code = (err as NodeJS.ErrnoException).code;
     if (code !== 'ENOENT') {
@@ -59,6 +173,7 @@ export function readDashboardServerInfo(): DashboardServerInfo | null {
     }
     return null;
   }
+  return parseDashboardServerInfo(content);
 }
 
 /**
@@ -174,7 +289,7 @@ export async function probeDashboardServer(): Promise<DashboardServerProbe> {
 
   // Process exists — verify it's actually our server via HTTP probe
   if (await isDashboardServerRunning(info.port, info.pid)) {
-    return { info, status: 'running', port: info.port, url: `http://oss.localhost:${info.port}` };
+    return { info, status: 'running', port: info.port, url: dashboardUrl(info.port) };
   }
   return { status: 'unverified', info };
 }

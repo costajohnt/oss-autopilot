@@ -18,8 +18,8 @@
 import { getOctokit, getStateManager, requireGitHubToken, splitRepo, errorMessage, warn } from '../core/index.js';
 import { findHumanAttestationPolicy } from '../core/anti-llm-policy.js';
 import { DEFAULT_CONCURRENCY, runWorkerPool } from '../core/concurrency.js';
-import { ConfigurationError, describeError, isRateLimitOrAuthError } from '../core/errors.js';
-import { searchAllPages } from '../core/pagination.js';
+import { ConfigurationError, isRateLimitOrAuthError } from '../core/errors.js';
+import { describePartialSearch, searchAllPages } from '../core/pagination.js';
 import { quote, type PolicyDoc } from '../core/repo-policy.js';
 import { wrapUntrustedContent } from '../core/untrusted-content.js';
 import { isOwnRepo, isUntrackedOrg, parseGitHubUrl } from '../core/urls.js';
@@ -94,10 +94,7 @@ async function openPRsByRepo(octokit: Octokit, username: string, untrackedOrgs?:
     byRepo.set(repo, [...prs, { title, number: parsed.number, url: item.html_url }]);
   }
   if (!search.truncated) return { repoNames, byRepo };
-  let cause = `read ${search.items.length} of ${search.totalCount} result(s)`;
-  if (search.incomplete) cause = 'GitHub flagged the results incomplete';
-  if (search.failure) cause = `page ${search.failure.page} failed (${describeError(search.failure.error)})`;
-  const warning = `Search for your open PRs is partial: ${cause}. Some open PRs may be missing.`;
+  const warning = `Search for your open PRs is partial: ${describePartialSearch(search)}. Some open PRs may be missing.`;
   return { repoNames, byRepo, warning };
 }
 
@@ -139,7 +136,7 @@ async function readOr<T>(what: string, read: () => Promise<T>, fallback: T): Pro
 }
 
 /**
- * Scan the docs vet reads (CONTRIBUTING, PR template, README-linked guides)
+ * Scan the docs vet reads (CONTRIBUTING, PR template, AI policy, README-linked guides)
  * for a personal-check rule. A rate-limit or auth error from a CONTRIBUTING
  * or PR template read is thrown. Any other failed read, a throttled README or
  * linked doc included, makes the reading incomplete.
@@ -149,10 +146,14 @@ async function readAttestation(octokit: Octokit, repoSlug: string): Promise<Read
   // CONTRIBUTING first: a rule there saves the template and README reads.
   const inContributing = ruleSource(contributing ?? []);
   if (inContributing !== null) return { source: inContributing, complete: true };
-  const extra = await readOr(`the PR template and linked docs of ${repoSlug}`, () => readExtraDocs(repoSlug), {
-    docs: [],
-    complete: false,
-  });
+  const extra = await readOr(
+    `the PR template and linked docs of ${repoSlug}`,
+    () => readExtraDocs(repoSlug, contributing?.[0]?.content),
+    {
+      docs: [],
+      complete: false,
+    },
+  );
   return { source: ruleSource(extra.docs), complete: contributing !== null && extra.complete };
 }
 

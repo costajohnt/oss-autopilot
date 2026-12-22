@@ -11,12 +11,12 @@ import {
   getStats,
   reconcilePRCounts,
   findRepoTransfers,
-  renameRepo,
   evictClosedPRs,
   evictExcludedRepos,
   snapshotOutcomes,
   restoreUnchangedEvaluations,
 } from './repo-score-manager.js';
+import { renameRepo } from './repo-rename.js';
 import { makeAgentState, makeRepoScore } from './test-utils.js';
 
 const MS_PER_DAY = 24 * 60 * 60 * 1000;
@@ -478,6 +478,28 @@ describe('restoreUnchangedEvaluations (#2045)', () => {
     expect(getLowScoringRepos(state)).toEqual([]);
   });
 
+  it('expires a low score whose median response time grows every day (#2141)', () => {
+    const state = makeState();
+
+    // An unanswered open PR: the median is one day longer on each run.
+    updateRepoScore(state, 'a/repo', { avgResponseDays: 41, signals: { hasActiveMaintainers: false } });
+
+    expect(state.repoScores['a/repo'].avgResponseDays).toBe(41);
+    expect(state.repoScores['a/repo'].lastEvaluatedAt).toBe(EVALUATED);
+    expect(getLowScoringRepos(state)).toEqual([]);
+  });
+
+  it.each([
+    ['closedWithoutMergeCount', { closedWithoutMergeCount: 3 }],
+    ['lastMergedAt', { lastMergedAt: daysAgo(1) }],
+    ['isResponsive', { signals: { isResponsive: true } }],
+    ['hasHostileComments', { signals: { hasHostileComments: true } }],
+  ])('re-evaluates when %s, which the score uses, changes', (_field, update) => {
+    const state = makeState();
+    updateRepoScore(state, 'a/repo', update);
+    expect(state.repoScores['a/repo'].lastEvaluatedAt).not.toBe(EVALUATED);
+  });
+
   it('keeps the new time when the outcome evidence did change', () => {
     const state = makeState();
     const snapshot = snapshotOutcomes(state);
@@ -779,6 +801,13 @@ describe('transferred repos', () => {
     ];
     const searched = [{ url: `${NEW}/7`, title: 'fix: other thing' }];
     expect(findRepoTransfers(stored, searched).size).toBe(0);
+  });
+
+  it('does not suggest a transfer while the search still returns the old name (#2141)', () => {
+    const stored = [{ url: `${OLD}/12`, title: 'Fix typo' }];
+    const coincidence = { url: `${NEW}/12`, title: 'Fix typo' };
+    expect(findRepoTransfers(stored, [coincidence]).size).toBe(1);
+    expect(findRepoTransfers(stored, [coincidence, { url: `${OLD}/3`, title: 'Other' }]).size).toBe(0);
   });
 
   it('stops the old name double counting in getStats after a rename', () => {

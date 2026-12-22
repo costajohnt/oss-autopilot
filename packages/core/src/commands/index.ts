@@ -72,13 +72,13 @@ export { runForkPrune } from './fork-prune.js';
 /** Post a claim comment on a GitHub issue. */
 export { runClaim, DEFAULT_CLAIM_MESSAGE } from './comments.js';
 /** Run the PR preflight checks on the staged title and body, then open the PR (#2085). */
-export { runPrCreate } from './pr-create.js';
+export { planPrCreate, runPrCreate } from './pr-create.js';
 
 // ── Configuration & Setup ───────────────────────────────────────────────────
 
 /** Read or write user configuration (githubUsername, languages, labels, etc). */
 export { runConfig } from './config.js';
-/** Initialize with a GitHub username and import open PRs. */
+/** Save the GitHub username; open PRs are fetched fresh by `daily`, nothing is imported. */
 export { runInit } from './init.js';
 /** Interactive first-run setup wizard. */
 export { runSetup } from './setup.js';
@@ -206,7 +206,7 @@ export type {
   WorkListOutput,
 } from './work.js';
 export type { InitOutput } from './init.js';
-export type { ConfigSetOutput, ConfigCommandOutput } from './config.js';
+export type { ConfigSetOutput, ConfigValueOutput, ConfigCommandOutput } from './config.js';
 export type {
   SetupSetOutput,
   SetupCompleteOutput,

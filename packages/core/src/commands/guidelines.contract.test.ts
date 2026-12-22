@@ -46,6 +46,8 @@ vi.mock('../core/index.js', async () => {
       markPRCommentsFetched: mocks.markPRCommentsFetched,
       markGuidelinesReviewed: mocks.markGuidelinesReviewed,
       getGuidelinesReview: mocks.getGuidelinesReview,
+      reloadIfChanged: () => false,
+      batch: (fn: () => void) => fn(),
       getState: () => ({ config: { githubUsername: 'testuser' } }),
     }),
     requireGitHubToken: () => 'fake-token',

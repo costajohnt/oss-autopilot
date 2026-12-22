@@ -2,14 +2,16 @@
  * Tests for comment-utils
  */
 
-import { describe, it, expect } from 'vitest';
+import { afterEach, describe, it, expect } from 'vitest';
 import {
   isBotAuthor,
   isAcknowledgmentComment,
+  isHarmlessBotCommandComment,
   isReactionOnlyComment,
   isQuoteReplyTo,
   isStatusNudge,
   proseWithoutCode,
+  setBotAccountSource,
 } from './comment-utils.js';
 
 describe('proseWithoutCode (#1857)', () => {
@@ -113,10 +115,47 @@ describe('isAcknowledgmentComment', () => {
     expect(isAcknowledgmentComment('Will Review')).toBe(true);
   });
 
-  it('should match keywords embedded in short messages', () => {
+  it('should accept short messages made only of acknowledgment phrases', () => {
     expect(isAcknowledgmentComment('Thanks for the fix!')).toBe(true);
     expect(isAcknowledgmentComment('LGTM, ship it')).toBe(true);
     expect(isAcknowledgmentComment('Looks good to me')).toBe(true);
+    expect(isAcknowledgmentComment('Thanks @contributor, great work! 🎉')).toBe(true);
+    expect(isAcknowledgmentComment('Got it, thanks. I’ll take a look tomorrow.')).toBe(true);
+    expect(isAcknowledgmentComment('LGTM and thanks for working on this')).toBe(true);
+  });
+
+  it.each([
+    '/lgtm\n/approve',
+    'LGTM, approved!',
+    'LGTM +1',
+    'Thanks, merging',
+    'Approved',
+    '/approve',
+    'Merging, thanks!',
+  ])('should accept an approval or merge note as an acknowledgment: %s', (comment) => {
+    expect(isAcknowledgmentComment(comment)).toBe(true);
+  });
+
+  it.each(['LGTM, but please rename x', 'Approved, please squash first', 'Merging once the tests are green'])(
+    'should keep a request that carries an approval word: %s',
+    (comment) => {
+      expect(isAcknowledgmentComment(comment)).toBe(false);
+    },
+  );
+
+  it.each([
+    'Tests fail on Windows as noted above.',
+    'Looks good except the lint failures.',
+    'Thanks! Could you rename this to foo.',
+    'Thanks, the tests are still failing on Windows.',
+    'Thanks for the update, tests fail',
+    'Thanks in advance',
+    'No thanks',
+    'Will review once CI is green',
+    'Great work',
+    'LGTM\n```\nTypeError: x is undefined\n```',
+  ])('should reject a comment that says anything else: %s (#2140)', (comment) => {
+    expect(isAcknowledgmentComment(comment)).toBe(false);
   });
 
   it('should reject comments with question marks', () => {
@@ -156,7 +195,7 @@ describe('isAcknowledgmentComment', () => {
     expect(isAcknowledgmentComment('Looks good, but change the default')).toBe(false);
   });
 
-  // One case per request word; without the word the same comment is an acknowledgment.
+  // One case per request word.
   it.each([
     ['please', 'Thanks, please fix the tests'],
     ['pls', 'Thanks, pls fix the tests'],
@@ -171,15 +210,8 @@ describe('isAcknowledgmentComment', () => {
     ['squash', 'Thanks, squash the commits'],
     ['add', 'Thanks, add a test for this'],
     ['remove', 'Thanks, remove the debug log'],
-  ])('should reject an acknowledgment that carries the request word "%s" (#1916)', (word, comment) => {
+  ])('should reject an acknowledgment that carries the request word "%s" (#1916)', (_word, comment) => {
     expect(isAcknowledgmentComment(comment)).toBe(false);
-    expect(isAcknowledgmentComment(comment.replace(word, ''))).toBe(true);
-  });
-
-  it('should match request words on word boundaries only (#1916)', () => {
-    // "address" contains "add", "butter" contains "but"
-    expect(isAcknowledgmentComment('Thanks, I will look at the address parsing')).toBe(true);
-    expect(isAcknowledgmentComment('Thanks for the butter')).toBe(true);
   });
 });
 
@@ -281,5 +313,158 @@ describe('isQuoteReplyTo (#1862)', () => {
     expect(
       isQuoteReplyTo('> We should migrate the cache key format.\n\nok', '> We should migrate the cache key format.'),
     ).toBe(false);
+  });
+});
+
+describe('isBotAuthor: automation accounts without "-bot" (#2192)', () => {
+  afterEach(() => {
+    setBotAccountSource(() => []);
+  });
+
+  it.each([
+    'rust-log-analyzer',
+    'ElasticMachine',
+    'SparkQA',
+    'bors',
+    'kibanamachine',
+    'rust-timer',
+    'rustbot',
+    'craterbot',
+    'rust-rfcbot',
+    'pytorchbot',
+    'PyTorchMergeBot',
+    'pytorchupdatebot',
+    'gopherbot',
+    'googlebot',
+    'llvmbot',
+    'ansibot',
+    'ansibullbot',
+    'hashibot',
+    'terraformbot',
+    'grafanabot',
+    'opentelemetrybot',
+    'muibot',
+    'prombot',
+    'fossabot',
+    'fluttergithubbot',
+    'denobot',
+    'brewtestbot',
+    'golangcibot',
+    'stylecibot',
+    'azclibot',
+    'imgbot',
+    'lektribot',
+  ])('%s is a bot', (login) => {
+    expect(isBotAuthor(login)).toBe(true);
+  });
+
+  // GitHub reports these maintainers as type User with a COLLABORATOR
+  // association, the same as a user-account bot, so only the name can tell
+  // them apart: a login that merely ends in "bot" is a person.
+  it.each([
+    'paleolimbot',
+    'julien-lebot',
+    'psobot',
+    'olgabot',
+    'fronzbot',
+    'dawsbot',
+    'ninjarobot',
+    'thibautsabot',
+    'stefanchrobot',
+    'bobot',
+    'jtalbot',
+    'Sam-Abbot',
+    'cabot',
+    'jchabot',
+    'pbarbot',
+    'botond',
+    'elastic',
+  ])('%s is a person', (login) => {
+    expect(isBotAuthor(login)).toBe(false);
+  });
+
+  it('adds the configured accounts, read on every call, whatever their case', () => {
+    let accounts = ['Acme-Builds', 'acmetalbot'];
+    setBotAccountSource(() => accounts);
+    expect(isBotAuthor('acme-builds')).toBe(true);
+    expect(isBotAuthor('ACMETALBOT')).toBe(true);
+    expect(isBotAuthor('acme')).toBe(false);
+    accounts = [];
+    expect(isBotAuthor('acme-builds')).toBe(false);
+  });
+});
+
+describe('isHarmlessBotCommandComment (#2195)', () => {
+  it.each([
+    '/ok-to-test',
+    '  /retest  ',
+    '/OK-to-Test',
+    '/ok-to-test\r\n\r\n/kind bug',
+    '/assign @alice @bob-smith',
+    '/assign-from @alice',
+    '/test pull-e2e-gce unit_2',
+    '/retest-required',
+    '/ci',
+    '/rerun',
+    '/workflow-approve',
+    '/cc @alice',
+    '/lgtm',
+    '/approve',
+    '/triage accepted',
+    '/sig node',
+    '/area api',
+    '/priority important-soon',
+    '/label tide/merge-method-squash',
+    '/milestone v1.30',
+    '/easycla',
+    '/remove-kind bug',
+    '/remove-label needs-rebase',
+    '/remove-label do-not-merge/hold',
+    '/hold cancel',
+    '/lgtm\n/approve',
+    '/label kind/bug',
+    '/priority backlog',
+  ])('%j asks the contributor nothing', (body) => {
+    expect(isHarmlessBotCommandComment(body)).toBe(true);
+  });
+
+  // Any command outside the harmless list may be a request to the contributor
+  // ("/hold", "/needs-rebase") or a verdict ("/close", "/reject"), so it shows.
+  it.each([
+    '/hold',
+    '/wait',
+    '/close',
+    '/reject',
+    '/needs-rebase',
+    '/hold needs-tests',
+    '/request-changes missing-tests',
+    '/cherry-pick release-1.2',
+    '/ok-to-test\n/hold',
+    '/hold\n/ok-to-test',
+    '/lgtm\n/needs-rebase',
+    '/hold cancel-later',
+    '/hold cancel please',
+    // A label or verdict change that asks the author for something, or takes an approval back.
+    '/label needs-rebase',
+    '/label do-not-merge/hold',
+    '/label Do-Not-Merge/work-in-progress',
+    '/triage needs-information',
+    '/priority awaiting-more-evidence',
+    '/kind wip',
+    '/lgtm cancel',
+    '/approve cancel',
+    '/remove-lgtm',
+    '/remove-approve',
+    '',
+    'Please rebase',
+    '/ok-to-test\nPlease add a test',
+    '/hold until you add tests',
+    "/hold don't merge-yet",
+    '/assign me?',
+    '/src/index.ts is missing a test',
+    '/usr/bin/env',
+    '> /ok-to-test',
+  ])('%j may need an answer', (body) => {
+    expect(isHarmlessBotCommandComment(body)).toBe(false);
   });
 });

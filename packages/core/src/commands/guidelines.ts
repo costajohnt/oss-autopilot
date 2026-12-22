@@ -28,8 +28,9 @@ import {
   getMachineId,
   type StoredMergedPR,
 } from '../core/index.js';
-import { ValidationError, assertAttended } from '../core/errors.js';
+import { ValidationError, assertAttended, errorMessage } from '../core/errors.js';
 import { fetchPRCommentBundlesBatch, type PRCommentBundle } from '../core/pr-comments-fetcher.js';
+import { isSaveFailure } from '../core/state-persistence.js';
 import { warn } from '../core/logger.js';
 import { assertSha256, getDraftsDir, MAX_DRAFT_AGE_MS } from './draft.js';
 import type { GuidelineProposalStatus } from '../formatters/json.js';
@@ -126,9 +127,11 @@ export interface FetchCorpusOutput {
   /** Set when the post-mutation Gist checkpoint failed; the local mutation succeeded (#1370). */
   gistSyncWarning?: string;
   /**
-   * Non-fatal data-quality warnings (#1456). Currently produced when a
-   * bundle's comment streams hit the pagination cap, meaning the newest
-   * comments on that PR are missing from the corpus. Omitted on clean runs.
+   * Non-fatal warnings. Produced when a bundle's comment streams hit the
+   * pagination cap, meaning the newest comments on that PR are missing from
+   * the corpus (#1456), and when the `commentsFetchedAt` stamps could not be
+   * saved, so the same PRs are fetched again next time (#2200). Omitted on
+   * clean runs.
    */
   warnings?: string[];
 }
@@ -189,7 +192,7 @@ function labelStoredGuidelines(repo: string, content: string, reviewedAt: string
 
 function validateRepo(repo: string): void {
   if (!REPO_ID_PATTERN.test(repo)) {
-    throw new Error(`Invalid repo identifier "${repo}". Expected "owner/repo" format.`);
+    throw new ValidationError(`Invalid repo identifier "${repo}". Expected "owner/repo" format.`);
   }
 }
 
@@ -312,7 +315,7 @@ export async function runGuidelinesStore(options: StoreOptions): Promise<Guideli
     );
   }
   if (!options.content || options.content.length === 0) {
-    throw new Error('Cannot store empty content. Use `guidelines reset` to delete a guidelines file.');
+    throw new ValidationError('Cannot store empty content. Use `guidelines reset` to delete a guidelines file.');
   }
   assertSha256(options.content, options.expectSha256);
   const sm = getStateManager();
@@ -337,11 +340,15 @@ export async function runGuidelinesStore(options: StoreOptions): Promise<Guideli
   };
 }
 
+/** Whether `url` is in `repo`, whatever the letter case of either: GitHub names ignore it (#2179). */
+function isUrlInRepo(url: string, repo: string): boolean {
+  return url.toLowerCase().startsWith(`https://github.com/${repo.toLowerCase()}/`);
+}
+
 /** Merged and closed PRs of `repo` whose comment bundle was fetched but not yet marked extracted. */
 function fetchedUnextractedPRUrls(sm: ReturnType<typeof getStateManager>, repo: string): string[] {
-  const repoUrlPrefix = `https://github.com/${repo}/`;
   return [...(sm.getMergedPRs() ?? []), ...(sm.getClosedPRs() ?? [])]
-    .filter((pr) => pr.url.startsWith(repoUrlPrefix) && pr.commentsFetchedAt && !pr.learningsExtractedAt)
+    .filter((pr) => isUrlInRepo(pr.url, repo) && pr.commentsFetchedAt && !pr.learningsExtractedAt)
     .map((pr) => pr.url);
 }
 
@@ -409,9 +416,12 @@ export async function runGuidelinesReset(options: RepoOption): Promise<Guideline
   const existed = sm.getGuidelines(options.repo) !== null;
   let gistSyncWarning: string | null = null;
   if (existed) {
-    sm.deleteGuidelines(options.repo);
-    // Push to Gist — see runGuidelinesStore note (#1200).
-    gistSyncWarning = await maybeCheckpoint(sm, MODULE, () => sm.deleteGuidelines(options.repo));
+    const stored = sm.deleteGuidelines(options.repo);
+    // Push to Gist — see runGuidelinesStore note (#1200). The repeat names the
+    // file just emptied, so it cannot empty one stored in another letter case.
+    gistSyncWarning = await maybeCheckpoint(sm, MODULE, () => {
+      sm.deleteGuidelines(stored, { exact: true });
+    });
   }
   return { repo: options.repo, deleted: existed, ...(gistSyncWarning && { gistSyncWarning }) };
 }
@@ -444,10 +454,8 @@ export async function runFetchCorpus(options: FetchCorpusOptions): Promise<Fetch
     ...closed.map((pr) => ({ url: pr.url, timestamp: pr.closedAt, alreadyFetched: !!pr.commentsFetchedAt })),
   ];
 
-  const repoUrlPrefix = `https://github.com/${options.repo}/`;
-
   const eligible = candidates.filter((c) => {
-    if (!c.url.startsWith(repoUrlPrefix)) return false;
+    if (!isUrlInRepo(c.url, options.repo)) return false;
     // Date.parse('') is NaN, and `NaN < cutoffMs` is false — the previous
     // form silently passed PRs with empty/malformed timestamps through the
     // recency cliff (#1204). Number.isFinite filters those out explicitly.
@@ -494,21 +502,37 @@ export async function runFetchCorpus(options: FetchCorpusOptions): Promise<Fetch
       sm.markPRCommentsFetched(bundle.prUrl, now);
     }
   };
-  stamp();
-  // Push commentsFetchedAt stamps to Gist so other machines don't re-fetch
-  // the same PRs forever. autoSave only writes the local mirror in Gist
-  // mode (#1200).
-  let gistSyncWarning: string | null = null;
-  if (bundles.length > 0) {
-    gistSyncWarning = await maybeCheckpoint(sm, MODULE, stamp);
-  }
-
   // Surface pagination truncation per bundle (#1456): a truncated bundle is
   // missing its newest comments, so the host should know the corpus for that
   // PR is partial rather than assuming every reviewer voice is present.
   const warnings = bundles
     .filter((b) => b.truncated)
     .map((b) => `${b.prUrl}: comment streams hit the pagination cap; newest comments are missing from the corpus`);
+  let gistSyncWarning: string | null = null;
+  if (bundles.length > 0) {
+    let isStamped = false;
+    try {
+      // The fetch took a while: a `dismiss` run meanwhile has written state,
+      // and saving over the copy loaded before the fetch would fail (#2200).
+      sm.reloadIfChanged();
+      sm.batch(stamp);
+      isStamped = true;
+    } catch (error) {
+      // The bundles cost API quota, and a lost stamp is repaired by one more
+      // fetch. Only a failure of the save itself is kept quiet this way.
+      if (!isSaveFailure(error)) throw error;
+      const message =
+        `commentsFetchedAt was not saved for ${bundles.length} PR(s): mark-proposed and mark-extracted ` +
+        `find nothing to mark for them until fetch-corpus runs again, and daily keeps reporting their ` +
+        `learnings as pending. Run fetch-corpus again before marking. Cause: ${errorMessage(error)}`;
+      warn(MODULE, message);
+      warnings.push(message);
+    }
+    // Push commentsFetchedAt stamps to Gist so other machines don't re-fetch
+    // the same PRs forever. autoSave only writes the local mirror in Gist
+    // mode (#1200).
+    if (isStamped) gistSyncWarning = await maybeCheckpoint(sm, MODULE, stamp);
+  }
 
   return {
     repo: options.repo,

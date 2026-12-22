@@ -253,7 +253,10 @@ Only "Run it" permits running the command, and only the exact text shown. If the
    - `--no-install` makes `npx` use the project's own installed version and fail instead of downloading one. If it fails because the tool is not installed, report that and skip the formatter; do not drop the flag.
    - `Makefile` with `fmt` or `format` target → `make fmt` or `make format` (project-wide by design; no file list)
    - `Cargo.toml` → `cargo fmt` (project-wide by design; no file list)
-   - `pyproject.toml` with `[tool.ruff]` or `[tool.black]` → `ruff format {changed files}` or `black {changed files}`
+   - `.oxfmtrc.json*` or `oxfmt` in devDependencies → `npx --no-install oxfmt {changed files}`
+   - a `black` pre-commit hook or CI step → `black {changed files}`
+   - else `[tool.ruff.format]` in `pyproject.toml`, `[format]` in `ruff.toml` / `.ruff.toml`, a `ruff-format` pre-commit hook, or `ruff format` in a local hook, a CI step or a format script under `scripts/` → `ruff format {changed files}`. `[tool.ruff]` alone means the project only lints with ruff: do not format.
+   - else `[tool.black]` in `pyproject.toml` → `black {changed files}`. Projects that moved to ruff often leave this table behind, so it comes last.
    - `go.mod` → `gofmt -w {changed files}`
 
    **If reading or parsing any config file fails** (malformed JSON, permission error, etc.), log a warning ("Could not parse {file}: {error}") and continue to the next detection strategy. Do not treat a parse failure as "no tooling detected."
@@ -318,10 +321,10 @@ Options:
 3. "Done for now" — "Cancel, return to main flow"
 ```
 
-**Force-push friction:** If the push will require `--force-with-lease` (e.g. after a rebase rewrote history), the question above MUST call that out explicitly and include the count of commits being rewritten plus the old and new tip hashes, so the user can confirm they intend to replace the remote history with exactly what is being pushed. The options stay the same, but frame option 1 as "Yes, force-push with lease" and describe the rewrite scope in the option description.
+**Force-push friction:** If the push will require a force-push (e.g. after a rebase rewrote history), the question above MUST call that out explicitly and include the count of commits being rewritten plus the old and new tip hashes, so the user can confirm they intend to replace the remote history with exactly what is being pushed. The options stay the same, but frame option 1 as "Yes, force-push with lease" and describe the rewrite scope in the option description.
 
 On "Yes, push" / "Yes, force-push with lease":
-- Run the push. For force-push, use `--force-with-lease` (never `--force`) so a concurrent remote update aborts the push instead of silently overwriting it.
+- Run the push. A force-push follows the "Rebase Push Protocol" in `workflows/reference.md`, step 3: the lease reads the remote tip that step 1 saved before the rebase (`refs/oss-autopilot/pre-rebase/<branch>`), no fetch in between, never `--force`. If that ref does not exist, the rebase bypassed the protocol: run it from step 0 instead of guessing a lease value (with no saved tip, step 1 stops and shows both histories; the user confirms them through the protocol's refresh block before anything is pushed). A rejected push means the remote moved: report it, never retry with a bare lease.
 - **If the push fails,** report the specific error and offer retry/cancel. Do not proceed to sub-step 7.
 - **After confirming the push succeeded,** start the background CI watch for this PR as in "After Each Action" (`commands/oss.md`), without waiting for it, then **proceed to sub-step 7 (Post Response Comment)**
 

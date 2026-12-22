@@ -14,19 +14,20 @@
 
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { Command } from 'commander';
+import { ConcurrencyError } from './core/errors.js';
 
 // ─── Mock static imports used by cli-registry.ts ────────────────────────────
 
-vi.mock('./core/errors.js', () => ({
-  errorMessage: vi.fn((err: unknown) => (err instanceof Error ? err.message : String(err))),
-  resolveErrorCode: vi.fn(() => 'UNKNOWN'),
-}));
+// core/errors.js stays real: the error code is part of the --json contract (#2184).
 
 // `manifest` reads getCLIVersion from the barrel export. Stub it so the test
 // doesn't pull in the full core/ side effects (state/gist/path modules) that
 // other tests in this file already avoid by mocking submodule-level paths.
+const mockReloadIfChanged = vi.fn();
 vi.mock('./core/index.js', () => ({
   getCLIVersion: vi.fn(() => '0.0.0-test'),
+  // The conflict retry reloads state between attempts (#2200).
+  getStateManager: () => ({ reloadIfChanged: mockReloadIfChanged }),
 }));
 
 vi.mock('./formatters/json.js', () => ({
@@ -263,10 +264,12 @@ vi.mock('./commands/overnight.js', () => ({
   runOvernightSchedule: mockRunOvernightSchedule,
   runOvernightReport: mockRunOvernightReport,
   runOvernightImplementBlocked: mockRunOvernightImplementBlocked,
+  runOvernightPublish: mockRunOvernightPublish,
 }));
 
 const mockRunOvernightReport = vi.fn();
 const mockRunOvernightImplementBlocked = vi.fn();
+const mockRunOvernightPublish = vi.fn();
 const mockRunOvernightPushPrep = vi.fn();
 vi.mock('./commands/overnight-push-prep.js', () => ({
   runOvernightPushPrep: mockRunOvernightPushPrep,
@@ -298,9 +301,11 @@ vi.mock('./commands/guidelines.js', () => ({
 
 const mockReadApprovedDraft = vi.fn();
 const mockReadDraft = vi.fn();
+const mockAssertSha256 = vi.fn();
 const mockRunDraftPath = vi.fn();
 const mockRunDraftShow = vi.fn();
 vi.mock('./commands/draft.js', () => ({
+  assertSha256: mockAssertSha256,
   readApprovedDraft: mockReadApprovedDraft,
   readDraft: mockReadDraft,
   runDraftPath: mockRunDraftPath,
@@ -436,6 +441,128 @@ describe('handleCommandError', () => {
     expect(consoleErrorSpy).toHaveBeenCalledWith('Error: string error');
     expect(processExitSpy).toHaveBeenCalledWith(1);
   });
+
+  it('prints the JSON envelope when a variadic option took --json as its value', async () => {
+    mockRunSetup.mockRejectedValue(new Error('Unknown setting "--json"'));
+    const argv = ['node', 'cli', 'setup', '--set', '--json'];
+    const originalArgv = process.argv;
+    process.argv = argv;
+    try {
+      await expect(buildProgram('setup').parseAsync(argv)).rejects.toThrow('process.exit called');
+    } finally {
+      process.argv = originalArgv;
+    }
+
+    expect(mockRunSetup).toHaveBeenCalledWith(expect.objectContaining({ set: ['--json'] }));
+    expect(mockOutputJsonError).toHaveBeenCalledWith('Unknown setting "--json"', 'UNKNOWN');
+    expect(processExitSpy).toHaveBeenCalledWith(1);
+  });
+});
+
+// ─── Concurrent write retry (#2200) ─────────────────────────────────────────
+
+/** What a save throws when another process wrote state.json first (#2200). */
+const conflict = () => new ConcurrencyError(1, 2, 'Another oss-autopilot process wrote state.json concurrently.');
+
+describe('retry of a state-only command after a concurrent write (#2200)', () => {
+  beforeEach(() => {
+    // The other process's write is on disk, so the reload replaces the state held here.
+    mockReloadIfChanged.mockReturnValue(true);
+  });
+
+  it('dismiss reloads state and runs again after a conflict, then reports the result', async () => {
+    mockRunDismiss.mockRejectedValueOnce(conflict()).mockResolvedValueOnce({ dismissed: true });
+
+    await buildProgram('dismiss').parseAsync(['node', 'cli', 'dismiss', ISSUE_URL, '--json']);
+
+    expect(mockRunDismiss).toHaveBeenCalledTimes(2);
+    expect(mockReloadIfChanged).toHaveBeenCalledTimes(1);
+    expect(mockReloadIfChanged.mock.invocationCallOrder[0]).toBeGreaterThan(mockRunDismiss.mock.invocationCallOrder[0]);
+    expect(mockReloadIfChanged.mock.invocationCallOrder[0]).toBeLessThan(mockRunDismiss.mock.invocationCallOrder[1]);
+    expect(mockOutputJson).toHaveBeenCalledWith({ dismissed: true });
+    expect(processExitSpy).not.toHaveBeenCalled();
+  });
+
+  it('work claim runs again after a conflict too', async () => {
+    mockRunWorkClaim.mockRejectedValueOnce(conflict()).mockResolvedValueOnce({
+      outcome: 'claimed',
+      claim: { kind: 'pr', url: PR_URL, session: 's', expiresAt: '2026-01-02T00:00:00Z' },
+      synced: true,
+    });
+
+    await buildProgram('work').parseAsync([
+      'node',
+      'cli',
+      'work',
+      'claim',
+      PR_URL,
+      '--kind',
+      'pr',
+      '--session',
+      's',
+      '--json',
+    ]);
+
+    expect(mockRunWorkClaim).toHaveBeenCalledTimes(2);
+    expect(processExitSpy).not.toHaveBeenCalled();
+  });
+
+  it('does not run again when the reload finds nothing new on disk, so a lock timeout surfaces', async () => {
+    // A failed save leaves its mutation in memory: a re-run on the same state
+    // would find the value already set and report a write that never happened.
+    mockReloadIfChanged.mockReturnValue(false);
+    mockRunDismiss.mockRejectedValue(
+      new ConcurrencyError(0, 0, 'State file is locked by another process (waited 1016 ms).'),
+    );
+
+    await expect(buildProgram('dismiss').parseAsync(['node', 'cli', 'dismiss', ISSUE_URL, '--json'])).rejects.toThrow(
+      'process.exit called',
+    );
+
+    expect(mockRunDismiss).toHaveBeenCalledTimes(1);
+    expect(mockReloadIfChanged).toHaveBeenCalledTimes(1);
+    expect(mockOutputJsonError).toHaveBeenCalledWith(
+      expect.stringContaining('locked by another process'),
+      'CONCURRENCY',
+    );
+  });
+
+  it('gives up after five attempts and reports the conflict', async () => {
+    mockRunDismiss.mockRejectedValue(conflict());
+
+    await expect(buildProgram('dismiss').parseAsync(['node', 'cli', 'dismiss', ISSUE_URL, '--json'])).rejects.toThrow(
+      'process.exit called',
+    );
+
+    expect(mockRunDismiss).toHaveBeenCalledTimes(5);
+    expect(mockReloadIfChanged).toHaveBeenCalledTimes(4);
+    expect(mockOutputJsonError).toHaveBeenCalledWith(
+      expect.stringContaining('wrote state.json concurrently'),
+      'CONCURRENCY',
+    );
+  });
+
+  it('does not retry any other error, even one carrying the concurrency code', async () => {
+    mockRunDismiss.mockRejectedValue(Object.assign(new Error('Invalid URL'), { code: 'CONCURRENCY_ERROR' }));
+
+    await expect(buildProgram('dismiss').parseAsync(['node', 'cli', 'dismiss', ISSUE_URL])).rejects.toThrow(
+      'process.exit called',
+    );
+
+    expect(mockRunDismiss).toHaveBeenCalledTimes(1);
+    expect(mockReloadIfChanged).not.toHaveBeenCalled();
+  });
+
+  it('does not retry a search: its results are kept with a warning instead', async () => {
+    mockRunSearch.mockRejectedValue(conflict());
+
+    await expect(buildProgram('search').parseAsync(['node', 'cli', 'search', '--json'])).rejects.toThrow(
+      'process.exit called',
+    );
+
+    expect(mockRunSearch).toHaveBeenCalledTimes(1);
+    expect(mockReloadIfChanged).not.toHaveBeenCalled();
+  });
 });
 
 // ─── Search count validation ────────────────────────────────────────────────
@@ -515,7 +642,7 @@ describe('search count validation', () => {
 
     expect(mockOutputJsonError).toHaveBeenCalledWith(
       `Invalid count "${count}". Must be a positive integer.`,
-      'UNKNOWN',
+      'VALIDATION',
     );
     expect(mockRunSearch).not.toHaveBeenCalled();
   });
@@ -588,10 +715,39 @@ describe('search text-mode display', () => {
 describe('search empty-result display', () => {
   const empty = { candidates: [], excludedRepos: [], aiPolicyBlocklist: [], hiddenOwnPRCount: 0, reposAtCap: [] };
 
+  it('warns about a seen-set that could not be saved, with and without candidates (#2200)', async () => {
+    const seenRecordError = 'Could not save the surfaced issues and the rotation cursor: locked';
+    mockRunSearch.mockResolvedValueOnce({ ...empty, seenRecordError });
+    await buildProgram('search').parseAsync(['node', 'cli', 'search']);
+    expect(consoleWarnSpy).toHaveBeenCalledWith(`Warning: ${seenRecordError}`);
+
+    consoleWarnSpy.mockClear();
+    mockRunSearch.mockResolvedValueOnce({
+      ...empty,
+      seenRecordError,
+      candidates: [
+        {
+          issue: { repo: 'o/r', number: 1, title: 't', url: 'https://github.com/o/r/issues/1', labels: [] },
+          recommendation: 'approve',
+          reasonsToApprove: [],
+          reasonsToSkip: [],
+          viabilityScore: 50,
+        },
+      ],
+    });
+    await buildProgram('search').parseAsync(['node', 'cli', 'search']);
+    expect(consoleWarnSpy).toHaveBeenCalledWith(`Warning: ${seenRecordError}`);
+    expect(consoleLogSpy).toHaveBeenCalledWith('Found 1 candidates:\n');
+  });
+
   it('prints the no-match note, or the rate-limit warning when present', async () => {
     mockRunSearch.mockResolvedValueOnce(empty);
     await buildProgram('search').parseAsync(['node', 'cli', 'search']);
     expect(consoleLogSpy).toHaveBeenCalledWith('No matching issues found.');
+
+    mockRunSearch.mockResolvedValueOnce({ ...empty, noResultsMessage: 'Phase 2 (general): timed out' });
+    await buildProgram('search').parseAsync(['node', 'cli', 'search']);
+    expect(consoleLogSpy).toHaveBeenCalledWith('Phase 2 (general): timed out');
 
     mockRunSearch.mockResolvedValueOnce({ ...empty, rateLimitWarning: 'rate limited' });
     await buildProgram('search').parseAsync(['node', 'cli', 'search']);
@@ -727,7 +883,7 @@ describe('dashboard port validation', () => {
     expect(mockServeDashboard).toHaveBeenCalledWith({ port: 8080, open: true });
   });
 
-  it.each(['abc', '0', '70000'])('should reject invalid port "%s"', async (port) => {
+  it.each(['abc', '0', '70000', '80abc', '80.5'])('should reject invalid port "%s"', async (port) => {
     const program = buildProgram('serve');
 
     await expect(program.parseAsync(['node', 'cli', 'dashboard', 'serve', '--port', port])).rejects.toThrow(
@@ -735,7 +891,7 @@ describe('dashboard port validation', () => {
     );
 
     expect(consoleErrorSpy).toHaveBeenCalledWith(
-      `Invalid port number: "${port}". Must be an integer between 1 and 65535.`,
+      `Error: Invalid port number: "${port}". Must be an integer between 1 and 65535.`,
     );
     expect(mockServeDashboard).not.toHaveBeenCalled();
   });
@@ -793,7 +949,7 @@ describe('dashboard launch (#2039)', () => {
 
     expect(mockOutputJsonError).toHaveBeenCalledWith(
       'Invalid port number: "abc". Must be an integer between 1 and 65535.',
-      'UNKNOWN',
+      'VALIDATION',
     );
     expect(mockRunDashboardLaunch).not.toHaveBeenCalled();
   });
@@ -1779,7 +1935,7 @@ describe('state command', () => {
     expect(out).toContain('Persistence: gist');
     expect(out).toContain('Gist ID: abc123');
     expect(out).toContain('Status: DEGRADED (using local cache)');
-    expect(out).toContain('Last run: Never');
+    expect(out).toContain('Last saved: Never');
     expect(out).toContain('Validation: 1 stored PR(s) with invalid URLs:');
     expect(out).toContain(`[pr] ${PR_URL}  bad`);
   });
@@ -1811,6 +1967,18 @@ describe('state command', () => {
     mockRunStateSync.mockResolvedValueOnce({ pushed: false });
     await buildProgram('state').parseAsync(['node', 'cli', 'state', '--sync']);
     expect(logged()).toContain('Not in Gist mode. Nothing to sync.');
+  });
+
+  it('--unlink prints the warning about an older copy', async () => {
+    mockRunStateUnlink.mockResolvedValue({
+      unlinked: true,
+      localStatePath: '/s.json',
+      previousGistId: null,
+      warning: 'older copy',
+    });
+    const program = buildProgram('state');
+    await program.parseAsync(['node', 'cli', 'state', '--unlink']);
+    expect(consoleErrorSpy).toHaveBeenCalledWith('Warning: older copy');
   });
 
   it('--unlink prints the local path and the retained previous Gist', async () => {
@@ -1881,7 +2049,7 @@ describe('features command', () => {
       'process.exit called',
     );
 
-    expect(mockOutputJsonError).toHaveBeenCalledWith(message, 'UNKNOWN');
+    expect(mockOutputJsonError).toHaveBeenCalledWith(message, 'VALIDATION');
     expect(mockRunFeatures).not.toHaveBeenCalled();
   });
 
@@ -1944,6 +2112,30 @@ describe('vet command', () => {
     expect(out).toContain('Success score: 4/10 (contested)');
     expect(out).toContain('Approve: small');
     expect(out).toContain('Skip: claimed');
+    expect(out).not.toContain('Availability');
+  });
+
+  it.each([
+    [
+      { verification: { verdict: 'at-risk', verdictReason: 'a merged PR closes it' } },
+      'at-risk — a merged PR closes it',
+    ],
+    [{ verifyError: 'rate limited' }, 'not verified (rate limited); check before starting'],
+  ])('prints the availability check: %j (#2166)', async (fields, line) => {
+    const issue = { repo: 'octo/alpha', number: 3, title: 'Add flag', url: ISSUE_URL };
+    const grade = { score: 7, reason: 'merges 60% of PRs' };
+    mockRunVet.mockResolvedValue({
+      issue,
+      grade,
+      recommendation: 'approve',
+      reasonsToApprove: [],
+      reasonsToSkip: [],
+      ...fields,
+    });
+
+    await buildProgram('vet').parseAsync(['node', 'cli', 'vet', ISSUE_URL]);
+
+    expect(consoleLogSpy).toHaveBeenCalledWith(`  Availability: ${line}`);
   });
 
   it('--json routes through outputJson (tier-2)', async () => {
@@ -1999,14 +2191,14 @@ describe('vet-list command', () => {
     expect(out).toContain('Pruned 2 items from issue list.');
   });
 
-  it('rejects a non-positive --concurrency', async () => {
+  it.each(['0', '5abc', ''])('rejects --concurrency "%s"', async (value) => {
     const program = buildProgram('vet-list');
 
-    await expect(program.parseAsync(['node', 'cli', 'vet-list', '--concurrency', '0'])).rejects.toThrow(
+    await expect(program.parseAsync(['node', 'cli', 'vet-list', '--concurrency', value])).rejects.toThrow(
       'process.exit called',
     );
 
-    expect(consoleErrorSpy).toHaveBeenCalledWith('Error: Invalid concurrency "0". Must be a positive integer.');
+    expect(consoleErrorSpy).toHaveBeenCalledWith(`Error: Invalid concurrency "${value}". Must be a positive integer.`);
     expect(mockRunVetList).not.toHaveBeenCalled();
   });
 
@@ -2080,7 +2272,7 @@ describe('list-move-tier command', () => {
 
     expect(mockOutputJsonError).toHaveBeenCalledWith(
       'Invalid --tier "later". Must be one of: pursue, maybe, skip.',
-      'UNKNOWN',
+      'VALIDATION',
     );
     expect(mockRunListMoveTier).not.toHaveBeenCalled();
   });
@@ -2173,7 +2365,7 @@ describe('config command', () => {
   });
 
   it('prints the set confirmation for key/value', async () => {
-    mockRunConfig.mockResolvedValue({ key: 'maxActivePRs', value: 7 });
+    mockRunConfig.mockResolvedValue({ success: true, key: 'maxActivePRs', value: 7 });
 
     await buildProgram('config').parseAsync(['node', 'cli', 'config', 'maxActivePRs', '7']);
 
@@ -2181,8 +2373,22 @@ describe('config command', () => {
     expect(consoleLogSpy).toHaveBeenCalledWith('Set maxActivePRs to: 7');
   });
 
+  it('prints one setting for a key with no value (#2201)', async () => {
+    mockRunConfig.mockResolvedValue({ key: 'languages', value: ['typescript'] });
+
+    await buildProgram('config').parseAsync(['node', 'cli', 'config', 'languages']);
+
+    expect(mockRunConfig).toHaveBeenCalledWith({ key: 'languages', value: undefined, listKeys: undefined });
+    expect(consoleLogSpy).toHaveBeenCalledWith('languages: ["typescript"]');
+  });
+
   it("prints setup's warnings after the set confirmation (#1913)", async () => {
-    mockRunConfig.mockResolvedValue({ key: 'preferredOrgs', value: 'a', warnings: ['"o/r" looks like a repo path.'] });
+    mockRunConfig.mockResolvedValue({
+      success: true,
+      key: 'preferredOrgs',
+      value: 'a',
+      warnings: ['"o/r" looks like a repo path.'],
+    });
 
     await buildProgram('config').parseAsync(['node', 'cli', 'config', 'preferredOrgs', 'a,o/r']);
 
@@ -2465,10 +2671,11 @@ describe('startup command', () => {
     mockRunStartup.mockResolvedValue(ready);
 
     await buildProgram('startup').parseAsync(['node', 'cli', 'startup', '--json']);
-    expect(mockOutputJson).toHaveBeenCalledWith(ready);
+    // Its reader shows the state notices to the user, so it is the command that clears them (#2183).
+    expect(mockOutputJson).toHaveBeenCalledWith(ready, { clearStateNotices: true });
 
     await buildProgram('startup').parseAsync(['node', 'cli', 'startup', '--json', '--compact']);
-    expect(mockOutputJson).toHaveBeenCalledWith({ compacted: ready });
+    expect(mockOutputJson).toHaveBeenCalledWith({ compacted: ready }, { clearStateNotices: true });
   });
 
   it('prints version and brief summary in display mode', async () => {
@@ -2512,11 +2719,27 @@ describe('pr-template command', () => {
     expect(consoleLogSpy).toHaveBeenCalledWith('\nPR template found at: .github/PULL_REQUEST_TEMPLATE.md\n');
     expect(consoleLogSpy).toHaveBeenCalledWith('## Summary');
 
-    mockRunPRTemplate.mockResolvedValueOnce({ template: null, error: '404' });
+    mockRunPRTemplate.mockResolvedValueOnce({ template: '## A', source: 'a.md', error: 'there may be others' });
+    await buildProgram('pr-template').parseAsync(['node', 'cli', 'pr-template', 'octo/alpha']);
+    expect(consoleLogSpy).toHaveBeenCalledWith('## A');
+    expect(consoleErrorSpy).toHaveBeenCalledWith('\nWarning: there may be others');
+
+    const templates = [
+      { source: 'bug.md', template: 'Bug text' },
+      { source: 'feature.md', template: 'Feature text' },
+    ];
+    mockRunPRTemplate.mockResolvedValueOnce({ templates, template: null });
+    await buildProgram('pr-template').parseAsync(['node', 'cli', 'pr-template', 'octo/alpha']);
+    expect(consoleLogSpy).toHaveBeenCalledWith(
+      '\nThis repository has no default PR template; pick one of these when it fits:',
+    );
+    expect(consoleLogSpy).toHaveBeenCalledWith('\n--- feature.md\nFeature text');
+
+    mockRunPRTemplate.mockResolvedValueOnce({ template: null, templates: [], error: '404' });
     await buildProgram('pr-template').parseAsync(['node', 'cli', 'pr-template', 'octo/alpha']);
     expect(consoleErrorSpy).toHaveBeenCalledWith('\nWarning: Could not check for PR template: 404');
 
-    mockRunPRTemplate.mockResolvedValueOnce({ template: null });
+    mockRunPRTemplate.mockResolvedValueOnce({ template: null, templates: [] });
     await buildProgram('pr-template').parseAsync(['node', 'cli', 'pr-template', 'octo/alpha']);
     expect(consoleLogSpy).toHaveBeenCalledWith('\nNo PR template found for this repository.');
   });
@@ -2586,6 +2809,7 @@ describe('pr-create command (#2085)', () => {
     'body.md': 'Fixes #7.\n',
     'tpl.md': '## Summary\n',
   };
+  const HASHES = ['--expect-title-sha256', 'title-hash', '--expect-body-sha256', 'body-hash'];
 
   it('reads the staged files and passes their text, --head and --draft to runPrCreate', async () => {
     mockReadDraft.mockImplementation((file: string) => ({ content: files[file] }));
@@ -2603,6 +2827,7 @@ describe('pr-create command (#2085)', () => {
       'title.txt',
       '--body-file',
       'body.md',
+      ...HASHES,
       '--template-file',
       'tpl.md',
       '--draft',
@@ -2644,6 +2869,7 @@ describe('pr-create command (#2085)', () => {
       'title.txt',
       '--body-file',
       'body.md',
+      ...HASHES,
       '--json',
     ]);
 
@@ -2660,18 +2886,40 @@ describe('pr-create command (#2085)', () => {
       'node',
       'cli',
       'pr-create',
-      '--head',
-      'fix',
       '--title-file',
       'title.txt',
       '--body-file',
       'body.md',
+      ...HASHES,
     ]);
 
     expect(mockRunPrCreate).toHaveBeenCalledWith(
-      expect.objectContaining({ draft: false, template: undefined, accept: undefined }),
+      expect.objectContaining({ head: undefined, draft: false, template: undefined, accept: undefined }),
     );
     expect(mockPrintPrCreate).toHaveBeenCalledWith(data);
+  });
+
+  it.each([
+    ['title', 'title.txt'],
+    ['body', 'body.md'],
+  ])('creates nothing when the %s changed after the user approved it (#2145)', async (part, file) => {
+    mockReadDraft.mockImplementation((name: string) => ({ content: files[name] }));
+    mockRunPrCreate.mockClear();
+    mockAssertSha256.mockImplementation((content: string, expected: string, flag: string) => {
+      if (content === files[file]) throw new Error(`${flag} ${expected}: changed`);
+    });
+    const args = ['pr-create', '--title-file', 'title.txt', '--body-file', 'body.md', ...HASHES, '--json'];
+
+    await expect(buildProgram('pr-create').parseAsync(['node', 'cli', ...args])).rejects.toThrow('process.exit called');
+
+    mockAssertSha256.mockReset();
+    expect(mockOutputJsonError).toHaveBeenCalledWith(`--expect-${part}-sha256 ${part}-hash: changed`, 'UNKNOWN');
+    expect(mockRunPrCreate).not.toHaveBeenCalled();
+  });
+
+  it.each(['--expect-title-sha256', '--expect-body-sha256'])('requires %s (#2145)', (flag) => {
+    const command = buildProgram('pr-create').commands.find((c) => c.name() === 'pr-create');
+    expect(command?.options.find((o) => o.long === flag)?.mandatory).toBe(true);
   });
 });
 
@@ -2827,6 +3075,18 @@ describe('repo-vet command', () => {
     expect(out).toContain('Stars: 120  Last push: 2026-08-01');
     expect(out).toContain('Median merge time (90d): 3.5 days (12 samples)');
     expect(out).toContain('Merge rate (90d): 67% (2/3)');
+    expect(out).not.toContain('Too many PRs');
+  });
+
+  it('says since when the merge rate counts on a repo with too many PRs to read (#2168)', async () => {
+    const mergeRate = { ...base.mergeRate, incomplete: true, coveredSince: '2026-08-20T00:00:00Z' };
+    mockRunRepoVet.mockResolvedValue({ ...base, mergeRate });
+
+    await buildProgram('repo-vet').parseAsync(['node', 'cli', 'repo-vet', 'octo/alpha']);
+
+    expect(consoleLogSpy).toHaveBeenCalledWith(
+      expect.stringContaining('merge rate and score cover only PRs opened since 2026-08-20T00:00:00Z'),
+    );
   });
 
   it.each([
@@ -3098,7 +3358,7 @@ describe('guidelines subcommands', () => {
 
     expect(mockOutputJsonError).toHaveBeenCalledWith(
       'No --content provided and stdin is a TTY. Pipe content or pass --content "...".',
-      'UNKNOWN',
+      'VALIDATION',
     );
     expect(mockGuidelinesStore).not.toHaveBeenCalled();
   });
@@ -3134,6 +3394,21 @@ describe('guidelines subcommands', () => {
     expect(consoleLogSpy).toHaveBeenCalledWith('  Skipped 2 PR(s) already processed (use --force to re-fetch).');
   });
 
+  it.each(['abc', '3x', '0'])('fetch-corpus rejects --limit "%s" instead of using the default', async (limit) => {
+    await expect(
+      buildProgram('guidelines').parseAsync(
+        ['guidelines', 'fetch-corpus', '--repo', REPO, '--limit', limit, '--json'],
+        { from: 'user' },
+      ),
+    ).rejects.toThrow('process.exit called');
+
+    expect(mockOutputJsonError).toHaveBeenCalledWith(
+      `Invalid limit "${limit}". Must be a positive integer.`,
+      'VALIDATION',
+    );
+    expect(mockFetchCorpus).not.toHaveBeenCalled();
+  });
+
   it('mark-proposed passes the repo and prints the count and path (#2041)', async () => {
     mockMarkProposed.mockResolvedValue({ repo: REPO, path: '/d/guidelines-p.md', marked: 2 });
 
@@ -3150,6 +3425,20 @@ describe('guidelines subcommands', () => {
 
     expect(mockFetchCorpus).toHaveBeenCalledWith({ repo: REPO, limit: undefined, forceRefetch: undefined });
     expect(consoleLogSpy).not.toHaveBeenCalledWith(expect.stringContaining('Skipped'));
+    expect(consoleLogSpy).not.toHaveBeenCalledWith(expect.stringContaining('Warning'));
+  });
+
+  it('fetch-corpus prints each warning, such as stamps that could not be saved (#2200)', async () => {
+    mockFetchCorpus.mockResolvedValue({
+      repo: REPO,
+      prCount: 1,
+      skipped: 0,
+      warnings: ['commentsFetchedAt was not saved for 1 PR(s): locked'],
+    });
+
+    await buildProgram('guidelines').parseAsync(['node', 'cli', 'guidelines', 'fetch-corpus', '--repo', REPO]);
+
+    expect(consoleLogSpy).toHaveBeenCalledWith('  Warning: commentsFetchedAt was not saved for 1 PR(s): locked');
   });
 });
 
@@ -3189,7 +3478,7 @@ describe('overnight subcommands', () => {
 
     await buildProgram('overnight').parseAsync(['node', 'cli', 'overnight', 'run']);
 
-    expect(consoleLogSpy).toHaveBeenCalledWith('  2 branch(es) carried over from an earlier run today');
+    expect(consoleLogSpy).toHaveBeenCalledWith('  2 branch(es) carried over from an earlier run');
     expect(consoleLogSpy).toHaveBeenCalledWith('  1 PR(s) could not be fetched (listed in the report)');
     expect(consoleLogSpy).toHaveBeenCalledWith('  Warning: push failed');
   });
@@ -3309,6 +3598,19 @@ describe('overnight subcommands', () => {
       'Recorded as blocked (3 attempts on the list): https://github.com/o/r/issues/2',
     );
     expect(consoleLogSpy).toHaveBeenCalledWith('  Warning: push failed');
+  });
+
+  it('publish prints the report path and the gist warning, and --json emits the data', async () => {
+    const data = { reportPath: '/r.md', gistSyncWarning: 'push failed' };
+    mockRunOvernightPublish.mockResolvedValue(data);
+    const args = ['node', 'cli', 'overnight', 'publish', '--report', '/r.md', '--run-at', '2026-09-22T09:30:00.000Z'];
+    await buildProgram('overnight').parseAsync(args);
+    expect(mockRunOvernightPublish).toHaveBeenCalledWith({ report: '/r.md', runAt: '2026-09-22T09:30:00.000Z' });
+    expect(consoleLogSpy).toHaveBeenCalledWith('Published where configured: /r.md');
+    expect(consoleLogSpy).toHaveBeenCalledWith('  Warning: push failed');
+
+    await buildProgram('overnight').parseAsync([...args, '--json']);
+    expect(mockOutputJson).toHaveBeenCalledWith(data);
   });
 
   it('implement-blocked --json emits the envelope', async () => {

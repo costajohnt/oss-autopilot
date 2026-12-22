@@ -21,6 +21,7 @@ import {
   isUserReviewed,
   quote,
   isSamePolicy,
+  readingToKeep,
   storedPolicy,
   unknownFields,
   summarizePolicy,
@@ -164,6 +165,8 @@ function changes(options: PolicySetOptions): Partial<RepoPolicy> {
 function applySet(current: RepoPolicy, options: PolicySetOptions, now: string): RepoPolicy {
   const merged: RepoPolicy = { ...current, ...changes(options) };
   const source = options.source === undefined ? [] : [{ file: 'user', quotedLine: quote(options.source) }];
+  // `set` applies itself again before a Gist push; the line it added must not pile up.
+  const kept = current.source.filter((s) => !source.some((n) => n.file === s.file && n.quotedLine === s.quotedLine));
   const { maxOpenAiPRs, disclosureText, gateLabel, ...rest } = merged;
   return {
     ...rest,
@@ -171,7 +174,7 @@ function applySet(current: RepoPolicy, options: PolicySetOptions, now: string): 
     ...(maxOpenAiPRs !== undefined && maxOpenAiPRs > 0 && { maxOpenAiPRs }),
     ...(disclosureText && { disclosureText }),
     ...(gateLabel && { gateLabel }),
-    source: [...source, ...current.source].slice(0, 10),
+    source: [...source, ...kept].slice(0, 10),
     reviewedByUser: true,
     updatedAt: now,
   };
@@ -214,6 +217,8 @@ function withoutUnseenFields(stored: RepoPolicy, options: PolicySetOptions): Rep
   const { maxOpenAiPRs, commitRules, ...rest } = stored;
   // humanAttestation has no flag, so the user never confirmed it: drop it like the other unseen fields.
   delete rest.humanAttestation;
+  // Setting --ai-policy is the review the caution asked for.
+  delete rest.aiPolicyCaution;
   return {
     ...rest,
     commitRules: options.commitRules === undefined ? [] : commitRules,
@@ -231,30 +236,38 @@ export async function runPolicySet(options: PolicySetOptions): Promise<PolicyWri
   validateRepoIdentifier(options.repo);
   assertAttended('set a repo contribution policy');
   const sm = getStateManager();
-  const stored = storedRecordToEdit(sm.getState(), options);
   const date = new Date();
   const now = date.toISOString();
-  const current = (stored && withoutUnseenFields(stored, options)) ?? {
-    aiPolicy: 'unknown',
-    cla: 'unknown',
-    commitRules: [],
-    prGate: 'unknown',
-    source: [],
-    reviewedByUser: true,
-    updatedAt: now,
-  };
-  // Keep fields a newer release added; the known ones come from the merge.
-  const next = { ...unknownFields(sm.getState(), options.repo), ...applySet(current, options, now) };
-  const blocklist = blocklistUpdate(sm.getState().config.aiPolicyBlocklist ?? [], options);
+  const applied: Pick<PolicyWriteOutput, 'blocklistChange'> = {};
+  // Everything is computed from the live state: a Gist conflict runs this
+  // again on a refreshed copy, and a list or record computed before it would
+  // undo what another machine changed (#2178).
   const persist = (): void => {
-    sm.setRepoPolicy(options.repo, next);
-    if (blocklist) sm.updateConfig({ aiPolicyBlocklist: blocklist.list });
+    const stored = storedRecordToEdit(sm.getState(), options);
+    const current = (stored && withoutUnseenFields(stored, options)) ?? {
+      aiPolicy: 'unknown',
+      cla: 'unknown',
+      commitRules: [],
+      prGate: 'unknown',
+      source: [],
+      reviewedByUser: true,
+      updatedAt: now,
+    };
+    // Keep fields a newer release added; the known ones come from the merge.
+    sm.setRepoPolicy(options.repo, {
+      ...unknownFields(sm.getState(), options.repo),
+      ...applySet(current, options, now),
+    });
+    const blocklist = blocklistUpdate(sm.getState().config.aiPolicyBlocklist ?? [], options);
+    if (!blocklist) return;
+    sm.updateConfig({ aiPolicyBlocklist: blocklist.list });
+    applied.blocklistChange = blocklist.change;
   };
   persist();
   const gistSyncWarning = await maybeCheckpoint(sm, MODULE, persist);
   return {
     ...getOutput(options.repo),
-    ...(blocklist && { blocklistChange: blocklist.change }),
+    ...applied,
     ...(gistSyncWarning && { gistSyncWarning }),
   };
 }
@@ -303,8 +316,8 @@ export async function recordVetPolicy(repo: string, derived: RepoPolicy): Promis
 /**
  * {@link recordVetPolicy} for several repos, with one Gist checkpoint. With
  * `fillOnly` (vet-list, which reads only scout's CONTRIBUTING text) a stored
- * record is replaced only by a ban: a narrower reading must not overwrite one
- * vet took from more docs.
+ * record is replaced only by a ban, and gains a caution: a narrower reading
+ * must not overwrite one vet took from more docs.
  */
 export async function recordVetPolicies(
   readings: ReadonlyArray<{ repo: string; policy: RepoPolicy }>,
@@ -330,8 +343,9 @@ async function writeVetPolicies(
   const write = (): void => {
     written = 0;
     for (const { repo, policy } of perRepo) {
-      if (!shouldWrite(repo, policy, isFillOnly)) continue;
-      sm.setRepoPolicy(repo, policy);
+      const next = recordToWrite(repo, policy, isFillOnly);
+      if (!next) continue;
+      sm.setRepoPolicy(repo, next);
       written++;
     }
   };
@@ -357,14 +371,12 @@ function onePerRepo(
   return kept;
 }
 
-function shouldWrite(repo: string, derived: RepoPolicy, isFillOnly: boolean): boolean {
+/** The record `derived` leaves for `repo` ({@link readingToKeep}), or null when nothing is to be written. */
+function recordToWrite(repo: string, derived: RepoPolicy, isFillOnly: boolean): RepoPolicy | null {
   const state = getStateManager().getState();
   // Never replace the user's record or one a newer release wrote.
-  if (isUserReviewed(state, repo) || isUnreadable(state, repo)) return false;
+  if (isUserReviewed(state, repo) || isUnreadable(state, repo)) return null;
   const stored = storedPolicy(state, repo);
-  if (!stored) return true;
-  if (isSamePolicy(stored, derived)) return false;
-  // A recorded ban stays until the user says otherwise: a later reading that misses it does not lift it.
-  if (stored.aiPolicy === 'banned') return derived.aiPolicy === 'banned';
-  return !isFillOnly || derived.aiPolicy === 'banned';
+  const next = readingToKeep(stored, derived, isFillOnly);
+  return stored && isSamePolicy(stored, next) ? null : next;
 }

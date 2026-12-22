@@ -1,6 +1,7 @@
 import { useState, useMemo } from 'preact/hooks';
+import { isVettedIssue } from '@oss-autopilot/core/dashboard-schema';
 import type { ParseIssueListOutput, RepoMetadataEntry } from '../types';
-import { truncate, formatStarCount, getLanguageColor } from '../utils';
+import { truncate, formatStarCount, getLanguageColor, searchText } from '../utils';
 
 interface VettedIssueListProps {
   vettedIssues: ParseIssueListOutput;
@@ -35,19 +36,16 @@ export function VettedIssueList({ vettedIssues, repoMetadata, onBack }: VettedIs
   const [search, setSearch] = useState('');
 
   const items = useMemo(() => {
-    // Only scored items at 6 or above: an unscored item has not been vetted yet, so it has no
-    // business on the vetted list (it still shows up in the daily output).
-    const filtered = vettedIssues.available.filter((item) => item.score !== undefined && item.score >= 6);
+    // Shared with the server's count on the stats card (#2151). What it hides still shows up in
+    // the daily output.
+    const filtered = vettedIssues.available.filter(isVettedIssue);
     return filtered.sort((a, b) => (b.score ?? 0) - (a.score ?? 0));
   }, [vettedIssues.available]);
 
   const searched = useMemo(() => {
     if (!search) return items;
     const term = search.toLowerCase();
-    return items.filter((item) => {
-      const searchable = `${item.title} ${item.repo} ${item.number}`.toLowerCase();
-      return searchable.includes(term);
-    });
+    return items.filter((item) => searchText(item).includes(term));
   }, [items, search]);
 
   return (

@@ -26,6 +26,7 @@ function makeManager() {
   const store = {
     cachedFiles: new Map<string, string>([['state.json', JSON.stringify(remote)]]),
     lastRefreshError: null as Error | null,
+    getGistId: () => 'g1',
     setState(json: string) {
       staged = json;
     },
@@ -66,7 +67,6 @@ describe('PR #1851 round 2', () => {
     // The error the agent sees must not send it back to state --sync in a
     // loop: state --sync cannot merge; the originating command can.
     expect((second as Error).message).toMatch(/state --sync/);
-    expect((second as Error).message).toMatch(/still in memory/);
     expect((second as Error).message).toMatch(/re-run the command that made the change/);
 
     // >30s later any tool call's non-forced reload runs. X cannot survive it

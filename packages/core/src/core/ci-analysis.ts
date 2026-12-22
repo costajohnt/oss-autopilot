@@ -4,14 +4,21 @@
  */
 
 import type { Octokit } from '@octokit/rest';
-import { CIFailureCategory, ClassifiedCheck, CIStatusResult, CIStatus, CIStatusCategorization } from './types.js';
+import {
+  CIFailureCategory,
+  ClassifiedCheck,
+  CIStatusResult,
+  CIStatus,
+  CIStatusCategorization,
+  FailingCheck,
+} from './types.js';
 import { getHttpStatusCode, errorMessage, isRateLimitOrAuthError } from './errors.js';
 import { debug, warn } from './logger.js';
 import { paginateAll } from './pagination.js';
 
 /** Return a fresh unknown CI status (avoids shared mutable state between callers). */
 function unknownCIStatus(): CIStatusResult {
-  return { status: 'unknown', failingCheckNames: [], failingCheckConclusions: new Map() };
+  return { status: 'unknown', failingCheckNames: [], failingChecks: [] };
 }
 
 /**
@@ -45,14 +52,60 @@ const FORK_LIMITATION_PATTERNS: RegExp[] = [
 const AUTH_GATE_PATTERNS: RegExp[] = [
   /authoriz/i,
   /approval/i,
-  /\bcla\b/i,
-  /license\/cla/i,
   // Anchored to gate wording so real checks like "label-studio / build" or
   // "e2e-label-tests" stay actionable.
   /\b(?:pr|type|require[sd]?|check|missing)[\s-]+(?:\w+[\s-]+)?labels?\b/i,
   /\blabeler\b/i,
   /\btriage\b/i,
 ];
+
+/**
+ * Checks that fail because the contributor has not signed something, and what
+ * to do about it (#2193). Letters and digits delimit the short names, not
+ * `\b`, so `cla_check` matches and `clang` does not. Nor does `cla` followed
+ * by `...` or `…`: GitHub truncates long job names there, so the word may go
+ * on (`docker-build (... py3.11-cla...`).
+ */
+const SIGNOFF_CHECKS: Array<{ pattern: RegExp; hint: string }> = [
+  {
+    pattern: /(?<![\da-z])dco(?![\da-z])|signed-off-by|developer certificate of origin/i,
+    hint: 'sign off every commit (git commit -s)',
+  },
+  {
+    pattern: /(?<![\da-z])(?:easy)?cla(?:a?ssistant)?(?![\da-z…])(?!\.{3})|contributor license agreement/i,
+    hint: 'sign the CLA',
+  },
+];
+
+/**
+ * A commit-status description saying the contributor has not signed yet
+ * (#2193): "Contributor License Agreement is not signed yet.", "Not all
+ * contributors have signed the CLA". Some CLA apps report that as `pending`
+ * rather than `failure`, which would wait for ever.
+ */
+const UNSIGNED_DESCRIPTION = /(?:\bnot\b|n['’]t\b)[^.!?]+\bsigned\b|\bunsigned\b/i;
+
+/**
+ * A pending status from a sign-off check ({@link SIGNOFF_CHECKS}) whose
+ * description says the signature is missing. It will not finish on its own,
+ * so it is a failure the contributor can act on, not a check still running.
+ */
+function isUnsignedPendingStatus(status: { state: string; context: string; description: string | null }): boolean {
+  return (
+    status.state === 'pending' && !!signoffHint(status.context) && UNSIGNED_DESCRIPTION.test(status.description ?? '')
+  );
+}
+
+/** The {@link SIGNOFF_CHECKS} hint for a check with this name, if it is one. */
+function signoffHint(name: string): string | undefined {
+  return SIGNOFF_CHECKS.find(({ pattern }) => pattern.test(name))?.hint;
+}
+
+/** The distinct hints of `checks` as a suffix for a one-line summary; empty when none has one. */
+export function signoffHints(checks: ClassifiedCheck[]): string {
+  const hints = new Set(checks.flatMap((c) => c.hint ?? []));
+  return [...hints].map((hint) => `; ${hint}`).join('');
+}
 
 /**
  * Known CI check name patterns that indicate infrastructure/transient failures (#145).
@@ -71,11 +124,14 @@ const INFRASTRUCTURE_PATTERNS: RegExp[] = [
  * Classify a failing CI check as actionable, fork_limitation, auth_gate, or infrastructure (#81, #145, #743).
  * Default is 'actionable' — only known patterns get reclassified.
  * Conclusion-based classification (cancelled, timed_out, action_required) takes precedence
- * over name-based pattern matching.
+ * over name-based pattern matching, except that a DCO or CLA check is actionable even when it reports
+ * action_required: the DCO app does so for a missing sign-off, which only the contributor can add (#2193).
  */
 export function classifyCICheck(name: string, description?: string, conclusion?: string): CIFailureCategory {
   // Infrastructure: cancelled or timed_out jobs are transient failures (#145)
   if (conclusion === 'cancelled' || conclusion === 'timed_out') return 'infrastructure';
+
+  if (signoffHint(name)) return 'actionable';
 
   // Auth gate: action_required means the workflow needs external approval (e.g., fork PR or first-time contributor)
   if (conclusion === 'action_required') return 'auth_gate';
@@ -100,19 +156,13 @@ export function classifyCICheck(name: string, description?: string, conclusion?:
 
 /**
  * Classify all failing checks and return a ClassifiedCheck array (#81, #145, #743).
- * Accepts optional conclusion data to detect infrastructure failures and auth gates.
+ * Each check's own conclusion, when it has one, detects infrastructure failures and auth gates.
  */
-export function classifyFailingChecks(
-  failingCheckNames: string[],
-  conclusions?: Map<string, string>,
-): ClassifiedCheck[] {
-  return failingCheckNames.map((name) => {
-    const conclusion = conclusions?.get(name);
-    return {
-      name,
-      category: classifyCICheck(name, undefined, conclusion),
-      conclusion,
-    };
+export function classifyFailingChecks(failingChecks: FailingCheck[]): ClassifiedCheck[] {
+  return failingChecks.map(({ name, conclusion }) => {
+    const category = classifyCICheck(name, undefined, conclusion);
+    const hint = category === 'actionable' ? signoffHint(name) : undefined;
+    return { name, conclusion, category, ...(hint && { hint }) };
   });
 }
 
@@ -172,7 +222,7 @@ export function categorizeCIStatus(input: {
       const more = actionable.length > 3 ? ` (+${actionable.length - 3} more)` : '';
       return {
         category: 'failing',
-        summary: `${actionable.length} actionable failure(s): ${preview}${more}`,
+        summary: `${actionable.length} actionable failure(s): ${preview}${more}${signoffHints(actionable)}`,
         action: 'investigate',
       };
     }
@@ -229,26 +279,20 @@ const FAILING_CONCLUSIONS = new Set(['failure', 'cancelled', 'timed_out', 'actio
 
 /**
  * Analyze check runs (GitHub Actions, etc.) and categorize them.
- * Returns flags for failing/pending/success and lists of failing check names + conclusions.
+ * Returns flags for failing/pending/success and the failing checks with their conclusions.
  */
-export function analyzeCheckRuns(checkRuns: Array<{ name: string; conclusion: string | null; status: string }>): {
-  hasFailingChecks: boolean;
-  hasPendingChecks: boolean;
-  hasSuccessfulChecks: boolean;
-  failingCheckNames: string[];
-  failingCheckConclusions: Map<string, string>;
-} {
+export function analyzeCheckRuns(
+  checkRuns: Array<{ name: string; conclusion: string | null; status: string }>,
+): CheckRunAnalysis {
   let hasFailingChecks = false;
   let hasPendingChecks = false;
   let hasSuccessfulChecks = false;
-  const failingCheckNames: string[] = [];
-  const failingCheckConclusions = new Map<string, string>();
+  const failingChecks: FailingCheck[] = [];
 
   for (const check of checkRuns) {
     if (check.conclusion !== null && FAILING_CONCLUSIONS.has(check.conclusion)) {
       hasFailingChecks = true;
-      failingCheckNames.push(check.name);
-      failingCheckConclusions.set(check.name, check.conclusion);
+      failingChecks.push({ name: check.name, conclusion: check.conclusion });
     } else if (check.conclusion === null && check.status === 'waiting') {
       // `waiting` is an environment protection rule holding the job for a
       // deployment approval. Like an action_required run, only a maintainer
@@ -257,8 +301,7 @@ export function analyzeCheckRuns(checkRuns: Array<{ name: string; conclusion: st
       // cannot act on. Recorded as action_required so classifyCICheck files
       // it under auth_gate.
       hasFailingChecks = true;
-      failingCheckNames.push(check.name);
-      failingCheckConclusions.set(check.name, 'action_required');
+      failingChecks.push({ name: check.name, conclusion: 'action_required' });
     } else if ((check.conclusion === null && check.status !== 'completed') || check.conclusion === 'stale') {
       // Any other run without a conclusion that has not completed is
       // pending: in_progress and queued, but also pending (concurrency
@@ -270,7 +313,7 @@ export function analyzeCheckRuns(checkRuns: Array<{ name: string; conclusion: st
     }
   }
 
-  return { hasFailingChecks, hasPendingChecks, hasSuccessfulChecks, failingCheckNames, failingCheckConclusions };
+  return { hasFailingChecks, hasPendingChecks, hasSuccessfulChecks, failingChecks };
 }
 
 /** Result shape from analyzeCheckRuns, used by mergeStatuses. */
@@ -278,8 +321,7 @@ interface CheckRunAnalysis {
   hasFailingChecks: boolean;
   hasPendingChecks: boolean;
   hasSuccessfulChecks: boolean;
-  failingCheckNames: string[];
-  failingCheckConclusions: Map<string, string>;
+  failingChecks: FailingCheck[];
 }
 
 /** Result shape from analyzeCombinedStatus, used by mergeStatuses. */
@@ -292,17 +334,22 @@ interface CombinedStatusAnalysis {
 /**
  * Analyze combined status API results (Travis, CircleCI, etc.).
  * Filters out authorization-gate statuses and determines the effective combined state.
+ * A sign-off status left `pending` because nothing is signed counts as a failure
+ * ({@link isUnsignedPendingStatus}).
  * Returns failing status context names in the result (does not mutate caller arrays).
  */
 export function analyzeCombinedStatus(combinedStatus: {
   state: string;
   statuses: Array<{ state: string; context: string; description: string | null }>;
 }): CombinedStatusAnalysis {
+  const statuses = combinedStatus.statuses.map((s) => (isUnsignedPendingStatus(s) ? { ...s, state: 'failure' } : s));
   // Filter out authorization-gate statuses (e.g., Vercel "Authorization required to deploy")
-  // These are permission gates, not real CI failures
-  const realStatuses = combinedStatus.statuses.filter((s) => {
+  // These are permission gates, not real CI failures. An unsigned CLA may be worded
+  // the same way ("not authorized under a signed CLA") and stays (#2193).
+  const realStatuses = statuses.filter((s) => {
     const desc = (s.description || '').toLowerCase();
-    return !(s.state === 'failure' && (desc.includes('authorization required') || desc.includes('authorize')));
+    const isAuthGate = desc.includes('authorization required') || desc.includes('authorize');
+    return !(isAuthGate && s.state === 'failure' && !signoffHint(s.context));
   });
 
   const hasRealFailure = realStatuses.some((s) => s.state === 'failure' || s.state === 'error');
@@ -344,20 +391,19 @@ export function mergeStatuses(
   combinedAnalysis: CombinedStatusAnalysis,
   checkRunCount: number,
 ): CIStatusResult {
-  const { hasFailingChecks, hasPendingChecks, hasSuccessfulChecks, failingCheckNames, failingCheckConclusions } =
-    checkRunAnalysis;
+  const { hasFailingChecks, hasPendingChecks, hasSuccessfulChecks } = checkRunAnalysis;
   const { effectiveCombinedState, hasStatuses, failingStatusNames } = combinedAnalysis;
 
-  // Merge failing names from both check runs and combined statuses
-  const allFailingNames = [...failingCheckNames, ...failingStatusNames];
+  // Merge failing checks from both check runs and combined statuses
+  const failingChecks = [...checkRunAnalysis.failingChecks, ...failingStatusNames.map((name) => ({ name }))];
 
   // Safety net: If we have ANY failing checks, report as failing
   if (hasFailingChecks || effectiveCombinedState === 'failure' || effectiveCombinedState === 'error') {
-    return { status: 'failing', failingCheckNames: allFailingNames, failingCheckConclusions };
+    return { failingChecks, status: 'failing', failingCheckNames: failingChecks.map((check) => check.name) };
   }
 
   if (hasPendingChecks || effectiveCombinedState === 'pending') {
-    return { status: 'pending', failingCheckNames: [], failingCheckConclusions: new Map() };
+    return { status: 'pending', failingCheckNames: [], failingChecks: [] };
   }
 
   // No checks found at all — common for repos without CI. This has to come
@@ -369,7 +415,7 @@ export function mergeStatuses(
   }
 
   if (hasSuccessfulChecks || effectiveCombinedState === 'success') {
-    return { status: 'passing', failingCheckNames: [], failingCheckConclusions: new Map() };
+    return { status: 'passing', failingCheckNames: [], failingChecks: [] };
   }
 
   return unknownCIStatus();
@@ -397,6 +443,52 @@ export interface RawCombinedStatus {
   statuses: Array<{ state: string; context: string; description: string | null }>;
 }
 
+/** Start time in epoch ms; a missing or unparseable one sorts oldest. */
+function startedMs(run: RawCheckRun): number {
+  const started = new Date(run.started_at ?? 0);
+  const ms = started.getTime();
+  return Number.isNaN(ms) ? 0 : ms;
+}
+
+/** Conclusions of a run that reached no verdict on the code. */
+const NO_VERDICT_CONCLUSIONS = new Set(['cancelled', 'skipped', 'neutral', 'stale']);
+
+/**
+ * Which of a check's runs stands for it: the newest, with two exceptions.
+ *
+ * A skipped or neutral run never replaces a run with a verdict, or one still
+ * going: a job skipped by a later event says nothing about the failure before
+ * it (#2193). The runs do not say why one was skipped, so a gate that clears by
+ * being skipped (its label was removed) also reads as failing until it runs
+ * again or a commit is pushed.
+ *
+ * A cancelled run never stands in for a finished failing one (a failure, a
+ * timeout, a startup failure or an approval gate). A re-run that was cancelled
+ * proves nothing about the verdict it re-ran, so that verdict stays visible until a
+ * run finishes (#2136). A newer success or failure still replaces the older
+ * verdict, so a failure a success has already replaced does not come back
+ * when a later run is cancelled. Decided over the whole group, not pairwise,
+ * so the answer does not depend on the order GitHub lists the runs in.
+ */
+function standingRun(runs: RawCheckRun[]): RawCheckRun {
+  const newest = newestOf(runs) ?? runs[0];
+  const isSkip = newest.conclusion === 'skipped' || newest.conclusion === 'neutral';
+  if (!isSkip && newest.conclusion !== 'cancelled') return newest;
+  const verdict = newestOf(runs.filter((run) => !NO_VERDICT_CONCLUSIONS.has(run.conclusion ?? '')));
+  if (!verdict) return newest;
+  const isFailing = verdict.conclusion !== null && FAILING_CONCLUSIONS.has(verdict.conclusion);
+  return isSkip || isFailing ? verdict : newest;
+}
+
+/** The run that started last; the first listed one wins a tie. */
+function newestOf(runs: RawCheckRun[]): RawCheckRun | undefined {
+  let newest: RawCheckRun | undefined;
+  for (const run of runs) {
+    if (!newest || startedMs(run) > startedMs(newest)) newest = run;
+  }
+  return newest;
+}
+
 /**
  * Compute a {@link CIStatusResult} from raw check runs and combined-status data.
  *
@@ -405,24 +497,23 @@ export interface RawCombinedStatus {
  * only difference between the two is where the raw check-run / combined-status
  * data comes from, guaranteeing CI-status parity by construction.
  *
- * Deduplicates check runs by workflow id + job name (keeping the most recent
- * run per pair), then merges the check-run and combined-status analyses.
+ * Deduplicates check runs by workflow id + job name (keeping the run that
+ * stands for the pair, see {@link standingRun}), then merges the check-run and
+ * combined-status analyses.
  */
 export function computeCIStatus(checkRuns: RawCheckRun[], combinedStatus: RawCombinedStatus): CIStatusResult {
-  // Deduplicate check runs, keeping only the most recent run per workflow + name.
-  // GitHub returns all historical runs (including re-runs), so without deduplication
-  // a superseded failure will incorrectly flag the PR as failing even after a re-run passes.
+  // Deduplicate check runs, keeping one run per workflow + name (see standingRun).
+  // GitHub returns all historical runs (including re-runs), so without
+  // deduplication a superseded failure would flag the PR as failing even after
+  // a re-run passes.
   // The workflow is part of the key because two workflows can each have a `build`
   // job: keyed on the bare name, a later pass in one hides a failure in the other (#1917).
-  const latestCheckRunsByName = new Map<string, RawCheckRun>();
+  const runsByName = new Map<string, RawCheckRun[]>();
   for (const check of checkRuns) {
     const key = `${check.workflowId ?? ''}\n${check.name}`;
-    const existing = latestCheckRunsByName.get(key);
-    if (!existing || new Date(check.started_at ?? 0) > new Date(existing.started_at ?? 0)) {
-      latestCheckRunsByName.set(key, check);
-    }
+    runsByName.set(key, [...(runsByName.get(key) ?? []), check]);
   }
-  const deduped = [...latestCheckRunsByName.values()];
+  const deduped = [...runsByName.values()].map((runs) => standingRun(runs));
 
   const checkRunAnalysis = analyzeCheckRuns(deduped);
   const combinedAnalysis = analyzeCombinedStatus(combinedStatus);
@@ -520,9 +611,15 @@ export async function getCIStatus(octokit: Octokit, owner: string, repo: string,
 
     const result = computeCIStatus(allCheckRuns, combinedStatus);
     // The check runs could not be read (already logged above), so a clean
-    // combined status proves nothing about them. A failing or pending result
-    // stands: no check run could have turned it into a pass (#1918).
-    return checkRuns === null && result.status === 'passing' ? unknownCIStatus() : result;
+    // combined status proves nothing about them, and neither does an empty
+    // one: with no legacy statuses (the common case) the result is already
+    // unknown, and without the reason it reads as "no CI configured". A
+    // failing or pending result stands: no check run could have turned it
+    // into a pass (#1918). The unknown result says why, so a consumer can
+    // tell it from "no CI" (#2164).
+    return checkRuns === null && (result.status === 'passing' || result.status === 'unknown')
+      ? { ...unknownCIStatus(), lookupError: 'the check runs could not be read' }
+      : result;
   } catch (error) {
     const statusCode = getHttpStatusCode(error);
 
@@ -532,9 +629,10 @@ export async function getCIStatus(octokit: Octokit, owner: string, repo: string,
     if (statusCode === 404) {
       // Repo might not have CI configured, this is normal
       debug('pr-monitor', `CI check 404 for ${owner}/${repo} (no CI configured)`);
-    } else {
-      warn('pr-monitor', `Failed to check CI for ${owner}/${repo}@${sha.slice(0, 7)}: ${errorMessage(error)}`);
+      return unknownCIStatus();
     }
-    return unknownCIStatus();
+    const reason = errorMessage(error);
+    warn('pr-monitor', `Failed to check CI for ${owner}/${repo}@${sha.slice(0, 7)}: ${reason}`);
+    return { ...unknownCIStatus(), lookupError: reason };
   }
 }

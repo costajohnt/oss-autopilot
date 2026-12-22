@@ -30,7 +30,7 @@ const REFUSAL_REASON: Readonly<Record<Exclude<ConfigTrust, 'preference'>, string
   command: 'its value decides which command a later review runs',
   path: 'the tool treats the files it names as ones the user chose, without checking whose checkout they are in',
   safeguard:
-    'it limits what the tool may do (the AI-policy ban list, the pacing caps, the forks fork-prune must keep), and changing it can lift that limit',
+    'it limits what the tool may do (the AI-policy ban list, the pacing caps, the forks fork-prune must keep, the excluded repos and orgs), and changing it can lift that limit',
 };
 
 /** The config keys the MCP `config` tool accepts: every given key whose trust tier is `preference`. */
@@ -45,7 +45,8 @@ export function mcpSettableKeys(keys: readonly string[]): string[] {
  * A `command` value written by an injected tool call turns a config write into
  * command execution on every machine that shares the synced state. A `path`
  * written that way makes a file from a cloned repository the user's own issue
- * list. A `safeguard` write can empty the AI-policy ban list or keepForks, or lift a pacing cap.
+ * list. A `safeguard` write can empty the AI-policy ban list or keepForks, lift a pacing cap, or
+ * bring back an excluded repo or org.
  */
 export function assertMcpSettable(key: string, value: string | undefined): void {
   const trust = getKeyTrust(key, value);
@@ -54,9 +55,11 @@ export function assertMcpSettable(key: string, value: string | undefined): void 
   const setting = isValueOnly ? `${key}=${value}` : key;
   const placeholder = trust === 'command' ? '"<command>"' : '<value>';
   const example = isValueOnly ? setting : `${key}=${placeholder}`;
+  const isConfigKey = CONFIG_KEY_REGISTRY.find((def) => def.key === key)?.settableVia === 'config';
+  const command = isConfigKey ? `config ${key} ${placeholder}` : `setup --set ${example}`;
   throw new Error(
     `${setting} cannot be set through the MCP server: ${REFUSAL_REASON[trust]}. ` +
-      `The user sets it in a terminal: oss-autopilot setup --set ${example}`,
+      `The user sets it in a terminal: oss-autopilot ${command}`,
   );
 }
 
@@ -149,6 +152,15 @@ interface ApprovalState {
   args: string;
   /** One per form, so an answer can be used once. */
   id: string;
+  /** {@link Preview.pin} of the form, handed to the handler after the approval. */
+  pin?: string;
+}
+
+/** An approval form's text, with what it showed beyond the arguments. */
+export interface Preview {
+  text: string;
+  /** Names the state the form described (a branch and commit); the handler refuses when it is another one now. */
+  pin: string;
 }
 
 /**
@@ -201,14 +213,14 @@ function approvedArgs(action: string, args: unknown): string {
 }
 
 /**
- * The approval's id when the verified `requestState` was minted for these
+ * The approval when the verified `requestState` was minted for these
  * arguments. The SDK has already run {@link approvalStateVerify}, so a decoded
  * state is one this process minted; null (failed verification), a raw string
  * (no verify hook) or none at all gives undefined.
  */
-function approvedId(action: string, args: unknown, ctx: ServerContext): string | undefined {
+function approvalFor(action: string, args: unknown, ctx: ServerContext): Partial<ApprovalState> | undefined {
   const state = ctx.mcpReq.requestState<Partial<ApprovalState> | undefined>();
-  return state?.args === approvedArgs(action, args) ? state.id : undefined;
+  return state?.args === approvedArgs(action, args) ? state : undefined;
 }
 
 function refusal(text: string) {
@@ -237,6 +249,11 @@ function canShowForm(capabilities: ClientCapabilities | undefined): boolean {
  * host run the tool on its own permission prompt instead.
  * An unattended run is refused before anything is asked.
  *
+ * `preview` builds the form text. It may run checks first and throw to refuse
+ * before the user is asked (#2145); it runs when the form is made, not again
+ * when the answer arrives, since the answer is bound to the same arguments.
+ * What it shows beyond them goes in {@link Preview.pin}, which travels in the
+ * signed state and reaches `handler`.
  * `hostCapabilities` returns what the connected host declared, read per call.
  * `approveLabel` is the checkbox text: say what ticking it allows.
  */
@@ -244,8 +261,8 @@ export function requireApproval<A, R>(
   hostCapabilities: () => ClientCapabilities | undefined,
   action: string,
   cli: string,
-  preview: (args: A) => string,
-  handler: (args: A) => Promise<R>,
+  preview: (args: A) => string | Promise<Preview>,
+  handler: (args: A, pin?: string) => Promise<R>,
   approveLabel = SEND_LABEL,
 ): (args: A, ctx: ServerContext) => Promise<R | InputRequiredResult | ReturnType<typeof refusal>> {
   return async (args, ctx) => {
@@ -254,18 +271,8 @@ export function requireApproval<A, R>(
     } catch (e) {
       return refusal(errorMessage(e));
     }
-    const shown = preview(args);
-    const hidden = firstHiddenCharacter(shown);
-    if (hidden !== undefined) {
-      const code = hidden.codePointAt(0)!.toString(16).toUpperCase().padStart(4, '0');
-      return refusal(
-        `Refusing to ${action}: the text contains invisible formatting characters (first: U+${code}), ` +
-          'so the user could not see exactly what would be sent. This includes the joiner inside some emoji. ' +
-          'Remove them and try again.',
-      );
-    }
-    if (!canShowForm(hostCapabilities())) {
-      if (process.env[ALLOW_UNCONFIRMED_ENV] === '1') return handler(args);
+    const canAsk = canShowForm(hostCapabilities());
+    if (!canAsk && process.env[ALLOW_UNCONFIRMED_ENV] !== '1') {
       return refusal(
         `Refusing to ${action}: this MCP host cannot show the user an approval form. ` +
           `The user can run it in a terminal instead: ${cli}. ` +
@@ -273,27 +280,45 @@ export function requireApproval<A, R>(
       );
     }
     const answer = inputResponse(ctx.mcpReq.inputResponses, APPROVAL_KEY);
-    if (answer.kind === 'missing') {
+    if (!canAsk || answer.kind === 'missing') {
+      let form: string | Preview;
+      try {
+        form = await preview(args);
+      } catch (e) {
+        return refusal(`Refusing to ${action}: ${errorMessage(e)}`);
+      }
+      const { text: shown, pin } = typeof form === 'string' ? { text: form, pin: undefined } : form;
+      const hidden = firstHiddenCharacter(shown);
+      if (hidden !== undefined) {
+        const code = hidden.codePointAt(0)!.toString(16).toUpperCase().padStart(4, '0');
+        return refusal(
+          `Refusing to ${action}: the text contains invisible formatting characters (first: U+${code}), ` +
+            'so the user could not see exactly what would be sent. This includes the joiner inside some emoji. ' +
+            'Remove them and try again.',
+        );
+      }
+      if (!canAsk) return handler(args, pin);
       return inputRequired({
         inputRequests: {
           [APPROVAL_KEY]: inputRequired.elicit({ message: shown, requestedSchema: approvalSchema(approveLabel) }),
         },
-        requestState: await approvalState.mint({ args: approvedArgs(action, args), id: randomUUID() }),
+        requestState: await approvalState.mint({ pin, args: approvedArgs(action, args), id: randomUUID() }),
       });
     }
     if (answer.kind !== 'elicit' || answer.action !== 'accept' || answer.content?.approve !== true) {
       return refusal(`The user did not approve: refusing to ${action}. Do not retry unless the user asks for it.`);
     }
     // The approval covers the arguments the form showed, not whatever arrives with the answer (#2015).
-    const id = approvedId(action, args, ctx);
-    if (id === undefined) {
+    const approval = approvalFor(action, args, ctx);
+    if (approval?.id === undefined) {
       return refusal(
         `Refusing to ${action}: the approval does not match these arguments (they changed after the user saw them, ` +
           'or the approval came without the state the form was sent with). Nothing was sent.',
       );
     }
     // Checked and recorded synchronously before the handler, so a re-sent answer cannot run twice.
-    if (!isFirstUse(id)) return refusal(`Refusing to ${action}: this approval was already used. Nothing was sent.`);
-    return handler(args);
+    if (!isFirstUse(approval.id))
+      return refusal(`Refusing to ${action}: this approval was already used. Nothing was sent.`);
+    return handler(args, approval.pin);
   };
 }

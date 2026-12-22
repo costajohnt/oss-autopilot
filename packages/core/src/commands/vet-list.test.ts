@@ -541,7 +541,10 @@ describe('runVetList', () => {
     expect(result.results[0].listStatus).toBe('closed');
   });
 
-  it('tags scout-fallback rows with verifyError when verify failed transiently (#1494)', async () => {
+  it.each([
+    ['approve', 'needs_review'],
+    ['skip', 'skip'],
+  ] as const)('tags scout-fallback rows with verifyError and makes %s %s (#1494)', async (scouted, expected) => {
     mockDetectIssueList.mockReturnValue({
       path: '/tmp/issues.md',
       source: 'configured',
@@ -574,10 +577,10 @@ describe('runVetList', () => {
         url: 'https://github.com/owner/repo/issues/1',
         labels: [],
       },
-      recommendation: 'approve' as const,
+      recommendation: scouted,
       reasonsToApprove: ['OK'],
       reasonsToSkip: [],
-      projectHealth: {},
+      projectHealth: { avgIssueResponseDays: 1, daysSinceLastCommit: 1 },
       vettingResult: {},
     });
 
@@ -585,6 +588,7 @@ describe('runVetList', () => {
 
     // Heuristic still drives listStatus, but verifyError makes the failed
     // authoritative check visible and verification stays absent.
+    expect(result.results[0].recommendation).toBe(expected);
     expect(result.results[0].listStatus).toBe('still_available');
     expect(result.results[0].verifyError).toBe('verify unavailable in test');
     expect(result.results[0].verification).toBeUndefined();
@@ -639,6 +643,8 @@ describe('runVetList', () => {
     expect(result.results[0].listStatus).toBe('still_available');
     expect(result.results[0].verification).toBeUndefined();
     expect(result.results[0].verifyError).toContain('not a verifiable issue URL');
+    // The PR URL itself is never sent to verify as an issue (#2187).
+    expect(mockVerifyIssuesBatch.mock.calls[0][1]).toEqual([]);
     // Scout is still consulted for the PR URL — pre-#1494 behavior preserved.
     expect(mockVetIssue).toHaveBeenCalledWith('https://github.com/owner/repo/pull/7');
   });

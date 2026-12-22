@@ -1,10 +1,16 @@
+import { useEffect, useRef } from 'preact/hooks';
 import type { FetchedPR, ActionRequest } from '../types';
 import { formatDate, ciStatusColor, truncate, stripBrackets, pillColorClass } from '../utils';
 import { ActionBar } from './action-bar';
 
+/** The breakpoint in styles.css below which the panel stacks under the PR list. */
+export const STACKED_LAYOUT_QUERY = '(max-width: 900px)';
+
 interface PRDetailProps {
   pr: FetchedPR;
   isShelved: boolean;
+  /** Shelved by the dormant rule, which clearing a manual shelve does not undo. */
+  isDormantShelved?: boolean;
   onAction: (action: ActionRequest) => Promise<void>;
   onClose: () => void;
 }
@@ -103,14 +109,27 @@ function categoryBadge(category: string): string {
   }
 }
 
-export function PRDetail({ pr, isShelved, onAction, onClose }: PRDetailProps) {
+export function PRDetail({ pr, isShelved, isDormantShelved, onAction, onClose }: PRDetailProps) {
   const ciDot = ciDotClass(pr.ciStatus);
   const reviewDot = reviewDotClass(pr.reviewDecision);
+  const panelRef = useRef<HTMLDivElement>(null);
+  const titleRef = useRef<HTMLHeadingElement>(null);
+
+  // Stacked, the panel opens below the whole list, so selecting a row looked
+  // like it did nothing (#2172): bring the panel into view and move focus to
+  // its heading. Side by side the panel is sticky and already on screen.
+  useEffect(() => {
+    if (!globalThis.matchMedia?.(STACKED_LAYOUT_QUERY).matches) return;
+    titleRef.current?.focus({ preventScroll: true });
+    panelRef.current?.scrollIntoView?.({ block: 'start' });
+  }, [pr.url]);
 
   return (
-    <div class="pr-detail">
+    <div class="pr-detail" ref={panelRef}>
       <div class="pr-detail-header">
-        <h2 class="pr-detail-title">{pr.title}</h2>
+        <h2 class="pr-detail-title" ref={titleRef} tabIndex={-1}>
+          {pr.title}
+        </h2>
         <button class="pr-detail-close" onClick={onClose} aria-label="Close">
           &times;
         </button>
@@ -222,7 +241,7 @@ export function PRDetail({ pr, isShelved, onAction, onClose }: PRDetailProps) {
         </div>
       </div>
 
-      <ActionBar pr={pr} isShelved={isShelved} onAction={onAction} />
+      <ActionBar pr={pr} isShelved={isShelved} isDormantShelved={isDormantShelved} onAction={onAction} />
     </div>
   );
 }

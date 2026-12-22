@@ -318,7 +318,8 @@ describe('machine-specific paths with a shared Gist (#1950)', () => {
     });
 
     await switchTo(machineB);
-    await runLocalRepos({ scan: true, paths: [path.join(machineB, 'dev')] });
+    await runSetup({ set: [`localRepoScanPaths=${path.join(machineB, 'dev')}`] });
+    await runLocalRepos({ scan: true });
     await getStateManager().checkpoint();
     const cached = await runLocalRepos({});
 

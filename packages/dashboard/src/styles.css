@@ -400,6 +400,7 @@ a:hover {
 
 .header-stats {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   gap: var(--sp-4);
   font-size: 0.875rem;
@@ -1187,6 +1188,13 @@ a:hover {
   font-size: 0.85rem;
 }
 
+.action-note {
+  width: 100%;
+  margin: 0;
+  color: var(--text-muted);
+  font-size: 0.85rem;
+}
+
 .action-btn {
   flex: 1;
   display: flex;
@@ -1249,6 +1257,12 @@ a:hover {
   display: grid;
   grid-template-columns: 1fr 1fr;
   gap: var(--sp-6);
+}
+
+/* Grid children default to min-width: auto, so a canvas sized at a wide
+   viewport held its column open after the window narrowed (#2189). */
+.chart-panel > * {
+  min-width: 0;
 }
 
 .chart-card {
@@ -1854,8 +1868,28 @@ a:hover {
     grid-template-columns: repeat(3, 1fr);
   }
 
+  /* Stretch, or the stacked list takes the width of its longest title and
+     the page scrolls sideways (#2189). */
   .dashboard-content {
     flex-direction: column;
+    align-items: stretch;
+  }
+
+  /* A long repo name may not push the status and age off screen (#2189).
+     The title gets its own line: sharing one, it shrank to nothing on a phone. */
+  .pr-row {
+    display: grid;
+    grid-template-columns: auto minmax(0, 1fr) auto auto;
+  }
+
+  .pr-row-id {
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+
+  .pr-row-title {
+    grid-row: 2;
+    grid-column: 2 / -1;
   }
 
   .pr-detail {

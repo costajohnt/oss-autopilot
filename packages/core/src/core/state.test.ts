@@ -1479,6 +1479,13 @@ describe('StateManager merged PRs', () => {
       expect(stateManager.getGuidelinesReview('other/repo')?.sha256).toBe('bb');
     });
 
+    it('keeps one review stamp for a repo typed in different letter case (#2179)', () => {
+      stateManager.markGuidelinesReviewed('Owner/Repo', 'aa', '2026-11-19T10:00:00.000Z');
+      stateManager.markGuidelinesReviewed('owner/repo', 'bb', '2026-11-19T11:00:00.000Z');
+      expect(stateManager.getGuidelinesReview('Owner/Repo')?.sha256).toBe('bb');
+      expect(Object.keys(stateManager.getState().guidelinesReviews ?? {})).toEqual(['Owner/Repo']);
+    });
+
     it('ignores an unreadable review entry on read and keeps the readable ones (#1929)', () => {
       stateManager.markGuidelinesReviewed('owner/repo', 'aa', '2026-11-19T10:00:00.000Z');
       const reviews = stateManager.getState().guidelinesReviews as Record<string, unknown>;
@@ -1543,7 +1550,7 @@ describe('StateManager Gist staleness marker (#1193)', () => {
       lastRefreshError: null,
     };
     // Wire the mock gist store onto the manager (protected field).
-    (manager as unknown as { gistStore: unknown }).gistStore = mockGistStore;
+    (manager as unknown as { gistStore: unknown }).gistStore = Object.assign(mockGistStore, { getGistId: () => 'g1' });
   });
 
   it('returns null when state is current', () => {
@@ -1639,11 +1646,16 @@ describe('StateManager Gist staleness marker (#1193)', () => {
 
 // StateManager-shaped stub for maybeCheckpoint tests (#1370). Outer scope to
 // satisfy unicorn/consistent-function-scoping.
-const makeCheckpointStub = (overrides: { isGistMode?: () => boolean; checkpoint?: ReturnType<typeof vi.fn> }) =>
-  ({
+const makeCheckpointStub = (overrides: { isGistMode?: () => boolean; checkpoint?: ReturnType<typeof vi.fn> }) => {
+  const checkpoint = overrides.checkpoint ?? vi.fn();
+  return {
+    checkpoint,
     isGistMode: overrides.isGistMode ?? (() => true),
-    checkpoint: overrides.checkpoint ?? vi.fn(),
-  }) as unknown as StateManager;
+    isChangeKept: () => true,
+    checkpointNow: checkpoint,
+    queuePush: (task: () => Promise<unknown>) => task(),
+  } as unknown as StateManager;
+};
 
 describe('maybeCheckpoint (#1370)', () => {
   it('returns null without calling checkpoint when not in Gist mode', async () => {
@@ -1659,7 +1671,7 @@ describe('maybeCheckpoint (#1370)', () => {
 
     const warning = await maybeCheckpoint(stub, 'test');
     expect(warning).toMatch(/push failed after retry/);
-    expect(warning).toMatch(/local mutation is saved/);
+    expect(warning).toMatch(/kept in state-unsynced\.json/);
     expect(warning).toMatch(/NOT synced/);
     expect(warning).not.toMatch(/will sync on the next/);
   });
@@ -1682,10 +1694,14 @@ describe('maybeCheckpoint (#1370)', () => {
 const conflict = () => new GistConcurrencyError('"etag-a"', '"etag-b"');
 const makeStub = (checkpoint: ReturnType<typeof vi.fn>, refreshFromGist: ReturnType<typeof vi.fn>) =>
   ({
-    isGistMode: () => true,
     checkpoint,
     refreshFromGist,
+    isGistMode: () => true,
+    isChangeKept: () => false,
+    hasOlderUnsyncedChange: () => false,
+    checkpointNow: checkpoint,
     runMutation: (fn: () => Promise<unknown>) => fn(),
+    queuePush: (task: () => Promise<unknown>) => task(),
   }) as unknown as StateManager;
 
 describe('maybeCheckpoint Gist conflict recovery (audit 2026-10-30 H1)', () => {
@@ -1713,8 +1729,7 @@ describe('maybeCheckpoint Gist conflict recovery (audit 2026-10-30 H1)', () => {
 
     expect(checkpoint).toHaveBeenCalledTimes(2);
     expect(warning).toMatch(/Gist checkpoint failed/);
-    expect(warning).toMatch(/NOT synced/);
-    expect(warning).toMatch(/re-run the command/);
+    expect(warning).toMatch(/NOT saved or synced: run the command again/);
     expect(warning).not.toMatch(/will retry/);
   });
 
@@ -1726,7 +1741,7 @@ describe('maybeCheckpoint Gist conflict recovery (audit 2026-10-30 H1)', () => {
 
     expect(refreshFromGist).not.toHaveBeenCalled();
     expect(checkpoint).toHaveBeenCalledTimes(1);
-    expect(warning).toMatch(/NOT synced/);
+    expect(warning).toMatch(/NOT saved or synced/);
   });
 
   it('skips the re-apply and reports not synced when the forced refresh fails', async () => {
@@ -1738,7 +1753,7 @@ describe('maybeCheckpoint Gist conflict recovery (audit 2026-10-30 H1)', () => {
 
     expect(reapply).toHaveBeenCalledTimes(1); // only the pre-push guard
     expect(checkpoint).toHaveBeenCalledTimes(1);
-    expect(warning).toMatch(/NOT synced/);
+    expect(warning).toMatch(/NOT saved or synced/);
   });
 
   it('says the mutation was LOST (not saved) when reapply throws after the refresh', async () => {
@@ -1839,6 +1854,7 @@ const makeManager = () => {
     refreshFromGist: vi.fn().mockResolvedValue({ status: 'refreshed' }),
     cachedFiles: new Map([['state.json', JSON.stringify(manager.getState())]]),
     lastRefreshError: null,
+    getGistId: () => 'g1',
   };
   (manager as unknown as { gistStore: unknown }).gistStore = store;
   return { manager, store };
@@ -1878,6 +1894,7 @@ describe('StateManager.checkpoint gistDegraded (#1510)', () => {
   const makeMockGistStore = (push: ReturnType<typeof vi.fn>) => ({
     setState: vi.fn(),
     push,
+    getGistId: () => 'g1',
   });
 
   it('flips gistDegraded to true when push fails after retries', async () => {

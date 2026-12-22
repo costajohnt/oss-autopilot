@@ -7,7 +7,8 @@
  * comment is also allowed and ignored:
  *   2026-04-15 https://github.com/owner/repo/issues/123  # reason for skipping
  * The comment delimiter is whitespace followed by `#`, so a `#fragment` inside
- * the URL (no preceding whitespace) is preserved, not treated as a comment.
+ * the URL (no preceding whitespace) is read as part of the URL, not as a
+ * comment. The returned URL is canonical, without its query or fragment.
  *
  * Produces SkippedIssue entries that plug directly into oss-scout's ScoutState
  * so the search engine filters already-skipped URLs out of results.
@@ -18,14 +19,15 @@ import * as nodePath from 'node:path';
 import type { SkippedIssue } from '@oss-scout/core';
 import { warn } from '../core/logger.js';
 import { errorMessage } from '../core/errors.js';
+import { canonicalGitHubUrl, parseGitHubUrl } from '../core/urls.js';
 
 const DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
-const GITHUB_URL_RE = /^https:\/\/github\.com\/([^/]+\/[^/]+)\/(?:issues|pull)\/(\d+)(?:[#/?].*)?$/;
 
 /**
  * Parse the raw text of a skipped-issues file into SkippedIssue entries.
- * Pure function — no I/O. Malformed lines are warned and skipped; the rest
- * pass through unchanged.
+ * Pure function — no I/O. Malformed lines are warned and skipped. URLs come
+ * out canonical: scout filters by exact URL, so an entry stored with a query
+ * or fragment would never match (#2184).
  */
 export function parseSkippedIssuesContent(content: string): SkippedIssue[] {
   const results: SkippedIssue[] = [];
@@ -45,7 +47,7 @@ export function parseSkippedIssuesContent(content: string): SkippedIssue[] {
       continue;
     }
 
-    const [, dateStr, url] = match;
+    const [, dateStr, rawUrl] = match;
 
     if (!DATE_RE.test(dateStr)) {
       warn('skip-file-parser', `Line ${lineNumber}: invalid date format (expected YYYY-MM-DD): ${line}`);
@@ -71,19 +73,17 @@ export function parseSkippedIssuesContent(content: string): SkippedIssue[] {
       continue;
     }
 
-    const urlMatch = url.match(GITHUB_URL_RE);
-    if (!urlMatch) {
+    const url = canonicalGitHubUrl(rawUrl);
+    const parsed = url && parseGitHubUrl(url);
+    if (!parsed) {
       warn('skip-file-parser', `Line ${lineNumber}: non-GitHub-issue URL: ${line}`);
       continue;
     }
 
-    const [, repo, numberStr] = urlMatch;
-    const number = Number.parseInt(numberStr, 10);
-
     results.push({
       url,
-      repo,
-      number,
+      repo: `${parsed.owner}/${parsed.repo}`,
+      number: parsed.number,
       title: '',
       skippedAt: new Date(dateMs).toISOString(),
       // Skip-file entries are manual skips; scout 1.8.1 only TTL-culls

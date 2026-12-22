@@ -3,6 +3,15 @@
     "repo": "owner/repo",
     "number": 42,
     "title": "Improve error handling in foo()",
-    "url": "https://github.com/owner/repo/pull/42"
+    "url": "https://github.com/owner/repo/pull/42",
+    "ciStatus": "failing",
+    "failingCheckNames": [
+      "test (ubuntu)"
+    ],
+    "ciCategorization": {
+      "category": "failing",
+      "summary": "1 actionable failure(s): test (ubuntu)",
+      "action": "investigate"
+    }
   }
 }
