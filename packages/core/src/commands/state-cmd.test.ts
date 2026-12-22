@@ -283,7 +283,7 @@ describe('runStateUnlink', () => {
       getLoadRecovery: () => null,
     };
     mockGetStateManager.mockReturnValue(sm as any);
-    mockExistsSync.mockReturnValue(true);
+    mockExistsSync.mockImplementation((file) => file === GIST_ID_PATH);
 
     const result = await runStateUnlink();
 
