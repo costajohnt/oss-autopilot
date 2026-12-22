@@ -63,6 +63,7 @@ const pick = (issueUrl: string, grade: number) => ({
 /** The config lists that hold languages, labels or organisations, not repos. */
 const LISTS_WITHOUT_REPOS = [
   'boostIssueTypes',
+  'botAccounts',
   'labels',
   'languages',
   'preferredOrgs',
