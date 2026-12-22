@@ -67,7 +67,7 @@ Local-only commands (no GitHub token needed): `checkSetup`, `cleanup`, `config`,
 # Deep-vet a specific issue
 <prefix> vet <issue-url> --json
 
-# Re-vet every available issue in the curated list (--prune drops completed, terminal-status (Done/Skip/Dropped/Merged/Closed), and low-score (<6) items)
+# Re-vet every available issue in the curated list (--prune drops completed, terminal-status (Done/Skip/Dropped/Merged/Closed), and low-score (<6) items, and every other copy of a completed or terminal-status item)
 <prefix> vet-list --json [--prune]
 
 # Fill missing outcome-ledger fields (opened date, closing issue, close reason, list vet score); safe to re-run
@@ -349,7 +349,7 @@ rejected with a did-you-mean suggestion.
 | `--reset` | `setup` | Re-run the setup wizard even if already complete. |
 | `--set key=value` | `setup` | Apply settings non-interactively. Repeatable. Unknown keys are rejected with a did-you-mean suggestion. |
 | `--list-keys` | `config` | Dump every known config key with descriptions (alternative to `--json`). |
-| `--prune` | `vet-list` | Remove completed, terminal-status (Done/Skip/Dropped/Merged/Closed), and low-score (<6) items from the curated list file after re-vetting. |
+| `--prune` | `vet-list` | Remove completed, terminal-status (Done/Skip/Dropped/Merged/Closed), and low-score (<6) items from the curated list file after re-vetting. An issue that is listed twice goes entirely once one copy is completed or has a terminal status; a low score removes only its own copy. |
 | `--path <file>` | `skip-add` | Override the configured `skippedIssuesPath` for a single invocation. |
 | `--list-path <file>` | `list-move-tier`, `list-mark-done` | Override the configured `issueListPath` for a single invocation. Workflows leave it out so a stored path never reaches shell text. |
 

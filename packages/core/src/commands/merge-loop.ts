@@ -33,7 +33,7 @@ import * as path from 'node:path';
 import { errorMessage } from '../core/errors.js';
 import { warn } from '../core/logger.js';
 import type { DailyWarning, MergedPRListUpdate } from '../formatters/json.js';
-import { ENTRY_LINE_RE, fencedLines, hasOwnPrNote, ownUrl, splitListLines } from './curated-list.js';
+import { ENTRY_LINE_RE, fencedLines, hasOwnPrNote, isOwner, ownUrl, splitListLines } from './curated-list.js';
 import { markIssueAsDone } from './list-mark-done.js';
 import { detectIssueListPath } from './locate-issue-list.js';
 
@@ -54,19 +54,18 @@ function isPrEntry(line: string, prUrl: string): boolean {
  * unattended, so a PR mentioned in any other way must not strike an entry.
  *
  * Returns undefined when there is none, or when the entry line carries no
- * GitHub URL (nothing for the mark-done transform to anchor on).
+ * GitHub URL of its own (nothing for the mark-done transform to anchor on).
  */
 export function findListEntryUrlByPrUrl(content: string, prUrl: string): string | undefined {
   const { lines } = splitListLines(content);
   const fenced = fencedLines(lines);
-  const entry = lines.find(
-    (line, i) =>
-      !fenced[i] &&
-      ENTRY_LINE_RE.test(line) &&
-      ownUrl(line) !== undefined &&
-      (isPrEntry(line, prUrl) || hasOwnPrNote(lines, i, fenced, prUrl)),
-  );
-  return entry && ownUrl(entry);
+  for (const [i, line] of lines.entries()) {
+    const url = fenced[i] || !ENTRY_LINE_RE.test(line) ? undefined : ownUrl(line);
+    // In `Blocked by <url>: <issue>` the first URL is another entry's
+    if (url === undefined || !isOwner(line, url)) continue;
+    if (isPrEntry(line, prUrl) || hasOwnPrNote(lines, i, fenced, prUrl)) return url;
+  }
+  return undefined;
 }
 
 export interface ReconcileMergedPRsInput {
