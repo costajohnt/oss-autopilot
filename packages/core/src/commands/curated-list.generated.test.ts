@@ -1,8 +1,9 @@
 /**
  * Runs prune, mark-done and move over generated lists. Whatever the document
  * looks like, a line is either kept byte for byte under the same owner, or it
- * belongs to an entry that was written with a clear finished tag, or it is the
- * line the command was asked to change. The seeds are fixed: a failure repeats.
+ * belongs to an entry that was written with a clear finished tag or to another
+ * copy of that issue, or it is the line the command was asked to change. The
+ * seeds are fixed: a failure repeats.
  *
  * Most lines carry a unique `t<N>.` token, and the generator knows which
  * entries it wrote as finished. Neither that nor `ownersOf` uses the code
@@ -12,7 +13,7 @@
 import { describe, it, expect } from 'vitest';
 import { markIssueAsDone } from './list-mark-done.js';
 import { moveIssueToTier, type Tier } from './list-move-tier.js';
-import { pruneIssueList } from './parse-list.js';
+import { parseIssueList, pruneIssueList } from './parse-list.js';
 
 const DOCUMENTS = 1500;
 const issueUrl = (n: number): string => `https://github.com/o/r/issues/${n}`;
@@ -32,8 +33,12 @@ interface Line {
   /** Written as finished, on its own line or by a direct note. */
   isFinished?: boolean;
   isFenced?: boolean;
-  /** Issue number of a top-level entry. */
+  /** Issue number of an entry; the same one again for a second copy (#2191). */
   issue?: number;
+  /** An entry that is not indented: the only kind mark-done and move look at. */
+  isTopLevel?: boolean;
+  /** An entry that opens with its link, so that it is clearly about that issue. */
+  isClear?: boolean;
 }
 
 // `%` is the entry's link and `$` the line's token
@@ -48,6 +53,7 @@ const LIVE_ENTRIES = [
   '% $ Support ~~strike~~ in lists',
   '% — $ blocked by https://github.com/o/r/issues/2',
   '% $ trailing spaces  ',
+  'Write docs $ about %',
 ];
 const FINISHED_ENTRIES = ['~~% $~~', '~~% $~~ ', '[x] % $', '% $ — Done', '% $ — **Done** (merged)'];
 const LIVE_NOTES = [
@@ -91,7 +97,9 @@ function generate(seed: number): GeneratedList {
     const link = hasChance(0.7) ? `[#${issue}](${issueUrl(issue)})` : issueUrl(issue);
     return template.replaceAll('%', () => link).replaceAll('$', () => `t${tokens}.`);
   };
+  /** A new issue, or another copy of an earlier one. Entries also mention issue 2. */
   const nextIssue = (): number => {
+    if (hasChance(0.25)) return 2 + upTo(issues - 1);
     issues += 1;
     return issues;
   };
@@ -114,11 +122,12 @@ function generate(seed: number): GeneratedList {
   const addEntry = (width: number): void => {
     const isFinished = hasChance(0.25);
     const issue = nextIssue();
-    const text = fill(pick(isFinished ? FINISHED_ENTRIES : LIVE_ENTRIES), issue);
+    const template = pick(isFinished ? FINISHED_ENTRIES : LIVE_ENTRIES);
+    const text = fill(template, issue);
+    const isClear = /^(?:~~|\[[ x]\] )?%/.test(template);
     // Prune reads a finished tag only after a bullet, not after a number
     const marker = pick(isFinished ? ['- ', '* ', '+ '] : ['- ', '* ', '+ ', '1. ']);
-    const entry: Line = { text: indent(width) + marker + text, isFinished };
-    if (width === 0) entry.issue = issue;
+    const entry: Line = { text: indent(width) + marker + text, isFinished, issue, isTopLevel: width === 0, isClear };
     lines.push(entry);
     const noteWidth = width + pick([2, 4]);
     for (let left = upTo(4); left > 0; left--) {
@@ -199,14 +208,41 @@ function readBack(output: string): Line[] {
   });
 }
 
-/** What prune should leave: no finished entries, none of their notes, no heading with nothing under it. */
+/**
+ * The entries prune judges, and the issues that a clear one of them finishes.
+ * An issue under another issue is a note of it, and is not judged on its own.
+ */
+function judge(lines: Line[]): { judged: Line[]; finished: Set<number | undefined> } {
+  const owners = ownersOf(lines);
+  const judged = lines.filter((line, i) => line.issue !== undefined && lines[owners[i]]?.issue === undefined);
+  return {
+    judged,
+    finished: new Set(judged.filter((line) => line.isFinished && line.isClear).map((line) => line.issue)),
+  };
+}
+
+/** The entries that list another issue below them: prune keeps such a copy unless it is finished itself. */
+function withIssueBelow(lines: Line[]): Set<Line> {
+  const owners = ownersOf(lines);
+  const found = new Set<Line>();
+  for (const [i, line] of lines.entries()) {
+    if (line.issue === undefined) continue;
+    for (let owner = owners[i]; owner !== -1; owner = owners[owner]) {
+      if (lines[owner].issue !== line.issue) found.add(lines[owner]);
+    }
+  }
+  return found;
+}
+
+/** What prune should leave: no clear copy of a finished issue, none of their notes, no heading with nothing under it. */
 function survivors(lines: Line[]): Line[] {
   const owners = ownersOf(lines);
+  const { judged, finished } = judge(lines);
+  const parents = withIssueBelow(lines);
   const gone = new Set<number>();
   for (const [i, line] of lines.entries()) {
-    // An issue under another issue is a note of it, and is not judged on its own
-    const isNote = lines[owners[i]]?.text.includes('/issues/') ?? false;
-    if (gone.has(owners[i]) || (!isNote && line.isFinished)) gone.add(i);
+    const isOver = line.isFinished || (line.isClear && !parents.has(line) && finished.has(line.issue));
+    if (gone.has(owners[i]) || (judged.includes(line) && isOver)) gone.add(i);
   }
   const kept = lines.filter((line, i) => !gone.has(i) && !isBlank(line));
   return kept.filter((line, i) => {
@@ -230,6 +266,13 @@ function countDocuments(didCheck: (list: GeneratedList) => boolean): number {
   return count;
 }
 
+/** The top-level entries, the copies of one issue together. */
+function copiesByIssue(lines: Line[]): Line[][] {
+  const entries = lines.filter((line) => line.isTopLevel);
+  const issues = [...new Set(entries.map((line) => line.issue))];
+  return issues.map((issue) => entries.filter((line) => line.issue === issue));
+}
+
 const tierOf = (lines: Line[], entry: Line): string =>
   lines
     .slice(0, lines.indexOf(entry))
@@ -246,6 +289,14 @@ describe('generated lists', () => {
       const after = withOwners(readBack(result.pruned)).filter(([text]) => /t\d+\./.test(text));
       expect(after).toEqual(after.map(([text]) => [text, before.get(text)]));
       expect(pruneIssueList(result.pruned)).toEqual({ pruned: result.pruned, removedCount: 0 });
+      // Only a copy that may be about something else, or that lists another issue, can keep a finished one in the list
+      const { judged, finished } = judge(lines);
+      const parents = withIssueBelow(lines);
+      const unclear = new Set(judged.filter((line) => !line.isClear || parents.has(line)).map((line) => line.issue));
+      const revived = parseIssueList(result.pruned).available.filter(
+        (item) => finished.has(item.number) && !unclear.has(item.number),
+      );
+      expect(revived).toEqual([]);
       return result.removedCount > 0;
     });
     expect(pruned).toBeGreaterThan(DOCUMENTS / 2);
@@ -253,7 +304,10 @@ describe('generated lists', () => {
 
   it('mark-done strikes the entry it was asked for and its heading, and adds one note', () => {
     const marked = countDocuments(({ lines, content, eol, pick }) => {
-      const open = lines.filter((line) => line.issue !== undefined && !/~~\s*$/.test(line.text));
+      // Of an issue that is listed twice, the first copy is the one to strike
+      const open = copiesByIssue(lines)
+        .map(([first]) => first)
+        .filter((line) => !/~~\s*$/.test(line.text));
       if (open.length === 0) return false;
       const entry = pick(open);
       const options = { issueUrl: issueUrl(entry.issue!), prUrl: PR_URL, prStatus: 'merged' };
@@ -280,20 +334,22 @@ describe('generated lists', () => {
     expect(marked).toBeGreaterThan(DOCUMENTS / 2);
   });
 
-  it('move takes the entry with its notes to the tier, and leaves every other line where it was', () => {
+  it('move takes every copy of the entry with its notes to the tier, and leaves every other line where it was', () => {
     const moved = countDocuments(({ lines, content, eol, pick }) => {
-      const entries = lines.filter((line) => line.issue !== undefined);
-      if (entries.length === 0) return false;
-      const entry = pick(entries);
+      const issues = copiesByIssue(lines);
+      if (issues.length === 0) return false;
+      const copies = pick(issues);
+      const [entry] = copies;
       const tier = pick((['pursue', 'maybe', 'skip'] as Tier[]).filter((t) => tierOf(lines, entry) !== `## ${t}`));
       const result = moveIssueToTier(content, issueUrl(entry.issue!), tier);
       const output = readBack(result.content);
 
-      const start = lines.indexOf(entry);
+      const starts = copies.map((copy) => lines.indexOf(copy));
       const owners = ownersOf(lines);
       const block = lines.filter(
-        (line, i) => i === start || (i > start && !isBlank(line) && isUnder(owners, i, start)),
+        (line, i) => starts.includes(i) || (!isBlank(line) && starts.some((start) => isUnder(owners, i, start))),
       );
+      expect(result.count).toBe(copies.length);
       const at = output.findIndex((line) => line.text === entry.text);
       expect(textsOf(output.slice(at)).slice(0, block.length)).toEqual(textsOf(block));
       expect(tierOf(output, output[at])).toBe(`## ${tier}`);

@@ -19,11 +19,58 @@ export function ownUrl(line: string): string | undefined {
 
 const BLOCKER_RE = /\b(?:block|wait|depend|need|require|after|until)/i;
 
+/** The opening of a link up to its URL: `[title](`, with one level of brackets allowed in the title. */
+const LINK_TITLE_RE = /\[(?:[^[\]]|\[[^[\]]*\])*\]\($/;
+
+/** A link title that names what an entry waits for: `[Blocked by the parser](url)`, `[needs #2](url)`. */
+const BLOCKER_TITLE_RE = /^\[(?:blocked by|waiting (?:for|on)|depends on|needs|requires|after|until)\b|#\d+\]\($/i;
+
+/** The text before a URL. The title of its own link is left out (`[Block rendering](url)`), unless it names a blocker. */
+function textBefore(line: string, url: string): string {
+  return line
+    .slice(0, line.indexOf(url))
+    .replace(LINK_TITLE_RE, (title) => (BLOCKER_TITLE_RE.test(title) && BLOCKER_RE.test(title) ? title : ''));
+}
+
 /** True when the entry is about the URL, and not about a later one it waits for: `Blocked by <url>: <issue>`. */
-function isOwner(line: string, url: string): boolean {
+export function isOwner(line: string, url: string): boolean {
   if (ownUrl(line) !== url) return false;
-  const isAfterBlocker = BLOCKER_RE.test(line.slice(0, line.indexOf(url)));
+  const isAfterBlocker = BLOCKER_RE.test(textBefore(line, url));
   return !(isAfterBlocker && ENTRY_URL_RE.test(line.slice(line.lastIndexOf(url) + url.length)));
+}
+
+/** True when no word stands between the list marker or checkbox and the first URL or its link. */
+export function opensWithUrl(line: string): boolean {
+  const url = ownUrl(line);
+  return url !== undefined && !hasWords(textBefore(line, url));
+}
+
+function hasWords(before: string): boolean {
+  return /[\p{L}\p{N}]/u.test(before.replace(/^\s*\d+\.\s/, '').replace(/\[[ x]\]/i, ''));
+}
+
+/** The words before a later issue URL that make it a mention, so the entry is still about its first one. */
+const MENTION_RE =
+  /\b(?:see(?: also)?|related to|blocked by|depends on|waiting (?:for|on)|dup(?:e|licate)? of|part of)[\s:]*$/i;
+
+/**
+ * The URL that ties an entry to its other copies in the list (#2191). Prune
+ * deletes them all once one is finished, so this is stricter than `isOwner`:
+ * undefined unless the line opens with the URL, after a "Done" tag at most, and
+ * names any other issue only as a mention. `Comment on <url>`,
+ * `<url> is done, next: <issue>` and `~~<url>~~ see <issue>` tie nothing.
+ */
+export function copyUrl(line: string): string | undefined {
+  const url = ownUrl(line);
+  if (url === undefined) return undefined;
+  const before = textBefore(line, url);
+  if (hasWords(before.replace(/\bdone\b/i, '').replace(/\d{4}-\d{2}-\d{2}/, ''))) return undefined;
+  if (before.split('~~').length % 2 === 0 && !isStruck(line)) return undefined;
+  const others = [...line.matchAll(new RegExp(ENTRY_URL_RE, 'g'))].filter(
+    (match) => match[0] !== url && match[0].includes('/issues/'),
+  );
+  const areMentions = others.every((match) => MENTION_RE.test(line.slice(0, match.index).replace(LINK_TITLE_RE, '')));
+  return areMentions ? url : undefined;
 }
 
 /**
@@ -135,15 +182,29 @@ export function hasOwnPrNote(lines: string[], start: number, fenced: boolean[], 
 
 /** For each line, whether it is part of a fenced code block (the fences included). */
 export function fencedLines(lines: string[]): boolean[] {
+  return scanFences(lines).fenced;
+}
+
+/** Like `fencedLines`, but a fence that is never closed is text, so it cannot hide the rest of the list. */
+export function closedFenceLines(lines: string[]): boolean[] {
+  const { fenced, unclosedFrom } = scanFences(lines);
+  return fenced.map((isFenced, i) => isFenced && i < unclosedFrom);
+}
+
+/** `unclosedFrom` is the line of the fence that is never closed, or the line count. */
+function scanFences(lines: string[]): { fenced: boolean[]; unclosedFrom: number } {
   let fence = '';
-  return lines.map((line) => {
+  let openedAt = 0;
+  const fenced = lines.map((line, i) => {
     if (fence) {
       if (isClosingFence(line, fence)) fence = '';
       return true;
     }
     fence = openedFence(line);
+    openedAt = i;
     return fence !== '';
   });
+  return { fenced, unclosedFrom: fence ? openedAt : lines.length };
 }
 
 /** A `~~` that opens a strike, or else one that closes it; inside a word it does neither. */
