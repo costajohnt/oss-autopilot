@@ -298,9 +298,11 @@ vi.mock('./commands/guidelines.js', () => ({
 
 const mockReadApprovedDraft = vi.fn();
 const mockReadDraft = vi.fn();
+const mockAssertSha256 = vi.fn();
 const mockRunDraftPath = vi.fn();
 const mockRunDraftShow = vi.fn();
 vi.mock('./commands/draft.js', () => ({
+  assertSha256: mockAssertSha256,
   readApprovedDraft: mockReadApprovedDraft,
   readDraft: mockReadDraft,
   runDraftPath: mockRunDraftPath,
@@ -2540,11 +2542,27 @@ describe('pr-template command', () => {
     expect(consoleLogSpy).toHaveBeenCalledWith('\nPR template found at: .github/PULL_REQUEST_TEMPLATE.md\n');
     expect(consoleLogSpy).toHaveBeenCalledWith('## Summary');
 
-    mockRunPRTemplate.mockResolvedValueOnce({ template: null, error: '404' });
+    mockRunPRTemplate.mockResolvedValueOnce({ template: '## A', source: 'a.md', error: 'there may be others' });
+    await buildProgram('pr-template').parseAsync(['node', 'cli', 'pr-template', 'octo/alpha']);
+    expect(consoleLogSpy).toHaveBeenCalledWith('## A');
+    expect(consoleErrorSpy).toHaveBeenCalledWith('\nWarning: there may be others');
+
+    const templates = [
+      { source: 'bug.md', template: 'Bug text' },
+      { source: 'feature.md', template: 'Feature text' },
+    ];
+    mockRunPRTemplate.mockResolvedValueOnce({ templates, template: null });
+    await buildProgram('pr-template').parseAsync(['node', 'cli', 'pr-template', 'octo/alpha']);
+    expect(consoleLogSpy).toHaveBeenCalledWith(
+      '\nThis repository has no default PR template; pick one of these when it fits:',
+    );
+    expect(consoleLogSpy).toHaveBeenCalledWith('\n--- feature.md\nFeature text');
+
+    mockRunPRTemplate.mockResolvedValueOnce({ template: null, templates: [], error: '404' });
     await buildProgram('pr-template').parseAsync(['node', 'cli', 'pr-template', 'octo/alpha']);
     expect(consoleErrorSpy).toHaveBeenCalledWith('\nWarning: Could not check for PR template: 404');
 
-    mockRunPRTemplate.mockResolvedValueOnce({ template: null });
+    mockRunPRTemplate.mockResolvedValueOnce({ template: null, templates: [] });
     await buildProgram('pr-template').parseAsync(['node', 'cli', 'pr-template', 'octo/alpha']);
     expect(consoleLogSpy).toHaveBeenCalledWith('\nNo PR template found for this repository.');
   });
@@ -2614,6 +2632,7 @@ describe('pr-create command (#2085)', () => {
     'body.md': 'Fixes #7.\n',
     'tpl.md': '## Summary\n',
   };
+  const HASHES = ['--expect-title-sha256', 'title-hash', '--expect-body-sha256', 'body-hash'];
 
   it('reads the staged files and passes their text, --head and --draft to runPrCreate', async () => {
     mockReadDraft.mockImplementation((file: string) => ({ content: files[file] }));
@@ -2631,6 +2650,7 @@ describe('pr-create command (#2085)', () => {
       'title.txt',
       '--body-file',
       'body.md',
+      ...HASHES,
       '--template-file',
       'tpl.md',
       '--draft',
@@ -2672,6 +2692,7 @@ describe('pr-create command (#2085)', () => {
       'title.txt',
       '--body-file',
       'body.md',
+      ...HASHES,
       '--json',
     ]);
 
@@ -2688,18 +2709,40 @@ describe('pr-create command (#2085)', () => {
       'node',
       'cli',
       'pr-create',
-      '--head',
-      'fix',
       '--title-file',
       'title.txt',
       '--body-file',
       'body.md',
+      ...HASHES,
     ]);
 
     expect(mockRunPrCreate).toHaveBeenCalledWith(
-      expect.objectContaining({ draft: false, template: undefined, accept: undefined }),
+      expect.objectContaining({ head: undefined, draft: false, template: undefined, accept: undefined }),
     );
     expect(mockPrintPrCreate).toHaveBeenCalledWith(data);
+  });
+
+  it.each([
+    ['title', 'title.txt'],
+    ['body', 'body.md'],
+  ])('creates nothing when the %s changed after the user approved it (#2145)', async (part, file) => {
+    mockReadDraft.mockImplementation((name: string) => ({ content: files[name] }));
+    mockRunPrCreate.mockClear();
+    mockAssertSha256.mockImplementation((content: string, expected: string, flag: string) => {
+      if (content === files[file]) throw new Error(`${flag} ${expected}: changed`);
+    });
+    const args = ['pr-create', '--title-file', 'title.txt', '--body-file', 'body.md', ...HASHES, '--json'];
+
+    await expect(buildProgram('pr-create').parseAsync(['node', 'cli', ...args])).rejects.toThrow('process.exit called');
+
+    mockAssertSha256.mockReset();
+    expect(mockOutputJsonError).toHaveBeenCalledWith(`--expect-${part}-sha256 ${part}-hash: changed`, 'UNKNOWN');
+    expect(mockRunPrCreate).not.toHaveBeenCalled();
+  });
+
+  it.each(['--expect-title-sha256', '--expect-body-sha256'])('requires %s (#2145)', (flag) => {
+    const command = buildProgram('pr-create').commands.find((c) => c.name() === 'pr-create');
+    expect(command?.options.find((o) => o.long === flag)?.mandatory).toBe(true);
   });
 });
 

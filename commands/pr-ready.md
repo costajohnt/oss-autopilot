@@ -94,7 +94,7 @@ Suggested commit message:
 Next step: git push -u origin <branch>, then open the PR with pr-create (Step 8 of the draft-first workflow)
 ```
 
-`pr-create` runs the preflight checks on the staged title and body and opens the PR only when none fails. A PR opened outside the workflow counts toward a pacing cap (`maxNewPrsPerDay`) only after the next `daily` run sees it.
+`pr-create` runs the preflight checks on the staged title and body and opens the PR only when none fails. A PR opened any other way counts toward a pacing cap (`maxNewPrsPerDay`) only after the next `daily` run sees it.
 
 ```
 ## ❌ Not ready

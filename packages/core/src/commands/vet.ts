@@ -242,7 +242,7 @@ interface ExtraDocs {
 }
 
 /**
- * The PR template and the README-linked docs. A failed read leaves its doc out
+ * The PR templates and the README-linked docs. A failed read leaves its doc out
  * and marks the set incomplete. Only the template read throws, and only on a
  * rate-limit or auth error (`fetchPRTemplate`).
  */
@@ -259,9 +259,8 @@ export async function readExtraDocs(repoSlug: string): Promise<ExtraDocs> {
       content: await docText(octokit, owner, repo, file),
     })),
   );
-  const templateDoc =
-    template.template && template.source ? [{ file: template.source, content: template.template }] : [];
-  const docs = [...templateDoc, ...linked]
+  const templateDocs = template.templates.map((t) => ({ file: t.source, content: t.template }));
+  const docs = [...templateDocs, ...linked]
     .filter((d): d is PolicyDoc => d.content !== null)
     .map((d) => ({ file: d.file, content: d.content.slice(0, LINKED_DOC_MAX_CHARS) }));
   const isComplete = template.error === undefined && readme !== null && linked.every((d) => d.content !== null);
@@ -270,8 +269,8 @@ export async function readExtraDocs(repoSlug: string): Promise<ExtraDocs> {
 
 /**
  * Docs beyond scout's CONTRIBUTING: the PR template and up to two
- * contribution-guide docs the README links to in the same repo. At most 7 REST
- * reads (README, up to 4 template paths, 2 linked docs). Best effort: a failed
+ * contribution-guide docs the README links to in the same repo. At most 4 reads
+ * (README, the templates, 2 linked docs). Best effort: a failed
  * read leaves docs out and never fails the vet.
  */
 async function extraPolicyDocs(repoSlug: string): Promise<ExtraDocs> {

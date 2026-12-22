@@ -80,8 +80,13 @@ describe('runVet: PR template and README-linked docs (#2013)', () => {
     mockGetState.mockReturnValue({ config: {} });
     mockVetIssue.mockResolvedValue(policyCandidate('Thanks for contributing.'));
     mockFetchPRTemplate.mockResolvedValue({
-      template: '- [ ] I comment on the issue and get assigned before opening a PR',
-      source: '.github/pull_request_template.md',
+      template: null,
+      source: null,
+      // No default among several: the policy is read from every one of them (#2133).
+      templates: [
+        { source: 'bug.md', template: 'Describe the bug.' },
+        { source: 'feature.md', template: '- [ ] I comment on the issue and get assigned before opening a PR' },
+      ],
     });
     const files = new Map([['docs/ai-policy.md', 'Please keep to one AI-assisted PR at a time.']]);
     getContent = vi.fn(({ path }: { path: string }) => {
@@ -174,8 +179,8 @@ describe('runVet: PR template and README-linked docs (#2013)', () => {
   });
 
   it('keeps a ban read from the PR template when a linked doc is rate-limited (#2101)', async () => {
-    const template = { template: 'We accept no LLM-generated code.', source: '.github/pull_request_template.md' };
-    mockFetchPRTemplate.mockResolvedValue(template);
+    const template = { template: 'We accept no LLM-generated code.', source: 'PULL_REQUEST_TEMPLATE.md' };
+    mockFetchPRTemplate.mockResolvedValue({ ...template, templates: [template] });
     getContent.mockRejectedValue(Object.assign(new Error('API rate limit exceeded'), { status: 403 }));
 
     const extra = await readExtraDocs('owner/repo');

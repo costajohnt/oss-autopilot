@@ -57,12 +57,13 @@ export function sha256Hex(text: string): string {
 
 /**
  * Throw unless `content` hashes to `expected`. A no-op when `expected` is
- * undefined. Callers run it before their first side effect.
+ * undefined. Callers run it before their first side effect. `flag` is the
+ * option `expected` came from.
  */
-export function assertSha256(content: string, expected: string | undefined): void {
+export function assertSha256(content: string, expected: string | undefined, flag = '--expect-sha256'): void {
   if (expected === undefined) return;
   if (!SHA256_HEX.test(expected)) {
-    throw new ValidationError('--expect-sha256 must be 64 hex characters');
+    throw new ValidationError(`${flag} must be 64 hex characters`);
   }
   const actual = sha256Hex(content);
   if (actual !== expected.toLowerCase()) {

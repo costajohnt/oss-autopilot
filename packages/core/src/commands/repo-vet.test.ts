@@ -16,7 +16,12 @@ vi.mock('../core/index.js', () => ({
 }));
 
 // Contents arrive as plain text in these stubs: no base64 round trip to maintain.
-vi.mock('../core/pr-template.js', () => ({ decodeBase64: (content: string) => content }));
+const mockFetchPRTemplate = vi.fn();
+vi.mock('../core/pr-template.js', () => ({
+  decodeBase64: (content: string) => content,
+  fetchPRTemplate: () => mockFetchPRTemplate(),
+}));
+const NO_TEMPLATES = { template: null, source: null, templates: [] };
 
 vi.mock('../core/logger.js', () => ({
   warn: vi.fn(),
@@ -50,6 +55,10 @@ function httpError(status: number, message: string): Error {
 }
 
 const NOT_FOUND = httpError(404, 'Not Found');
+
+beforeEach(() => {
+  mockFetchPRTemplate.mockReset().mockResolvedValue(NO_TEMPLATES);
+});
 
 /** Minimal octokit stub; override `listReleases` per test. */
 function buildOctokit(listReleases: ReturnType<typeof vi.fn>) {
@@ -361,8 +370,9 @@ describe('runRepoVet contribution policy (#1953)', () => {
     const octokit = buildOctokit(vi.fn().mockRejectedValue(NOT_FOUND));
     const files = new Map([
       ['CONTRIBUTING.md', 'Please comment on the issue and get assigned before opening a pull request.'],
-      ['.github/pull_request_template.md', '- [ ] I have signed the Contributor License Agreement (CLA)'],
     ]);
+    const cla = { source: 'a.md', template: '- [ ] I have signed the Contributor License Agreement (CLA)' };
+    mockFetchPRTemplate.mockResolvedValue({ ...NO_TEMPLATES, templates: [cla, { source: 'b.md', template: 'x' }] });
     vi.mocked(octokit.repos.getContent).mockImplementation((async ({ path }: { path: string }) => {
       const text = files.get(path);
       if (text === undefined) throw NOT_FOUND;
@@ -410,5 +420,37 @@ describe('runRepoVet contribution policy (#1953)', () => {
   it('omits the policy when no doc was found and nothing is recorded', async () => {
     mockGetOctokit.mockReturnValue(buildOctokit(vi.fn().mockRejectedValue(NOT_FOUND)));
     expect('policy' in (await runRepoVet({ repo: 'owner/repo' }))).toBe(false);
+  });
+});
+
+describe('runRepoVet PR template flag (#2133)', () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+    mockRequireGitHubToken.mockReturnValue('ghp_test123');
+    mockGetStateManager.mockReturnValue(stubStateManager({}));
+    mockGetOctokit.mockReturnValue(buildOctokit(vi.fn().mockRejectedValue(NOT_FOUND)));
+  });
+
+  it('has a template when the lookup pr-template uses finds one', async () => {
+    const only = { source: 'PULL_REQUEST_TEMPLATE.md', template: 'x' };
+    mockFetchPRTemplate.mockResolvedValue({ ...only, templates: [only] });
+    const { communityHealth } = await runRepoVet({ repo: 'owner/repo' });
+    expect(communityHealth).toMatchObject({ prTemplate: true, incomplete: false });
+  });
+
+  it('keeps a template found by a lookup that may have missed others, marked incomplete', async () => {
+    const only = { source: 'PULL_REQUEST_TEMPLATE.md', template: 'x' };
+    mockFetchPRTemplate.mockResolvedValue({ ...only, templates: [only], error: 'there may be others' });
+    const { communityHealth } = await runRepoVet({ repo: 'owner/repo' });
+    expect(communityHealth).toMatchObject({ prTemplate: true, incomplete: true });
+  });
+
+  it.each([
+    ['reports an error', () => mockFetchPRTemplate.mockResolvedValue({ ...NO_TEMPLATES, error: 'Server Error' })],
+    ['throws', () => mockFetchPRTemplate.mockRejectedValue(httpError(429, 'rate limit'))],
+  ])('marks the reading incomplete when the lookup %s', async (_label, fail) => {
+    fail();
+    const { communityHealth } = await runRepoVet({ repo: 'owner/repo' });
+    expect(communityHealth).toMatchObject({ prTemplate: false, incomplete: true });
   });
 });
