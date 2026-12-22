@@ -47,7 +47,7 @@ describe('track --json contract', () => {
     mockGetCIStatus.mockResolvedValue({
       status: 'failing',
       failingCheckNames: ['test (ubuntu)'],
-      failingCheckConclusions: new Map([['test (ubuntu)', 'failure']]),
+      failingChecks: [{ name: 'test (ubuntu)', conclusion: 'failure' }],
     });
 
     const result = await runTrack({ prUrl: TEST_PR_URL });

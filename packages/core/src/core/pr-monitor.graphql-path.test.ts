@@ -75,6 +75,7 @@ function makeNode(number: number, overrides: Fields = {}, commit: Fields = makeC
     reviews: { totalCount: 0, nodes: [] },
     reviewThreads: { totalCount: 0, nodes: [] },
     timelineItems: { nodes: [] },
+    forcePushes: { pageInfo: { hasPreviousPage: false }, nodes: [] },
     commits: { nodes: [{ commit }] },
     ...overrides,
   };
@@ -322,17 +323,20 @@ type TokenStack = string[];
 /** GraphQL syntax the parser does not handle, by the token that introduces it, or undefined when it does. */
 function unsupportedSyntax(token: string, next: string | undefined): string | undefined {
   if (token === '...') return next === 'on' ? undefined : 'named fragment spreads';
-  if (token.endsWith(':')) return 'aliases';
   if (token.startsWith('@')) return 'directives';
   if (token === 'edges') return '`edges` connections';
-  return /^\w+$/.test(token) ? undefined : 'this token';
+  return /^\w+:?$/.test(token) ? undefined : 'this token';
 }
 
-/** Take one field: `name`, or `... on Type` (as "...Type"). */
+/** Take one field: `name`, `alias: name` (as "alias", the key the response uses), or `... on Type` (as "...Type"). */
 function takeFieldName(tokens: TokenStack): string {
   const token = tokens.pop() ?? '';
   const unsupported = unsupportedSyntax(token, tokens.at(-1));
   if (unsupported) throw new Error(`structural guard parser does not support ${unsupported} (at "${token}")`);
+  if (token.endsWith(':')) {
+    tokens.pop();
+    return token.slice(0, -1);
+  }
   if (token !== '...') return token;
   tokens.pop();
   return '...' + tokens.pop();
@@ -439,8 +443,16 @@ describe('buildBatchQuery structural guard', () => {
     expect([...absent], 'read by normalizePRNode but missing from PR_FIELDS').toEqual([]);
   });
 
+  it('keys an aliased field by its alias, as the response does', () => {
+    expect(
+      pullRequestSelection('{ repository { pullRequest { first: title pushes: timelineItems { nodes { x } } } } }'),
+    ).toEqual({
+      first: null,
+      pushes: { nodes: { x: null } },
+    });
+  });
+
   it.each([
-    ['aliases', '{ repository { pullRequest { first: title } } }'],
     ['named fragment spreads', '{ repository { pullRequest { ...prFields } } }'],
     ['directives', '{ repository { pullRequest { title @include(if: $x) } } }'],
     ['`edges` connections', '{ repository { pullRequest { comments { edges { node { body } } } } } }'],

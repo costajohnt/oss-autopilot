@@ -52,7 +52,7 @@ describe('runTrack', () => {
         }),
       },
     } as any);
-    mockGetCIStatus.mockResolvedValue({ status: 'passing', failingCheckNames: [], failingCheckConclusions: new Map() });
+    mockGetCIStatus.mockResolvedValue({ status: 'passing', failingCheckNames: [], failingChecks: [] });
   });
 
   it('should fetch PR info and return it with the CI state of its head commit (#2164)', async () => {
@@ -78,10 +78,10 @@ describe('runTrack', () => {
     mockGetCIStatus.mockResolvedValue({
       status: 'failing',
       failingCheckNames: ['test (ubuntu)', 'Vercel Preview'],
-      failingCheckConclusions: new Map([
-        ['test (ubuntu)', 'failure'],
-        ['Vercel Preview', 'failure'],
-      ]),
+      failingChecks: [
+        { name: 'test (ubuntu)', conclusion: 'failure' },
+        { name: 'Vercel Preview', conclusion: 'failure' },
+      ],
     });
 
     const result = await runTrack({ prUrl: TEST_PR_URL });
@@ -97,7 +97,7 @@ describe('runTrack', () => {
     mockGetCIStatus.mockResolvedValue({
       status: 'failing',
       failingCheckNames: ['Vercel Preview'],
-      failingCheckConclusions: new Map([['Vercel Preview', 'failure']]),
+      failingChecks: [{ name: 'Vercel Preview', conclusion: 'failure' }],
     });
 
     const result = await runTrack({ prUrl: TEST_PR_URL });
@@ -112,7 +112,7 @@ describe('runTrack', () => {
     mockGetCIStatus.mockResolvedValue({
       status: 'unknown',
       failingCheckNames: [],
-      failingCheckConclusions: new Map(),
+      failingChecks: [],
       lookupError: 'Server Error',
     });
 
@@ -126,7 +126,7 @@ describe('runTrack', () => {
   });
 
   it('carries no warnings when the commit has no checks (#2164)', async () => {
-    mockGetCIStatus.mockResolvedValue({ status: 'unknown', failingCheckNames: [], failingCheckConclusions: new Map() });
+    mockGetCIStatus.mockResolvedValue({ status: 'unknown', failingCheckNames: [], failingChecks: [] });
 
     const result = await runTrack({ prUrl: TEST_PR_URL });
 

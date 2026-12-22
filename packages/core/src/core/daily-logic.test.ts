@@ -1201,6 +1201,13 @@ describe('computeLedgerRepoSignals', () => {
     expect(signals([merged], open)?.avgResponseDays).toBe(4);
   });
 
+  it('counts a PR in both the ledger and the open list once (#2187)', () => {
+    const both = pr({ openedAt: isoDay(0), firstMaintainerResponseAt: isoDay(3) });
+    const open = [{ url: both.url, createdAt: isoDay(0), firstMaintainerResponseAt: isoDay(3) }];
+    // Two PRs are too few samples; counting `both` twice would make three.
+    expect(signals([both, answered(1)], open)?.avgResponseDays).toBeNull();
+  });
+
   it('skips closed PRs not yet checked for a response', () => {
     const unchecked = pr({ openedAt: isoDay(0), closedAt: isoDay(60) });
     expect(signals([unchecked, answered(1), answered(2)])?.avgResponseDays).toBeNull();

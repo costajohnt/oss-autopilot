@@ -1856,6 +1856,13 @@ describe('fetchDashboardData', () => {
     expect(result.partialFailures).toEqual([]);
   });
 
+  it('says which PR checks failed and why, so a shortened list does not look complete (#2180)', async () => {
+    const error = 'API rate limit exceeded (GitHub rate limit resets at 2026-01-01T00:00:00.000Z)';
+    mockFetchUserOpenPRs.mockResolvedValue({ prs: [], failures: [{ error, prUrl: 'https://github.com/o/r/pull/1' }] });
+    const result = await fetchDashboardData('token');
+    expect(result.partialFailures).toEqual([`1 open PR(s) could not be checked and are missing: ${error}`]);
+  });
+
   it('records the failing label in partialFailures when a sub-fetch degrades', async () => {
     mockFetchRecentlyMergedPRs.mockRejectedValue(new Error('network timeout'));
     const result = await fetchDashboardData('test-token');

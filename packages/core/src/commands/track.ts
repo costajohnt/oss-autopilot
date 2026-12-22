@@ -54,10 +54,10 @@ export async function runTrack(options: { prUrl: string }): Promise<TrackOutput>
   const {
     status: ciStatus,
     failingCheckNames,
-    failingCheckConclusions,
+    failingChecks,
     lookupError,
   } = await getCIStatus(octokit, owner, repoName, ghPR.head.sha);
-  const classifiedChecks = classifyFailingChecks(failingCheckNames, failingCheckConclusions);
+  const classifiedChecks = classifyFailingChecks(failingChecks);
   const ciCategorization = categorizeCIStatus({ ciStatus, failingCheckNames, classifiedChecks });
 
   const repo = `${owner}/${repoName}`;
