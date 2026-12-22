@@ -3090,6 +3090,17 @@ describe('repo-vet command', () => {
   });
 
   it.each([
+    ['lands_by_closing', 'unknown (0/30 marked merged, most others closed)'],
+    ['too_early', 'unknown (30 PRs opened, none old enough to judge)'],
+  ])('says why the merge rate is unknown: %s (#2223)', async (unknownReason, text) => {
+    mockRunRepoVet.mockResolvedValue({ ...base, mergeRate: { percent: null, merged: 0, opened: 30, unknownReason } });
+
+    await buildProgram('repo-vet').parseAsync(['node', 'cli', 'repo-vet', 'octo/alpha']);
+
+    expect(consoleLogSpy).toHaveBeenCalledWith(expect.stringContaining(text));
+  });
+
+  it.each([
     ['proceed_with_caution', '⚠️'],
     ['avoid', '❌'],
   ])('maps verdict %s to %s and omits null metrics', async (verdict, emoji) => {

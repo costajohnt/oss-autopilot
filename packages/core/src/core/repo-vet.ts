@@ -35,6 +35,10 @@ export interface RepoVetInput {
   /** PRs people opened in the last 90 days, whatever became of them: still
    * open ones count, bots' do not (#2168). Used for merge rate. */
   openedCount90Days: number;
+  /** How many of `openedCount90Days` were closed without GitHub marking them merged. */
+  closedUnmergedCount90Days: number;
+  /** How many of `openedCount90Days` were opened at least {@link PR_SETTLE_DAYS} days ago. */
+  settledAgeCount90Days: number;
   /** ISO-8601 timestamp of the most recent commit on the default branch. */
   lastCommitISO: string | null;
   /** Distinct authors who committed in the last 90 days. */
@@ -46,6 +50,18 @@ export interface RepoVetInput {
   hasPRTemplate: boolean;
   hasCodeOfConduct: boolean;
 }
+
+/** A PR younger than this says nothing yet about whether the repo merges PRs. */
+export const PR_SETTLE_DAYS = 14;
+
+/**
+ * Why the PR counts cannot be read as a merge rate (#2223):
+ * - `lands_by_closing`: an active repo closes nearly every PR unmerged. It may
+ *   push the change itself and then close the PR, or it may reject outside PRs:
+ *   these numbers cannot tell which.
+ * - `too_early`: nothing merged, and no PR is old enough to count against it.
+ */
+export type MergeRateUnknownReason = 'lands_by_closing' | 'too_early';
 
 export type RepoVetVerdict = 'recommended' | 'proceed_with_caution' | 'avoid';
 
@@ -68,8 +84,11 @@ export interface RepoVetResult {
   mergeRate: {
     merged: number;
     opened: number;
+    /** Null when nothing was opened or `unknownReason` is set. */
     percent: number | null;
     windowDays: 90;
+    /** Set when merge rate and merge time are unknown and left out of the score. */
+    unknownReason?: MergeRateUnknownReason;
   };
   maintainerActivity: {
     lastCommitISO: string | null;
@@ -101,13 +120,25 @@ const WEIGHTS = {
    * to a 10-point ceiling at the end. */
 } as const;
 
-const SUM_OF_AVAILABLE_WEIGHTS =
-  WEIGHTS.activity + WEIGHTS.prSpeed + WEIGHTS.mergeRate + WEIGHTS.guidelines + WEIGHTS.stability;
-
 const VERDICT_CUTOFFS = {
   recommended: 7.5,
   cautious: 5,
 } as const;
+
+/** Fewer finished PRs than this are too few to say a repo lands PRs by closing them. */
+const MIN_FINISHED_PRS = 20;
+/** Below this share of finished PRs marked merged, "merged" is not how the repo lands them. */
+const LANDS_BY_CLOSING_MAX_SHARE = 0.05;
+
+function mergeRateUnknownReason(input: RepoVetInput): MergeRateUnknownReason | undefined {
+  const merged = input.mergedCount90Days;
+  const finished = merged + input.closedUnmergedCount90Days;
+  const isActive = input.commitsLast30Days > 0;
+  if (isActive && finished >= MIN_FINISHED_PRS && merged / finished < LANDS_BY_CLOSING_MAX_SHARE) {
+    return 'lands_by_closing';
+  }
+  return merged === 0 && input.settledAgeCount90Days === 0 ? 'too_early' : undefined;
+}
 
 function median(nums: number[]): number {
   if (nums.length === 0) return 0;
@@ -164,22 +195,22 @@ function stabilitySubScore(input: RepoVetInput): number {
 
 /**
  * Hard red-flag overrides — when one fires, verdict drops to `avoid`
- * regardless of the weighted score. Sourced verbatim from the rubric.
+ * regardless of the weighted score. See docs/repo-scores.md, Red Flags.
  */
-function hasRedFlags(input: RepoVetInput): boolean {
+function hasRedFlags(input: RepoVetInput, isMergeRateKnown: boolean): boolean {
   if (input.isArchived) return true;
   if (input.lastCommitISO) {
     const sinceCommit = Date.now() - new Date(input.lastCommitISO).getTime();
     const sixtyDays = 60 * 24 * 60 * 60 * 1000;
     if (sinceCommit > sixtyDays) return true;
   }
-  if (input.openedCount90Days > 0 && input.mergedCount90Days === 0) return true;
-  return false;
+  return isMergeRateKnown && input.mergedCount90Days === 0;
 }
 
-function deriveVerdict(score: number, redFlags: boolean): RepoVetVerdict {
+function deriveVerdict(score: number, redFlags: boolean, isMergeRateKnown: boolean): RepoVetVerdict {
   if (redFlags) return 'avoid';
-  if (score >= VERDICT_CUTOFFS.recommended) return 'recommended';
+  // Nothing shows that this repo merges PRs, so an unknown rate never earns a recommendation.
+  if (score >= VERDICT_CUTOFFS.recommended && isMergeRateKnown) return 'recommended';
   if (score >= VERDICT_CUTOFFS.cautious) return 'proceed_with_caution';
   return 'avoid';
 }
@@ -197,18 +228,23 @@ export function computeRepoVet(input: RepoVetInput): RepoVetResult {
     stability: stabilitySubScore(input),
   };
 
+  const unknownReason = mergeRateUnknownReason(input);
+  const isMergeRateKnown = unknownReason === undefined;
+  const { activity, guidelines, stability, prSpeed, mergeRate } = WEIGHTS;
+  const availableWeight = activity + guidelines + stability + (isMergeRateKnown ? prSpeed + mergeRate : 0);
+
   // Weighted average normalized to the 10-point ceiling.
   const weightedSum =
     subScores.activity * WEIGHTS.activity +
-    subScores.prSpeed * WEIGHTS.prSpeed +
-    subScores.mergeRate * WEIGHTS.mergeRate +
+    (isMergeRateKnown ? subScores.prSpeed * WEIGHTS.prSpeed + subScores.mergeRate * WEIGHTS.mergeRate : 0) +
     subScores.guidelines * WEIGHTS.guidelines +
     subScores.stability * WEIGHTS.stability;
-  const rubricScore = Math.round((weightedSum / SUM_OF_AVAILABLE_WEIGHTS) * 100) / 10;
+  const rubricScore = Math.round((weightedSum / availableWeight) * 100) / 10;
 
   const sampleSize = input.prMergeTimesDays.length;
-  const avgDays = sampleSize === 0 ? null : input.prMergeTimesDays.reduce((s, d) => s + d, 0) / sampleSize;
-  const medianDays = sampleSize === 0 ? null : median(input.prMergeTimesDays);
+  const hasMergeTime = sampleSize > 0 && isMergeRateKnown;
+  const avgDays = !hasMergeTime ? null : input.prMergeTimesDays.reduce((s, d) => s + d, 0) / sampleSize;
+  const medianDays = !hasMergeTime ? null : median(input.prMergeTimesDays);
 
   // Cap at 100. A repo clearing a backlog can have mergedCount > openedCount
   // because PRs opened before the window can merge inside it — without the
@@ -216,9 +252,11 @@ export function computeRepoVet(input: RepoVetInput): RepoVetResult {
   // looks like a tool bug. The score itself is fine (mergeRateSubScore
   // clamps separately); this just keeps the display sensible.
   const mergeRatePercent =
-    input.openedCount90Days === 0 ? null : Math.min(100, (input.mergedCount90Days / input.openedCount90Days) * 100);
+    input.openedCount90Days === 0 || !isMergeRateKnown
+      ? null
+      : Math.min(100, (input.mergedCount90Days / input.openedCount90Days) * 100);
 
-  const verdict = deriveVerdict(rubricScore, hasRedFlags(input));
+  const verdict = deriveVerdict(rubricScore, hasRedFlags(input, isMergeRateKnown), isMergeRateKnown);
 
   return {
     repo: {
@@ -236,6 +274,7 @@ export function computeRepoVet(input: RepoVetInput): RepoVetResult {
       opened: input.openedCount90Days,
       percent: mergeRatePercent,
       windowDays: 90,
+      ...(unknownReason && { unknownReason }),
     },
     maintainerActivity: {
       lastCommitISO: input.lastCommitISO,

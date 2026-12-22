@@ -2160,6 +2160,16 @@ export const commands: CLICommandDef[] = [
                   `  Merge rate (90d): ${data.mergeRate.percent.toFixed(0)}% (${data.mergeRate.merged}/${data.mergeRate.opened})`,
                 );
               }
+              if (data.mergeRate.unknownReason === 'lands_by_closing') {
+                console.log(
+                  `  Merge rate (90d): unknown (${data.mergeRate.merged}/${data.mergeRate.opened} marked merged, most others closed): the repo may land PRs by closing them, or reject them; look at a few closed PRs`,
+                );
+              }
+              if (data.mergeRate.unknownReason === 'too_early') {
+                console.log(
+                  `  Merge rate (90d): unknown (${data.mergeRate.opened} PRs opened, none old enough to judge)`,
+                );
+              }
               if (data.mergeRate.coveredSince) {
                 console.log(
                   `  Too many PRs to read: merge time, merge rate and score cover only PRs opened since ${data.mergeRate.coveredSince}, and lean low`,

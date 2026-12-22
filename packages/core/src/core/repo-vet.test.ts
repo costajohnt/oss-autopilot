@@ -22,6 +22,8 @@ function input(overrides: Partial<RepoVetInput> = {}): RepoVetInput {
     prMergeTimesDays: [2, 3, 1, 4, 2],
     mergedCount90Days: 50,
     openedCount90Days: 60,
+    closedUnmergedCount90Days: 5,
+    settledAgeCount90Days: 50,
     lastCommitISO: new Date().toISOString(),
     contributorsLast90d: 8,
     lastReleaseISO: new Date(Date.now() - 30 * 86_400_000).toISOString(),
@@ -54,6 +56,44 @@ describe('computeRepoVet — verdicts', () => {
   it('marks a repo with PRs but zero merges in 90 days as avoid (red flag)', () => {
     const result = computeRepoVet(input({ openedCount90Days: 20, mergedCount90Days: 0 }));
     expect(result.rubricVerdict).toBe('avoid');
+  });
+
+  it('an active repo that closes its PRs unmerged gets caution, with the merge numbers left out of the score (#2223)', () => {
+    const counts = { openedCount90Days: 1000, mergedCount90Days: 0, prMergeTimesDays: [] };
+    const result = computeRepoVet(input({ ...counts, closedUnmergedCount90Days: 572 }));
+    expect(result).toMatchObject({
+      rubricVerdict: 'proceed_with_caution',
+      rubricScore: 10,
+      mergeRate: { merged: 0, opened: 1000, percent: null, unknownReason: 'lands_by_closing' },
+    });
+  });
+
+  it('a couple of real merges among hundreds of closed PRs do not make a merge rate or a merge time (#2223)', () => {
+    const counts = { openedCount90Days: 1000, mergedCount90Days: 2, prMergeTimesDays: [1, 3] };
+    const result = computeRepoVet(input({ ...counts, closedUnmergedCount90Days: 721 }));
+    expect(result.mergeRate.unknownReason).toBe('lands_by_closing');
+    expect(result.prMergeTime).toMatchObject({ avgDays: null, medianDays: null, sampleSize: 2 });
+  });
+
+  it.each([
+    ['too few PRs were finished', { closedUnmergedCount90Days: 19 }],
+    ['the default branch is quiet', { closedUnmergedCount90Days: 40, commitsLast30Days: 0 }],
+  ])('stays a red flag when nothing merged and %s (#2223)', (_name, counts) => {
+    const result = computeRepoVet(input({ mergedCount90Days: 0, ...counts }));
+    expect(result.rubricVerdict).toBe('avoid');
+    expect(result.mergeRate.percent).toBe(0);
+  });
+
+  it('5% of finished PRs merged is a merge rate, if a poor one (#2223)', () => {
+    const result = computeRepoVet(input({ mergedCount90Days: 1, closedUnmergedCount90Days: 19 }));
+    expect(result.mergeRate.unknownReason).toBeUndefined();
+  });
+
+  it('a repo whose only PR is too new to judge gets caution, not avoid (#2223)', () => {
+    const counts = { openedCount90Days: 1, mergedCount90Days: 0, closedUnmergedCount90Days: 0, settledAgeCount90Days: 0 };
+    const result = computeRepoVet(input({ ...counts, prMergeTimesDays: [] }));
+    expect(result.rubricVerdict).toBe('proceed_with_caution');
+    expect(result.mergeRate).toMatchObject({ percent: null, unknownReason: 'too_early' });
   });
 
   it('rates a struggling-but-not-flagged repo as proceed_with_caution', () => {
