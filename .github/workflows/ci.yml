@@ -51,6 +51,8 @@ jobs:
     steps:
       - name: Checkout code
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
 
       - name: Setup pnpm
         uses: pnpm/action-setup@fc06bc1257f339d1d5d8b3a19a8cae5388b55320 # v5
@@ -76,25 +78,17 @@ jobs:
       # transitive advisory used to red all three required jobs at once.
       # Still blocking — the matrix `needs: [lint]`, and needs-skipped matrix
       # jobs never report their required contexts, so merge stays blocked.
-      #
-      # continue-on-error until pnpm ships the bulk advisory endpoint (#1573):
-      # npm retired the legacy audit endpoint 2026-07-15 (HTTP 410), so this
-      # step fails on every branch through no fault of the diff. Revert to
-      # hard-fail once a fixed pnpm version is pinned in packageManager.
       - name: Security audit
         run: pnpm audit --audit-level=high
-        continue-on-error: true
 
   ci:
     name: Node ${{ matrix.node-version }} / ${{ matrix.os }}
     needs: [lint]
     runs-on: ${{ matrix.os }}
-    # pull-requests: write is needed for the "Check build metrics" step to post PR
-    # comments. GitHub Actions does not support per-matrix-entry permissions, so all
-    # matrix jobs receive this grant even though only Node 22/ubuntu uses it.
+    # Read-only: these jobs run every dependency's code. The metrics comment is
+    # posted by the `metrics-comment` job, which installs nothing (#2175).
     permissions:
       contents: read
-      pull-requests: write
 
     strategy:
       fail-fast: false
@@ -108,6 +102,8 @@ jobs:
     steps:
       - name: Checkout code
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
 
       - name: Setup pnpm
         uses: pnpm/action-setup@fc06bc1257f339d1d5d8b3a19a8cae5388b55320 # v5
@@ -311,8 +307,6 @@ jobs:
       - name: Check build metrics
         if: matrix.node-version == 22 && matrix.os == 'ubuntu-latest'
         env:
-          GH_TOKEN: ${{ github.token }}
-          PR_NUMBER: ${{ github.event.pull_request.number }}
           STARTUP_MS: ${{ steps.benchmark.outputs.startup_ms }}
         run: |
           # Validate startup benchmark output is numeric (defense-in-depth)
@@ -444,7 +438,7 @@ jobs:
             echo -e "$TABLE"
           } >> "$GITHUB_STEP_SUMMARY"
 
-          # Determine threshold pass/fail before optional steps (PR comment posting may fail)
+          # Determine threshold pass/fail before the report is written
           FAILED=0
           if [ "$CORE_SIZE" -gt "$BUNDLE_MAX_CORE" ]; then
             echo "::error::Core CLI bundle (${core_kb} KB) exceeds threshold (${core_max_kb} KB)"
@@ -460,20 +454,27 @@ jobs:
             echo "::warning::CLI startup time (${STARTUP_MS}ms) exceeds warning threshold (${STARTUP_WARN_MS}ms)"
           fi
 
-          # Post PR comment (non-fatal — must not prevent threshold enforcement)
-          if [ "$GITHUB_EVENT_NAME" = "pull_request" ]; then
-            COMMENT="## Build Metrics Report\n\n${TABLE}"
-            echo -e "$COMMENT" | gh pr comment "$PR_NUMBER" --repo "$GITHUB_REPOSITORY" --body-file - --edit-last 2>/dev/null \
-              || echo -e "$COMMENT" | gh pr comment "$PR_NUMBER" --repo "$GITHUB_REPOSITORY" --body-file - \
-              || echo "::warning::Failed to post build metrics comment to PR"
-          fi
+          # Hand the report to the metrics-comment job, which holds the write token
+          mkdir -p "$RUNNER_TEMP/build-metrics"
+          echo -e "## Build Metrics Report\n\n${TABLE}" > "$RUNNER_TEMP/build-metrics/comment.md"
 
-          # Exit after comment attempt so the PR still gets its report
+          # Exit after writing the report so the PR still gets it
           if [ "$FAILED" -eq 1 ]; then
             echo "::error::Bundle size threshold exceeded. If this increase is justified, update BUNDLE_MAX_* env vars in ci.yml via PR."
             exit 1
           fi
           echo "All build metrics within thresholds"
+
+      # Also when a threshold failed: the PR should still get the numbers.
+      - name: Upload the build metrics report
+        if: always() && github.event_name == 'pull_request' && matrix.node-version == 22 && matrix.os == 'ubuntu-latest'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: build-metrics
+          path: ${{ runner.temp }}/build-metrics/comment.md
+          if-no-files-found: ignore
+          overwrite: true
+          retention-days: 1
 
       # The steps above test the bundles inside the workspace. This one tests
       # what npm users get: build and pack both packages the way
@@ -507,22 +508,63 @@ jobs:
           bash "$RUNNER_TEMP/plugin-tree/scripts/build-cli-if-stale.sh" "$RUNNER_TEMP/plugin-tree"
           bash "$RUNNER_TEMP/plugin-tree/scripts/build-dashboard-if-stale.sh" "$RUNNER_TEMP/plugin-tree"
 
+  # Posts the report the ci job measured. Kept apart so the write token is never
+  # in a job that runs installed code (#2175). Not a required check.
+  metrics-comment:
+    name: Comment build metrics
+    needs: [ci]
+    if: always() && github.event_name == 'pull_request'
+    runs-on: ubuntu-latest
+    permissions:
+      pull-requests: write
+
+    steps:
+      - name: Download the report
+        id: report
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: build-metrics
+          merge-multiple: true
+          path: ${{ runner.temp }}/build-metrics
+
+      - name: Post the report
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+          REPORT: ${{ runner.temp }}/build-metrics/comment.md
+        run: |
+          if [ ! -f "$REPORT" ]; then
+            echo "::notice::CI did not get as far as measuring the build, nothing to post"
+            exit 0
+          fi
+          # Non-fatal: fork PRs get a read-only token.
+          gh pr comment "$PR_NUMBER" --repo "$GITHUB_REPOSITORY" --body-file "$REPORT" --edit-last 2>/dev/null \
+            || gh pr comment "$PR_NUMBER" --repo "$GITHUB_REPOSITORY" --body-file "$REPORT" \
+            || echo "::warning::Failed to post build metrics comment to PR"
+
   # Maintains badges and baselines on the 'badges' branch after CI passes on main.
   # Uses a separate branch because main has branch protection rules.
   # - Test count badge (tests.json) for shields.io endpoint
   # - Bundle size baseline (bundle-sizes.json) for PR delta reporting
   # - Startup time baseline (startup-time.json) for PR startup delta reporting
-  update-badge:
-    name: Update badges
+  #
+  # Two jobs, because marketplace users install from the unprotected `directory`
+  # branch, which any `contents: write` token can push to (#2175). `badge-data` runs
+  # every dependency's code with a read-only token; `update-badge` holds the
+  # write token and runs none of it.
+  badge-data:
+    name: Measure badges
     needs: [ci]
     if: github.ref == 'refs/heads/main' && github.actor != 'github-actions[bot]'
     runs-on: ubuntu-latest
     permissions:
-      contents: write
+      contents: read
 
     steps:
       - name: Checkout code
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
 
       - name: Setup pnpm
         uses: pnpm/action-setup@fc06bc1257f339d1d5d8b3a19a8cae5388b55320 # v5
@@ -592,18 +634,39 @@ jobs:
           STARTUP_MS="$STARTUP_MS" node -e "console.log(JSON.stringify({startupMs:Number(process.env.STARTUP_MS),timestamp:new Date().toISOString()}))" > .github/badges/startup-time.json
           echo "Recorded startup time: ${STARTUP_MS}ms"
 
+      - name: Upload the badge files
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: badges
+          path: .github/badges/*.json
+          include-hidden-files: true
+          if-no-files-found: ignore
+          overwrite: true
+          retention-days: 1
+
+  update-badge:
+    name: Update badges
+    needs: [badge-data]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+
+    # No setup, install or build steps here: see the note on badge-data.
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Download the badge files
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: badges
+          merge-multiple: true
+          path: ${{ runner.temp }}/badges
+
       - name: Push badges to badges branch
+        env:
+          BADGES: ${{ runner.temp }}/badges
         run: |
-          if [ ! -d .github/badges ] || [ -z "$(ls .github/badges/ 2>/dev/null)" ]; then
-            echo "No badge files to push"
-            exit 0
-          fi
-          cp -r .github/badges /tmp/badges
-          git config user.name "github-actions[bot]"
-          git config user.email "github-actions[bot]@users.noreply.github.com"
-          # Disable git hooks before checkout — the badges branch has no package.json,
-          # so pnpm post-checkout hooks fail with ERR_PNPM_NO_IMPORTER_MANIFEST_FOUND.
-          rm -rf .git/hooks
           # Fetch existing badges branch, or create orphan on first run
           if git fetch origin badges:badges 2>/dev/null; then
             git checkout -f badges
@@ -612,7 +675,18 @@ jobs:
             git rm -rf . 2>/dev/null || true
           fi
           mkdir -p .github/badges
-          cp -r /tmp/badges/* .github/badges/
+          # Only the known files, and only when they parse: the job that wrote
+          # them ran third-party code.
+          for name in tests.json bundle-sizes.json startup-time.json; do
+            [ -f "$BADGES/$name" ] || { echo "::warning::$name was not measured"; continue; }
+            if ! jq -e 'type == "object"' "$BADGES/$name" >/dev/null; then
+              echo "::error::$name is not a JSON object"
+              exit 1
+            fi
+            cp "$BADGES/$name" ".github/badges/$name"
+          done
+          git config user.name "github-actions[bot]"
+          git config user.email "github-actions[bot]@users.noreply.github.com"
           git add .github/badges/
           # Only commit and push if content changed
           if git diff --staged --quiet; then
