@@ -80,6 +80,37 @@ describe('derivePolicy: aiPolicy from fixture CONTRIBUTING files', () => {
     expect(policy.source[0].file).toBe('.github/pull_request_template.md');
   });
 
+  describe('a ban beside a permission (#2216)', () => {
+    const both = {
+      file: 'AI_POLICY.md',
+      content: 'Please disclose AI use. You may use AI to write code. AI-generated pull requests will be closed.',
+    };
+
+    it('is a caution with the ban quoted first, and keeps the disclosure rule', () => {
+      const policy = derivePolicy([both]);
+      expect(policy).toMatchObject({ aiPolicy: 'disclosure-required', aiPolicyCaution: true });
+      expect(policy.source[0].file).toBe('AI_POLICY.md');
+      expect(policy.source[0].quotedLine).toContain('AI-generated pull requests will be closed');
+      expect(policy.source).toHaveLength(2);
+    });
+
+    it.each([true, false])('gives way to a plain ban in another doc (read last: %s)', (isLast) => {
+      const ban = { file: 'CONTRIBUTING.md', content: read('banned') };
+      const policy = derivePolicy(isLast ? [both, ban] : [ban, both]);
+      expect(policy.aiPolicy).toBe('banned');
+      expect(policy).not.toHaveProperty('aiPolicyCaution');
+      expect(policy.source[0].file).toBe('CONTRIBUTING.md');
+    });
+
+    it('is not cleared by a later reading that misses it', () => {
+      const stored = derivePolicy([both]);
+      expect(readingToKeep(stored, fromFixture('silent'))).toMatchObject({
+        aiPolicyCaution: true,
+        source: [stored.source[0]],
+      });
+    });
+  });
+
   it('records a human-attestation ask with its source line (#2101)', () => {
     const policy = derivePolicy([{ file: 'CONTRIBUTING.md', content: 'AI is welcome. Keep a human in the loop.' }]);
     expect(policy.humanAttestation).toBe(true);

@@ -47,7 +47,7 @@ export interface RepoPolicySummary {
   prGate: PrGate;
   commitRules: string[];
   maxOpenAiPRs?: number;
-  /** A keyword scan found a phrase that may restrict AI work; nobody has read it in context (#2131). */
+  /** The docs have a phrase that may restrict AI work, or a ban beside a permission; nobody has read it in context (#2131). */
   aiPolicyCaution?: true;
   reviewedByUser: boolean;
 }
@@ -185,6 +185,8 @@ interface Hit {
 
 interface Found {
   ai: (Hit & { policy: AiPolicy }) | null;
+  /** A ban in a doc that also permits AI use. */
+  aiCaution: Hit | null;
   cla: Hit | null;
   commitRules: Array<Hit & { rule: string }>;
   gates: Map<PrGate, Hit>;
@@ -195,13 +197,16 @@ interface Found {
 /** `.github/PULL_REQUEST_TEMPLATE.md`, `PULL_REQUEST_TEMPLATE/default.md`. */
 const PR_TEMPLATE = /pull[-_]?request[-_]?template/i;
 
-/** A ban in any doc wins; then a disclosure ask; then an invitation to mention AI reads as `allowed`. */
+/** A ban in any doc wins (one beside a permission is a caution); then a disclosure ask; then an invitation to mention AI reads as `allowed`. */
 function scanAi(doc: PolicyDoc, found: Found): void {
-  const ban = scanForAntiLLMPolicy(doc.content).matches.at(0);
+  const { matches, cautions } = scanForAntiLLMPolicy(doc.content);
+  const ban = matches.at(0);
   if (ban) {
     found.ai = { policy: 'banned', file: doc.file, line: ban.excerpt };
     return;
   }
+  const caution = cautions.at(0);
+  if (caution) found.aiCaution ??= { file: doc.file, line: caution.excerpt };
   const isSettled = found.ai?.policy === 'banned' || found.ai?.policy === 'disclosure-required';
   if (isSettled) return;
   const isPrTemplate = PR_TEMPLATE.test(doc.file);
@@ -271,6 +276,7 @@ function attestationField(found: Found): Pick<RepoPolicy, 'humanAttestation'> {
 export function derivePolicy(docs: readonly PolicyDoc[], now: Date = new Date()): RepoPolicy {
   const found: Found = {
     ai: null,
+    aiCaution: null,
     cla: null,
     commitRules: [],
     gates: new Map(),
@@ -285,7 +291,10 @@ export function derivePolicy(docs: readonly PolicyDoc[], now: Date = new Date())
   }
   const gate = GATE_ORDER.find((g) => found.gates.has(g));
   const silent = readable.length > 0 ? 'none' : 'unknown';
+  const caution = found.ai?.policy === 'banned' ? null : found.aiCaution;
+  // The caution's line comes first: readingToKeep takes it from there.
   const hits = [
+    caution,
     found.ai,
     found.cla,
     gate ? found.gates.get(gate) : undefined,
@@ -304,6 +313,7 @@ export function derivePolicy(docs: readonly PolicyDoc[], now: Date = new Date())
     prGate: gate ?? silent,
     ...(found.aiPrLimit && { maxOpenAiPRs: found.aiPrLimit.max }),
     ...attestationField(found),
+    ...(caution && { aiPolicyCaution: true as const }),
     source,
     reviewedByUser: false,
     updatedAt: now.toISOString(),
@@ -444,8 +454,9 @@ function withCautionOf(policy: RepoPolicy, other: RepoPolicy): RepoPolicy {
 
 /**
  * `stored` with a ban turned into a caution when it came from the keyword
- * match `fresh` has again. Releases before #2131 stored such a match as a ban,
- * with the same line first in `source`.
+ * match `fresh` has again, or from the line `fresh` now reads beside a
+ * permission (#2216). Releases before that stored either as a ban, with the
+ * same line first in `source`.
  */
 function withoutKeywordBan(stored: RepoPolicy, fresh: RepoPolicy): RepoPolicy {
   const [was, now] = [stored.source.at(0), fresh.source.at(0)];

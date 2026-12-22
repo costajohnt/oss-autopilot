@@ -4,8 +4,8 @@
  * CLA", "we do not reject AI contributions") and take it out of the line.
  */
 
-/** A word that does not start a new clause, for the gap of {@link negated}. */
-export const SAME_CLAUSE = String.raw`(?!(?:and|but)\b)[\w-]+`;
+/** A word that does not start a new clause, or one in parentheses ("not (yet) banned"), for the gap of {@link negated}. */
+export const SAME_CLAUSE = String.raw`(?:(?!(?:and|but)\b)[\w-]+|\(\w+\))`;
 
 /**
  * `keyword` within a few words after a negation: "do not require a CLA", "no

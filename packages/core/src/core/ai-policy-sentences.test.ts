@@ -12,6 +12,8 @@ interface PolicySentence {
   /** The issue the sentence is from, or `made up`. */
   from: string;
   expected: AiPolicy;
+  /** The reading also warns: a ban stands beside a permission. */
+  caution?: true;
   /** What the sentence is; `expected` is how the scan must read it. A conditional ban has no reading of its own. */
   label?: 'ban' | 'conditional' | 'disclosure' | 'allowed' | 'unrelated';
   /** Where the text differs from the source it is quoted from. */
@@ -25,25 +27,29 @@ const SENTENCES = JSON.parse(
   fs.readFileSync(path.join(__dirname, '__fixtures__', 'ai-policy-sentences.json'), 'utf8'),
 ) as PolicySentence[];
 
-function read({ file = 'CONTRIBUTING.md', text }: PolicySentence): AiPolicy {
-  return derivePolicy([{ file, content: text }]).aiPolicy;
+function read({ file = 'CONTRIBUTING.md', text }: PolicySentence): Pick<PolicySentence, 'expected' | 'caution'> {
+  const { aiPolicy, aiPolicyCaution } = derivePolicy([{ file, content: text }]);
+  return { expected: aiPolicy, caution: aiPolicyCaution };
 }
 
 describe('labelled AI policy sentences (#2131, #2194)', () => {
   it.each(SENTENCES.map((s) => [s.expected, s.text, s] as const))('reads as %s: %s', (expected, _text, sentence) => {
-    expect(read(sentence)).toBe(expected);
+    expect(read(sentence)).toEqual({ expected, caution: sentence.caution });
   });
 
   it('reads each sentence the same way inside a longer document', () => {
     const changed = SENTENCES.filter((s) => {
       const text = `# Contributing\n\nThanks for helping out.\n\n${s.text}\n\nRun the tests before you push.\n`;
-      return read({ ...s, text }) !== read(s);
+      return JSON.stringify(read({ ...s, text })) !== JSON.stringify(read(s));
     }).map((s) => s.text);
     expect(changed).toEqual([]);
   });
 
-  it('expects a ban for exactly the sentences labelled as one', () => {
-    const wrong = SENTENCES.filter((s) => s.label && (s.label === 'ban') !== (s.expected === 'banned'));
+  it('expects a ban, or at least a caution, for every sentence labelled as one, and a ban for no other', () => {
+    const wrong = SENTENCES.filter((s) => {
+      if (s.label === 'ban') return s.expected !== 'banned' && !s.caution;
+      return s.label !== undefined && s.expected === 'banned';
+    });
     expect(wrong).toEqual([]);
   });
 
@@ -72,6 +78,14 @@ describe('the scans stay linear on hostile text', () => {
     ['repeated including clauses', 'AI code, including '.repeat(10_000)],
     ['repeated tools', 'using tools such as AI that write '.repeat(6000)],
     ['dotted words', `AI code in ${'a.'.repeat(100_000)}`],
+    ['repeated such-as lists', 'AI code or similar technology, such as '.repeat(5200)],
+    ['one long such-as list', `AI code such as ${'a, '.repeat(66_000)}`],
+    ['repeated negated agents', 'AI agents must not a on their '.repeat(6700)],
+    ['repeated work with no reviewer', 'with AI-written code and no '.repeat(7200)],
+    ['repeated communication', 'use of AI for communication '.repeat(7200)],
+    ['one long box', `- [ ] not made by AI ${'or if it was '.repeat(15_000)}`],
+    ['many boxes', '- [ ] not made by AI or if so\n'.repeat(6700)],
+    ['many tools-used lines', `## AI disclosure\n${'- tools used \n'.repeat(15_000)}`],
   ])('%s', (_name, text) => {
     const started = performance.now();
     scanForAntiLLMPolicy(text);

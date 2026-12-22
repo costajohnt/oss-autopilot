@@ -270,6 +270,11 @@ const RUFF_HOOK = /^(?:-\s+)?id:\s+["']?ruff-format["']?$/m;
 // The action takes the subcommand as `args`, a few lines down in the same step.
 const RUFF_COMMAND =
   /\bruff format\b|\bruff-action@[^\n]{0,100}\n(?:(?!- |args:)[^\n]{0,200}\n){0,8}args: ["']?format\b/;
+/** `["ruff", "format"]`: how a lint script runs it. */
+const RUFF_ARGUMENTS = /["']ruff["'],\s*["']format["']/;
+/** darker runs the formatter it is given. */
+const DARKER_WITH_RUFF = /\bdarker [^\n]{0,200}?--formatter[= ]ruff\b/;
+const RUFF_RUNS = [RUFF_COMMAND, RUFF_ARGUMENTS, DARKER_WITH_RUFF];
 const RUFF_TABLES = [
   { file: 'pyproject.toml', table: '[tool.ruff.format]' },
   { file: 'ruff.toml', table: '[format]' },
@@ -286,9 +291,10 @@ function detectPythonFormatter(repoPath: string): DetectedFormatter | undefined 
   const workflows = filesIn(repoPath, WORKFLOW_DIR, /\.ya?ml$/);
   const ruff =
     fileWithTable(repoPath, RUFF_TABLES) ??
-    fileWith(repoPath, PRE_COMMIT_CONFIGS, [RUFF_HOOK, RUFF_COMMAND]) ??
-    fileWith(repoPath, workflows, [RUFF_COMMAND]) ??
-    fileWith(repoPath, filesIn(repoPath, 'scripts', /format|lint/i), [RUFF_COMMAND]);
+    fileWith(repoPath, PRE_COMMIT_CONFIGS, [RUFF_HOOK, ...RUFF_RUNS]) ??
+    fileWith(repoPath, workflows, RUFF_RUNS) ??
+    fileWith(repoPath, filesIn(repoPath, 'scripts', /format|lint/i), RUFF_RUNS) ??
+    fileWith(repoPath, filesIn(repoPath, 'tools', /format|lint/i), RUFF_RUNS);
   const blackInUse =
     fileWith(repoPath, PRE_COMMIT_CONFIGS, [BLACK_HOOK, BLACK_ENTRY, BLACK_COMMAND]) ??
     fileWith(repoPath, workflows, [BLACK_COMMAND]);

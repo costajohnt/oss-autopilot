@@ -1045,7 +1045,7 @@ describe('checkRepoPolicy (#1953)', () => {
     for (const isFirstContribution of [true, false]) {
       const result = checkRepoPolicy({ ...READY, isFirstContribution, policy: cautioned });
       expect(result.status).toBe('warn');
-      expect(result.summary).toContain('matched a phrase that may restrict AI-assisted work');
+      expect(result.summary).toContain('have a phrase that may restrict AI-assisted work');
       expect(result.summary).not.toContain('AI policy is unknown');
       expect(result.details).toMatchObject({ aiPolicyCaution: true });
     }

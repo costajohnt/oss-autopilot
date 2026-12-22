@@ -64,6 +64,8 @@ export interface AntiLLMMatch {
 export interface AntiLLMScanResult {
   matched: boolean;
   matches: AntiLLMMatch[];
+  /** Bans in a text that also permits AI use: a person has to read which one holds. Never set beside `matches`. */
+  cautions: AntiLLMMatch[];
 }
 
 const EXCERPT_RADIUS = 40;
@@ -141,28 +143,55 @@ function matchCollector<Category extends string>(whole: string) {
   return { matches, add };
 }
 
+/** What a text says about AI beside its bans. */
+interface Stance {
+  isCodeWelcome: boolean;
+  isAIWelcome: boolean;
+  isDisclosureAsked: boolean;
+}
+
+function stanceOf(sentences: readonly Sentence[]): Stance {
+  return {
+    isCodeWelcome: sentences.some(({ text }) => isWelcomingAICode(text)),
+    isAIWelcome: sentences.some(({ text }) => isWelcomingAI(text)),
+    isDisclosureAsked: sentences.some(({ text }, at) => disclosureAsk(text, sentences[at - 1]?.text ?? '') !== null),
+  };
+}
+
+/**
+ * How to read a ban in `sentence`. Beside a permission it is a caution, never
+ * nothing: which one holds is for a person to read. Null for "PRs written
+ * solely by AI will be closed" beside a disclosure rule, which is the reading.
+ */
+function banReading(sentence: string, stance: Stance): 'ban' | 'caution' | null {
+  if (stance.isCodeWelcome) return 'caution';
+  if (!ENTIRELY.test(sentence)) return 'ban';
+  if (stance.isAIWelcome) return 'caution';
+  return stance.isDisclosureAsked ? null : 'ban';
+}
+
 export function scanForAntiLLMPolicy(text: string): AntiLLMScanResult {
   if (typeof text !== 'string') {
     throw new TypeError(`scanForAntiLLMPolicy: expected string, received ${typeof text}`);
   }
   const whole = policyText(text);
   const sentences = sentencesOf(whole);
-  const { matches, add } = matchCollector<AntiLLMCategory>(whole);
-  if (sentences.some((sentence) => isWelcomingAICode(sentence.text))) return { matched: false, matches };
-  const isWelcoming = sentences.some(
-    ({ text: sentence }, at) =>
-      isWelcomingAI(sentence) || disclosureAsk(sentence, sentences[at - 1]?.text ?? '') !== null,
-  );
+  const stance = stanceOf(sentences);
   const alternatives = pickOneNoAIBoxes(whole);
+  const bans = matchCollector<AntiLLMCategory>(whole);
+  const cautions = matchCollector<AntiLLMCategory>(whole);
 
   for (const { text: sentence, at } of sentences) {
-    if ((isWelcoming && ENTIRELY.test(sentence)) || alternatives.has(sentence)) continue;
+    const reading = alternatives.has(sentence) ? null : banReading(sentence, stance);
+    if (reading === null) continue;
+    const { add } = reading === 'ban' ? bans : cautions;
     for (const { category, index, length } of bansIn(sentence)) {
       add(category, sentence.slice(index, index + length), at + index);
     }
   }
 
-  return { matched: matches.length > 0, matches };
+  const isBan = bans.matches.length > 0;
+  return { matched: isBan, matches: bans.matches, cautions: isBan ? [] : cautions.matches };
 }
 
 // ── Human attestation scan (#2101) ───────────────────────────────────────

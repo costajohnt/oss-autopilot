@@ -278,6 +278,34 @@ describe('detectFormatters: ruff, black and oxfmt', () => {
       expect(detectFormatters('/repo').formatters).toMatchObject([{ name: 'ruff', configPath: script }]);
     });
 
+    it.each([
+      ['a shell command', 'exec ruff format "$@"'],
+      ['a list of arguments', 'linter_config.external_linter("ruff format", ["ruff", "format", "--quiet"])'],
+    ])(
+      'finds ruff format in a lint script under tools/, over a leftover [tool.black] table: %s (#2216)',
+      (_n, text) => {
+        mockFileSystem({ ...BLACK_TABLE, '/repo/tools': true, 'tools/lint': text });
+        mockedFs.readdirSync.mockReturnValue(['lint', 'release'] as never);
+        expect(detectFormatters('/repo').formatters).toMatchObject([{ name: 'ruff', configPath: 'tools/lint' }]);
+      },
+    );
+
+    it.each(['darker --formatter=ruff .', 'darker -r HEAD~1 --formatter ruff src'])(
+      'reads "%s" as ruff format, over a leftover [tool.black] table (#2216)',
+      (command) => {
+        mockWorkflow(`- run: ${command}`, BLACK_TABLE);
+        expect(detectFormatters('/repo').formatters).toMatchObject([{ name: 'ruff', configPath: CI_WORKFLOW }]);
+      },
+    );
+
+    it('keeps [tool.black] when darker runs its default formatter or tools/lint only lints with ruff', () => {
+      mockWorkflow('- run: darker --check .', BLACK_TABLE);
+      expect(detectFormatters('/repo').formatters).toMatchObject([{ name: 'black', configPath: 'pyproject.toml' }]);
+      mockFileSystem({ ...BLACK_TABLE, '/repo/tools': true, 'tools/lint': '["ruff", "check"]' });
+      mockedFs.readdirSync.mockReturnValue(['lint'] as never);
+      expect(detectFormatters('/repo').formatters).toMatchObject([{ name: 'black', configPath: 'pyproject.toml' }]);
+    });
+
     it('detects black from a CI step', () => {
       mockWorkflow('- run: black --check src', { 'pyproject.toml': '[tool.ruff]' });
       expect(detectFormatters('/repo').formatters).toMatchObject([{ name: 'black', configPath: CI_WORKFLOW }]);

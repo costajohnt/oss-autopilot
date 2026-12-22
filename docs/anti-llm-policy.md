@@ -11,6 +11,8 @@ A ban you confirmed with `policy set`, or a repo in `aiPolicyBlocklist`, is fina
 
 A second scan, in `@oss-scout/core`, looks for bare phrases in more files (`CODE_OF_CONDUCT.md`, `README.md`, `AGENTS.md`, `AI_POLICY.md`). Many of its matches are rules about something else, such as "do not use AI to write replies to maintainers", so a match is stored as a warning to review (`aiPolicyCaution`), never as a ban. `pr-preflight` warns about it (`repo-policy:ai-caution`) until you record the policy; a later vet that misses the phrase does not clear it. A ban an older release stored for such a match becomes a warning the next time `vet` finds the same match.
 
+The same warning is stored when one document holds both a ban and a sentence that permits AI help, such as *"You may use AI tools to help write code"* beside *"AI-generated pull requests will be closed"*. Only a person can tell which one holds, so the ban is quoted as the source and never dropped. A ban in another document of the repo still reads as a ban.
+
 The rules live in [`packages/core/src/core/ai-policy-patterns.ts`](../packages/core/src/core/ai-policy-patterns.ts). Changing them affects every user, so this doc is kept in sync with them.
 
 ## Design: precision over recall
@@ -22,11 +24,10 @@ A sentence is left out when it:
 - denies the ban: *"We do not reject AI contributions."*
 - sets a condition: *"Unreviewed AI-generated code is forbidden"*, *"do not submit AI-generated code that you do not understand"*.
 - is about something other than code: *"Do not use AI to write replies to maintainers"*, *"AI-generated images are not accepted"*.
-- covers one directory, one issue label, or large or unsolicited changes only.
-- is about who sends the work or how you talk to people: *"We do not accept contributions from AI agents"*, *"do not use AI to respond to reviewers"*.
-- refuses work written *entirely* by AI while the same document welcomes AI-assisted work or asks to disclose it.
-- is in a document that says AI may be used to help write code.
-- is one box of a pick-one list (*"No AI was used"* beside *"AI-assisted"*). In a PR template that reads as a disclosure request.
+- covers one directory, one issue label, or large, unsolicited or *purely* AI-generated changes only.
+- is about who sends the work or how you talk to people: *"We do not accept contributions from AI agents"*, *"automated AI agents or bots will not be tolerated"*, *"do not use AI to respond to reviewers"*.
+- refuses work written *entirely* by AI while the same document asks to disclose AI use. The disclosure rule is the reading.
+- is one box of a pick-one list (*"No AI was used"* beside *"AI-assisted"* or *"Partially"*), or a box that says what to do when AI was used (*"or AI use is described below"*). In a PR template that reads as a disclosure request.
 
 Other examples that do **not** match (and shouldn't):
 

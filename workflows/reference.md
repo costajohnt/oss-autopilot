@@ -248,8 +248,8 @@ The draft protocol, "Before drafting a comment" and "Approval to post" live in [
 
 # Per-repo contribution policy (#1953): aiPolicy (allowed | disclosure-required | banned | unknown),
 # cla (none | required | unknown), commitRules, prGate (none | claim-first | maintainer-label |
-# collaborators-only | unknown), maxOpenAiPRs, aiPolicyCaution (true: a keyword scan matched a phrase that may
-# restrict AI work, read it in context; set clears it). vet records what it reads from CONTRIBUTING unreviewed;
+# collaborators-only | unknown), maxOpenAiPRs, aiPolicyCaution (true: the docs have a phrase that may
+# restrict AI work, or a ban beside a permission, read it in context; set clears it). vet records what it reads from CONTRIBUTING unreviewed;
 # set records what the user confirmed (refused unattended; vet never overwrites it). A repo in
 # aiPolicyBlocklist reads as banned whatever is stored; set --ai-policy banned adds the repo to that list and
 # any other --ai-policy takes it off (reset leaves it). disclosureText and sources come back fenced.

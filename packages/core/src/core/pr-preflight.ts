@@ -473,7 +473,7 @@ function policyAsks(facts: PreflightFacts, policy: RepoPolicy, repo: string): Ar
     [
       policy.aiPolicyCaution === true && policy.aiPolicy !== 'banned',
       'ai-caution',
-      `a keyword scan of ${repo}'s docs matched a phrase that may restrict AI-assisted work: read it in context (details.sources names the file), then record the policy with policy set --repo ${repo} --ai-policy <value>`,
+      `${repo}'s docs have a phrase that may restrict AI-assisted work: read it in context (details.sources names the file), then record the policy with policy set --repo ${repo} --ai-policy <value>`,
     ],
     ...disclosureAsk(facts, policy, repo),
     [
