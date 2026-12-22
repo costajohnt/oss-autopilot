@@ -16,10 +16,11 @@ import * as path from 'node:path';
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
 
-import { getGitHubTokenAsync, getOctokit, getStatePath } from '../core/index.js';
+import { getGitHubTokenAsync, getOctokit, getStatePath, renderUnknownModeWarning } from '../core/index.js';
 import { AgentStateSchema } from '../core/state-schema.js';
-import { errorMessage } from '../core/errors.js';
-import { resolveDataDir } from '../core/paths.js';
+import { assertNotNewerVersion, migrateState } from '../core/state-persistence.js';
+import { NewerStateVersionError, errorMessage, getHttpStatusCode, isRateLimitError } from '../core/errors.js';
+import { getGistIdPath, getStateCachePath, resolveDataDir } from '../core/paths.js';
 import { countStaleData, type StaleDataCounts } from '../core/stale-data.js';
 import { LAUNCHD_LABEL, isScheduleCurrent } from './overnight.js';
 
@@ -228,16 +229,22 @@ export function checkBundleUpToDate(options?: { bundlePath?: string; sourcePath?
 export function checkStateFile(options?: { statePathOverride?: string }): DoctorCheck {
   const statePath = options?.statePathOverride ?? getStatePath();
   if (!fs.existsSync(statePath)) {
+    const isGistMachine = fs.existsSync(getGistIdPath()) || fs.existsSync(getStateCachePath());
     return {
       name: 'state.json valid',
       status: 'ok',
-      message: 'No state.json yet (first run — nothing to validate)',
+      message: isGistMachine
+        ? 'No state.json: this machine keeps its state in a Gist (see Gist sync)'
+        : 'No state.json yet (first run — nothing to validate)',
     };
   }
   try {
     const raw = fs.readFileSync(statePath, 'utf8');
     const parsed = JSON.parse(raw);
-    const result = AgentStateSchema.safeParse(parsed);
+    assertNotNewerVersion(parsed, 'state file');
+    const version = typeof parsed?.version === 'number' ? parsed.version : '?';
+    // An older version is upgraded by the next command, so judge it as upgraded (#2179).
+    const result = AgentStateSchema.safeParse(migrateState(parsed));
     if (!result.success) {
       const snippet = result.error.issues
         .slice(0, 3)
@@ -250,9 +257,16 @@ export function checkStateFile(options?: { statePathOverride?: string }): Doctor
         remediation: 'Restore from a backup in `~/.oss-autopilot/backups/` or re-run `oss-autopilot init`',
       };
     }
-    const version = typeof parsed?.version === 'number' ? parsed.version : '?';
     return { name: 'state.json valid', status: 'ok', message: `state v${version} parses and validates` };
   } catch (err) {
+    if (err instanceof NewerStateVersionError) {
+      return {
+        name: 'state.json valid',
+        status: 'error',
+        message: errorMessage(err),
+        remediation: 'Update oss-autopilot. Do not restore a backup: it would replace newer data with older data',
+      };
+    }
     return {
       name: 'state.json valid',
       status: 'error',
@@ -260,6 +274,96 @@ export function checkStateFile(options?: { statePathOverride?: string }): Doctor
       remediation: 'Restore from a backup in `~/.oss-autopilot/backups/`',
     };
   }
+}
+
+const GIST_SYNC = 'Gist sync';
+
+/** `config.persistence` as stored in `file`, or why there is none to read. */
+function storedMode(file: string): { mode: string } | 'missing' | 'unreadable' {
+  try {
+    const parsed = JSON.parse(fs.readFileSync(file, 'utf8')) as { config?: { persistence?: unknown } } | null;
+    const mode = parsed?.config?.persistence;
+    return { mode: typeof mode === 'string' ? mode : 'local' };
+  } catch (err) {
+    return errCode(err) === 'ENOENT' ? 'missing' : 'unreadable';
+  }
+}
+
+/** The mode commands run in: `state.json` decides, else the files only Gist mode writes. */
+function effectiveMode(cache: ReturnType<typeof storedMode>, hasGistId: boolean): string {
+  const local = storedMode(getStatePath());
+  if (typeof local === 'object') return local.mode;
+  if (typeof cache === 'object') return cache.mode;
+  return cache === 'unreadable' || hasGistId ? 'gist' : 'local';
+}
+
+/** Whether `token` can use Gists and the saved Gist still exists; null when both hold. */
+async function probeGist(token: string, gistId: string): Promise<Omit<DoctorCheck, 'name'> | null> {
+  const { gists } = getOctokit(token);
+  try {
+    await gists.list({ per_page: 1 });
+    if (gistId) await gists.get({ gist_id: gistId });
+    return null;
+  } catch (err) {
+    const status = getHttpStatusCode(err);
+    if (!isRateLimitError(err) && (status === 401 || status === 403)) {
+      return {
+        status: 'error',
+        message: `The GitHub token cannot use Gists (HTTP ${status}); changes are saved on this machine only`,
+        remediation: 'Run `gh auth refresh -s gist`, or set a $GITHUB_TOKEN with the gist scope',
+      };
+    }
+    if (status === 404) {
+      return {
+        status: 'warning',
+        message: `The saved state Gist ${gistId} no longer exists`,
+        remediation: "The next command that syncs creates a new one from this machine's local copy",
+      };
+    }
+    return { status: 'warning', message: `Could not reach the state Gist: ${errorMessage(err)}` };
+  }
+}
+
+/** Gist sync health (#2159): the mode, the Gist ID, the offline copy and the token's gist access. */
+export async function checkGistSync(token: string | null): Promise<DoctorCheck> {
+  const name = GIST_SYNC;
+  const gistId = fs.existsSync(getGistIdPath()) ? fs.readFileSync(getGistIdPath(), 'utf8').trim() : '';
+  const cache = storedMode(getStateCachePath());
+  const mode = effectiveMode(cache, gistId !== '');
+  if (mode === 'local' && gistId) {
+    return {
+      name,
+      status: 'warning',
+      message: `State is local-only, but this machine is still linked to the state Gist ${gistId}`,
+      remediation:
+        'To sync again run `setup --set persistence=gist`; to stay local run `state --unlink`, which removes the link',
+    };
+  }
+  if (mode === 'local') return { name, status: 'ok', message: 'Off: state is kept on this machine only' };
+  if (mode !== 'gist') return { name, status: 'warning', message: renderUnknownModeWarning(mode) };
+  if (!token) {
+    return {
+      name,
+      status: 'warning',
+      message: 'On, but no GitHub token is available: changes are saved on this machine only',
+      remediation: 'Set $GITHUB_TOKEN or run `gh auth login`',
+    };
+  }
+  const problem = await probeGist(token, gistId);
+  if (problem) return { name, ...problem };
+  if (typeof cache !== 'object') {
+    return {
+      name,
+      status: 'warning',
+      message: `On, but the offline copy (state-cache.json) is ${cache}`,
+      remediation: 'Run any command that syncs, e.g. `status`, to write it again from the Gist',
+    };
+  }
+  return {
+    name,
+    status: 'ok',
+    message: gistId ? `On, using Gist ${gistId}` : 'On; the Gist is linked on the next sync',
+  };
 }
 
 /**
@@ -451,6 +555,7 @@ export async function runDoctor(): Promise<DoctorOutput> {
     runCheckSafely('@oss-scout/core resolvable', () => checkScoutResolvable()),
     runCheckSafely('CLI bundle', () => checkBundleUpToDate()),
     runCheckSafely('state.json valid', () => checkStateFile()),
+    runCheckSafely(GIST_SYNC, () => checkGistSync(token)),
     runCheckSafely('Stale data', () => checkStaleData()),
     runCheckSafely('Overnight schedule', () => checkOvernightSchedule()),
   ]);

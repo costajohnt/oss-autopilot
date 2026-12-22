@@ -293,6 +293,12 @@ export async function runStartup(): Promise<StartupOutput> {
   // 1. Check setup — auto-detect if incomplete
   let autoDetected = false;
   if (!stateManager.isSetupComplete()) {
+    // Blank because the user's state was lost or cannot be read, not because
+    // they are new (#2183): defaults saved now would bury what is recoverable.
+    // The envelope's stateNotices or gistInitWarning says what happened.
+    if (stateManager.getLoadRecovery()?.source === 'fresh' || stateManager.isMissingLocalCopy()) {
+      return { version, setupComplete: false };
+    }
     const detectedUsername = await detectGitHubUsername();
     if (detectedUsername) {
       try {

@@ -7,6 +7,7 @@
  */
 
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
+import { createHash } from 'node:crypto';
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 import * as os from 'node:os';
@@ -1180,6 +1181,29 @@ describe('executeDailyCheck() — error resilience', () => {
 // ---------------------------------------------------------------------------
 // executeDailyCheck() — scout pass removal (#1458)
 // ---------------------------------------------------------------------------
+
+describe('executeDailyCheck() — HTTP cache sweep (#2159)', () => {
+  it('drops responses cached over a week ago and keeps newer ones, whose ETags still save requests', async () => {
+    const { getHttpCache } = await import('../core/http-cache.js');
+    const { getCacheDir } = await import('../core/paths.js');
+    const cache = getHttpCache();
+    const daysAgo = (days: number) => new Date(Date.now() - days * 86_400_000).toISOString();
+    for (const [url, days] of [
+      ['/old', 8],
+      ['/recent', 2],
+    ] as const) {
+      cache.set(url, 'etag', {});
+      const file = path.join(getCacheDir(), `${createHash('sha256').update(url).digest('hex')}.json`);
+      const entry = JSON.parse(fs.readFileSync(file, 'utf8')) as object;
+      fs.writeFileSync(file, JSON.stringify({ ...entry, cachedAt: daysAgo(days) }));
+    }
+
+    await executeDailyCheck('test-token');
+
+    expect(cache.get('/old')).toBeNull();
+    expect(cache.get('/recent')).not.toBeNull();
+  });
+});
 
 describe('executeDailyCheck() — persistence mode from a newer release (#2005)', () => {
   it('warns that a persistence mode a newer release added runs local-only (#2005)', async () => {

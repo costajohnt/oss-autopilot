@@ -91,7 +91,7 @@ A Commander program that loads command definitions from `cli-registry.ts`. Each 
 Key design:
 - **Lazy loading** — only the invoked command's module is evaluated (dynamic `import()` inside action handlers).
 - **Async token fetch** — the `preAction` hook fetches the GitHub token without blocking.
-- **`localOnly` registry flag** — 27 commands that skip the `preAction` GitHub token check. Note: some (like `startup` and `pr-preflight`) still make GitHub API calls but handle auth internally, returning structured errors instead of calling `process.exit`.
+- **`localOnly` registry flag** — 28 commands that skip the `preAction` GitHub token check. Note: some (like `startup` and `pr-preflight`) still make GitHub API calls but handle auth internally, returning structured errors instead of calling `process.exit`.
 
 ### JSON Contract
 
@@ -238,6 +238,9 @@ ETag-based caching for GitHub API responses:
 | `state-persistence.ts` | Low-level file I/O: read/write state.json with locking and backups |
 | `repo-score-manager.ts` | Repository score tracking with TTL-based staleness |
 | `gist-state-store.ts` | Gist-based persistence layer for cross-machine state sync |
+| `state-copies.ts` | A Gist machine's own copies: `state-cache.json`, and `state-unsynced.json` for changes the Gist has not taken in yet |
+| `gist-adoption.ts` | Merges this machine's exclusions, bans, dismissals and shelves into the Gist it connects to |
+| `state-notices.ts` | What happened to the state (recovered, Gist recreated), kept until `startup` has shown it |
 | `machine-id.ts` | `getMachineId` — the random UUID in `~/.oss-autopilot/machine-id` (local only) that tells work claims which machine a worktree path is on (#1856) |
 | `local-config.ts` | `getMachinePath` / `setMachinePath` / `getMachineRepoCache` — per-machine settings in `~/.oss-autopilot/local-config.json` (local only): the curated list path, the skipped-issues path and the local repo cache (#1950) |
 | `stats.ts` | Contribution statistics computation (merge rate, PR counts, timeline) |

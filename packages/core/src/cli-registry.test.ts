@@ -1813,6 +1813,18 @@ describe('state command', () => {
     expect(logged()).toContain('Not in Gist mode. Nothing to sync.');
   });
 
+  it('--unlink prints the warning about an older copy', async () => {
+    mockRunStateUnlink.mockResolvedValue({
+      unlinked: true,
+      localStatePath: '/s.json',
+      previousGistId: null,
+      warning: 'older copy',
+    });
+    const program = buildProgram('state');
+    await program.parseAsync(['node', 'cli', 'state', '--unlink']);
+    expect(consoleErrorSpy).toHaveBeenCalledWith('Warning: older copy');
+  });
+
   it('--unlink prints the local path and the retained previous Gist', async () => {
     mockRunStateUnlink.mockResolvedValue({ localStatePath: '/tmp/state.json', previousGistId: 'g1' });
     const program = buildProgram('state');
@@ -2465,10 +2477,11 @@ describe('startup command', () => {
     mockRunStartup.mockResolvedValue(ready);
 
     await buildProgram('startup').parseAsync(['node', 'cli', 'startup', '--json']);
-    expect(mockOutputJson).toHaveBeenCalledWith(ready);
+    // Its reader shows the state notices to the user, so it is the command that clears them (#2183).
+    expect(mockOutputJson).toHaveBeenCalledWith(ready, { clearStateNotices: true });
 
     await buildProgram('startup').parseAsync(['node', 'cli', 'startup', '--json', '--compact']);
-    expect(mockOutputJson).toHaveBeenCalledWith({ compacted: ready });
+    expect(mockOutputJson).toHaveBeenCalledWith({ compacted: ready }, { clearStateNotices: true });
   });
 
   it('prints version and brief summary in display mode', async () => {

@@ -64,6 +64,7 @@ const {
     mockStateManager: {
       getState: vi.fn(),
       isGistMode: vi.fn(),
+      isGistDegraded: () => false,
       reloadIfChanged: vi.fn(),
       refreshFromGist: vi.fn(),
       runMutation: (fn: () => Promise<unknown>) => fn(),
@@ -124,6 +125,8 @@ vi.mock('@oss-autopilot/core', () => ({
   getGitHubTokenAsync: mockGetGitHubTokenAsync,
   ensureGistPersistence: mockEnsureGistPersistence,
   unknownPersistenceModeWarning: () => null,
+  peekStateNotices: () => [],
+  takeStateNotices: () => [],
   getSetupKeys: () => ['username'],
   getConfigKeys: () => ['username'],
   getKeyTrust: () => 'preference',

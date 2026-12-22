@@ -59,6 +59,8 @@ import {
   getConfigKeys,
   getStateManager,
   renderGistWarning,
+  peekStateNotices,
+  takeStateNotices,
   unknownPersistenceModeWarning,
   ConcurrencyError,
   StateLockTimeoutError,
@@ -195,6 +197,11 @@ export async function ensureGistInit(): Promise<GistDegradedCause | null> {
         // a process that COULD reach the Gist after a blip must eventually
         // do so (getStateManagerAsync allows the singleton upgrade).
         gistInitPromise = null;
+      } else if (status === 'local-unreadable') {
+        // Not a choice of local mode, so look again next call; this machine
+        // never used a Gist, so there is no Gist warning to give (#2183).
+        gistDegradedCause = null;
+        gistInitPromise = null;
       } else {
         // Recovery edge (#1431): if the previous resolution was degraded,
         // the next response carries a one-shot notice instead of silently
@@ -288,7 +295,8 @@ function isConcurrencyConflict(e: unknown): boolean {
 export async function reloadExternalState(options: { force?: boolean } = {}): Promise<void> {
   const stateManager = getStateManager();
   if (!stateManager.isGistMode()) {
-    stateManager.reloadIfChanged();
+    // Another process may have switched this machine to the Gist: connect on the next call.
+    if (stateManager.reloadIfChanged() && stateManager.isGistDegraded()) resetGistInitMemo();
     return;
   }
   try {
@@ -348,7 +356,7 @@ function err(e: unknown) {
  */
 function wrapTool<A>(
   fn: (args: A) => Promise<unknown>,
-  options: { gistRepairTool?: boolean } = {},
+  options: { gistRepairTool?: boolean; clearsStateNotices?: boolean } = {},
 ): (args: A) => Promise<ReturnType<typeof ok | typeof err>> {
   return async (args: A) => {
     try {
@@ -384,6 +392,12 @@ function wrapTool<A>(
       // block: fence them in every tool result (#1931), as resources.ts and
       // prompts.ts already do (#1455).
       data = fenceTitlesDeep(data);
+      // What happened to the user's state (#2183), as in the CLI's JSON
+      // envelope: on every result that can carry it, cleared by `startup`.
+      if (data && typeof data === 'object' && !Array.isArray(data)) {
+        const stateNotices = options.clearsStateNotices ? takeStateNotices() : peekStateNotices();
+        if (stateNotices.length > 0) data = { ...(data as Record<string, unknown>), stateNotices };
+      }
       // Degraded gist mode is surfaced IN the response (#1415), not just on
       // stderr — the consuming agent must see that this mutation/read ran
       // against local-only state. The cause snapshot from THIS call's init
@@ -416,7 +430,7 @@ function wrapTool<A>(
             // first-creation migration DOES carry local state into the new
             // Gist — only an upgrade against an existing Gist strands them.
             gistRecoveryNotice:
-              'Gist persistence recovered. Changes made while degraded were saved locally and may NOT have been merged into the Gist; review local state if anything looks missing.',
+              'Gist persistence recovered. Exclusions, dismissals and shelves changed while degraded were merged into the Gist; other changes were not, see stateNotices for where the local copy was kept.',
           });
         }
       }
@@ -956,7 +970,7 @@ export function registerTools(server: McpServer): void {
       inputSchema: z.object({}),
       annotations: { readOnlyHint: false, destructiveHint: false },
     },
-    wrapTool(runStartup),
+    wrapTool(runStartup, { clearsStateNotices: true }),
   );
 
   // The `shelve`/`unshelve` tool aliases were retired in #1466 — they

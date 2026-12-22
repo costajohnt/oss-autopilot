@@ -12,8 +12,9 @@
  *     Gists for a private one with description `oss-autopilot-state`
  *  4. If found via search, store the ID locally and fetch it
  *  5. Only when the search ran to the end of the list (a page with no
- *     `rel="next"` link) and found nothing, create a new private Gist with seed
- *     files and store the ID. A failed search degrades to the local cache; an
+ *     `rel="next"` link) and found nothing, create a new private Gist, seeded
+ *     from this machine's newest local copy when it has one (#2158), and store
+ *     the ID. A failed search degrades to the local cache; an
  *     unfinished or ambiguous one (list longer than the search window, or only
  *     a public match) throws
  *     {@link GistDiscoveryError}. Neither creates a Gist (#1926).
@@ -55,17 +56,26 @@
 import * as fs from 'node:fs';
 import { AgentState } from './types.js';
 import { AgentStateSchema, NEWER_WRITER_HINT, unknownStateKeys } from './state-schema.js';
-import { preserveRejected } from './stale-data.js';
 import { serializeState } from './state-prune.js';
 import {
   assertNotNewerVersion,
   atomicWriteFileSync,
   createFreshState,
-  migrateV1ToV2,
-  migrateV2ToV3,
-  migrateV3ToV4,
+  migrateState,
   warnMalformedWorkClaims,
 } from './state-persistence.js';
+import { mergeLocalChoices } from './gist-adoption.js';
+import {
+  combineCopies,
+  createGistModeState,
+  inGistMode,
+  preserveRejectedGistContent,
+  readOfflineState,
+  readStateCache,
+  readUnsyncedState,
+  saveUnsyncedState,
+  setAsideUnsyncedState,
+} from './state-copies.js';
 import { getGistIdPath, getStateCachePath } from './paths.js';
 import { debug, warn } from './logger.js';
 import {
@@ -95,22 +105,27 @@ function extractEtag(headers: Record<string, string | undefined> | undefined): s
 }
 
 /**
- * Preserve corrupt Gist content for user recovery. Returns the path written,
- * or null if the preservation itself failed (logged at warn). Shares
- * {@link preserveRejected} with the local-state path.
- *
- * See {@link GistCorruptError} and issue #1201.
+ * `stateFile` when the machine ran on it until now: never synced, or saved
+ * after the last sync. Null when the cache is newer: `state.json` is then a
+ * leftover, and choices the user has undone since must not come back from it.
  */
-function preserveRejectedGistContent(raw: string, gistId: string): string | null {
-  try {
-    return preserveRejected(getStateCachePath(), { content: raw });
-  } catch (err) {
-    warn(
-      MODULE,
-      `Could not preserve rejected Gist content for ${gistId}: ${err instanceof Error ? err.message : String(err)}`,
-    );
-    return null;
-  }
+function liveStateFile(stateFile: AgentState, cached: AgentState | null): AgentState | null {
+  return cached === null || stateFile.lastRunAt > cached.lastRunAt ? stateFile : null;
+}
+
+function syncingAgain(gistId: string): string {
+  return `This machine syncs with the state Gist ${gistId} again; settings and history come from it.`;
+}
+
+/** The notice for a state Gist that is gone and was created again (#2158). */
+function recreatedNotice(goneId: string, newId: string, isSeeded: boolean): string {
+  const content = isSeeded
+    ? "It was filled from this machine's newest local copy."
+    : 'This machine had no usable local copy, so it starts empty.';
+  return (
+    `The state Gist ${goneId} no longer exists, so a new one (${newId}) was created. ${content} ` +
+    'Per-repo guidelines and the overnight report were stored only in the deleted Gist.'
+  );
 }
 
 /** Well-known Gist description used for search-based discovery. */
@@ -126,6 +141,16 @@ export interface BootstrapResult {
   created: boolean;
   /** True when state was loaded from local cache due to API failure. */
   degraded?: boolean;
+  /** Degraded with nothing to load: `state` is a blank placeholder that must not be saved over anything. */
+  hasNoLocalCopy?: boolean;
+  /**
+   * `state` holds local choices the Gist does not have yet: the `lastRunAt` of
+   * the unsynced copy they came from, for {@link setAsideUnsyncedState} once a
+   * later push has carried them.
+   */
+  pendingMerge?: string;
+  /** What the user must be told: the Gist was replaced (#2158), or local choices were merged into it (#2157). */
+  notice?: string;
 }
 
 /**
@@ -254,6 +279,7 @@ export class GistStateStore {
    * populate the in-memory cache, and write the local cache file.
    */
   async bootstrap(): Promise<BootstrapResult> {
+    let goneId: string | null = null;
     try {
       await this.checkGistScope();
 
@@ -264,7 +290,7 @@ export class GistStateStore {
         try {
           this.gistId = localId;
           const state = await this.fetchAndCache(localId);
-          return { gistId: localId, state, created: false };
+          return await this.takeIn(localId, state, readUnsyncedState(), syncingAgain(localId));
         } catch (err) {
           // Only a 404 (the saved Gist is gone) falls through to search.
           // Anything else goes to the outer catch: corrupt, permission and
@@ -273,6 +299,7 @@ export class GistStateStore {
           // creating a Gist and overwriting the saved ID (#1926).
           if (getHttpStatusCode(err) !== 404) throw err;
           this.gistId = null;
+          goneId = localId;
           warn(MODULE, `Saved Gist ${localId} no longer exists, searching for the state Gist`, err);
         }
       }
@@ -281,17 +308,25 @@ export class GistStateStore {
       const foundId = await this.searchForGist();
       if (foundId) {
         debug(MODULE, `Found Gist via search: ${foundId}`);
-        this.gistId = foundId;
-        this.writeLocalGistId(foundId);
-        const state = await this.fetchAndCache(foundId);
-        return { gistId: foundId, state, created: false };
+        // The cache came from the Gist that is gone, so this one may lack what it holds.
+        const local = goneId === null ? readUnsyncedState() : readOfflineState();
+        return await this.switchToFoundGist(foundId, goneId, local);
       }
 
-      // Step 3: Create a new Gist
+      // Step 3: Create a new Gist, from this machine's copy when there is one:
+      // with the Gist gone that is the newest, and creating writes over it (#2158).
       debug(MODULE, 'No existing Gist found, creating new one');
-      const { id, state } = await this.createGist();
+      const held = readUnsyncedState();
+      const seed = combineCopies(readStateCache(), held);
+      const { id, state } = seed ? await this.createGistFromState(inGistMode(seed)) : await this.createGist();
       this.writeLocalGistId(id);
-      return { gistId: id, state, created: true };
+      setAsideUnsyncedState(held?.lastRunAt);
+      return {
+        gistId: id,
+        state,
+        created: true,
+        ...(goneId !== null && { notice: recreatedNotice(goneId, id, seed !== null) }),
+      };
     } catch (err) {
       // Configuration errors (GistPermissionError, GistCorruptError) and rate
       // limits must surface, not degrade (#1367). A corrupt Gist especially:
@@ -310,75 +345,109 @@ export class GistStateStore {
       this.lastFetchedEtag = null;
       warn(MODULE, 'Gist bootstrap failed, entering degraded mode', err);
 
-      // Try reading from local cache file
-      const cachePath = getStateCachePath();
-      let cacheRaw: string | null = null;
-      try {
-        if (fs.existsSync(cachePath)) {
-          cacheRaw = fs.readFileSync(cachePath, 'utf8');
-          let obj: unknown = JSON.parse(cacheRaw);
-          assertNotNewerVersion(obj, 'local state cache');
-
-          // Chain migrations
-          if (typeof obj === 'object' && obj !== null) {
-            const record = obj as Record<string, unknown>;
-            if (record.version === 1) obj = migrateV1ToV2(record);
-            if ((obj as Record<string, unknown>).version === 2) obj = migrateV2ToV3(obj as Record<string, unknown>);
-            if ((obj as Record<string, unknown>).version === 3) obj = migrateV3ToV4(obj as Record<string, unknown>);
-          }
-
-          const cachedState = AgentStateSchema.parse(obj);
-          warnMalformedWorkClaims(obj, cachedState, 'Local state cache');
-          debug(MODULE, 'Loaded state from local cache in degraded mode');
-          return { gistId: '', state: cachedState, created: false, degraded: true };
-        }
-      } catch (cacheErr) {
-        if (cacheErr instanceof NewerStateVersionError) throw cacheErr;
-        // Promote to warn (#1201) and preserve corrupt cache so fresh-state
-        // fallback doesn't silently destroy recoverable data on next push.
-        if (cacheRaw) {
-          const rejectedPath = preserveRejectedGistContent(cacheRaw, 'local-cache');
-          warn(
-            MODULE,
-            `Local state cache failed to parse in degraded mode: ${cacheErr instanceof Error ? cacheErr.message : String(cacheErr)}. ` +
-              `Corrupt cache preserved at: ${rejectedPath ?? '(could not preserve)'}`,
-          );
-        } else {
-          warn(
-            MODULE,
-            `Failed to read local cache in degraded mode: ${cacheErr instanceof Error ? cacheErr.message : String(cacheErr)}`,
-          );
-        }
+      const cached = readOfflineState();
+      if (cached) {
+        debug(MODULE, 'Loaded state from local cache in degraded mode');
+        return { gistId: '', state: cached, created: false, degraded: true };
       }
 
       // No cache either — return fresh state in degraded mode
       debug(MODULE, 'No local cache found, returning fresh state in degraded mode');
-      return { gistId: '', state: createFreshState(), created: false, degraded: true };
+      return { gistId: '', state: createGistModeState(), created: false, degraded: true, hasNoLocalCopy: true };
     }
   }
 
   /**
+   * Use the Gist the search found, taking in `local` (this machine's copy, or
+   * null when it has nothing the Gist may lack). `goneId` is the saved Gist it
+   * replaces, when that one was deleted (#2158).
+   */
+  private async switchToFoundGist(
+    foundId: string,
+    goneId: string | null,
+    local: AgentState | null,
+  ): Promise<BootstrapResult> {
+    // Before the fetch, which writes over the cache. A failure here ends in degraded mode with both copies intact.
+    if (local) saveUnsyncedState(local, local.lastRunAt);
+    this.gistId = foundId;
+    const gistState = await this.fetchAndCache(foundId);
+    this.writeLocalGistId(foundId);
+    const reason =
+      goneId === null
+        ? `This machine now uses the existing state Gist ${foundId}; settings and history come from it.`
+        : `The state Gist ${goneId} no longer exists; this machine now uses ${foundId}, found by its description.`;
+    return this.takeIn(foundId, gistState, local, reason);
+  }
+
+  /**
+   * Finish connecting to a Gist just fetched. `local` is what the unsynced
+   * file holds: its exclusions, blocklist, dismissals and shelves are merged
+   * in and pushed (#2157). Only then is the file set aside, so a failed push
+   * is retried by the next sync, in this process or a later one.
+   */
+  private async takeIn(
+    gistId: string,
+    gistState: AgentState,
+    local: AgentState | null,
+    reason: string,
+  ): Promise<BootstrapResult> {
+    if (local === null) return { gistId, state: gistState, created: false };
+    const { added, state } = mergeLocalChoices(gistState, local);
+    const isPushed = added.length === 0 || (await this.didPushState(state));
+    const merged = added.length > 0 ? ` Added from this machine: ${added.join('; ')}.` : '';
+    let rest = ' They could not be saved to the Gist yet; the next sync tries again.';
+    if (isPushed) {
+      const keptPath = setAsideUnsyncedState(local.lastRunAt);
+      rest = keptPath ? ` Anything else changed on this machine was not merged; its copy was kept at ${keptPath}.` : '';
+    }
+    const pending = isPushed ? {} : { pendingMerge: local.lastRunAt };
+    return { gistId, state, created: false, ...pending, notice: `${reason}${merged}${rest}` };
+  }
+
+  /** Push merged state; on failure leave it in the cache, which then still holds this machine's exclusions. */
+  private async didPushState(state: AgentState): Promise<boolean> {
+    this.setState(serializeState(state));
+    try {
+      if (await this.push()) return true;
+    } catch (err) {
+      warn(MODULE, `Could not push this machine's exclusions and dismissals to the Gist: ${errorMessage(err)}`);
+    }
+    this.writeLocalStateCache(state);
+    return false;
+  }
+
+  /**
    * Bootstrap with migration from an existing local state.
-   * If a Gist already exists (found via local ID or search), uses it — no migration needed.
-   * If no Gist exists, creates one seeded with the provided existingState instead of a fresh state.
+   * If a Gist already exists (found via local ID or search), uses it, and takes in this machine's
+   * exclusions and dismissals when its state.json was the live copy until now (#2157).
+   * If no Gist exists, creates one seeded with this machine's newest copy (#2158).
    * @returns BootstrapResult extended with `migrated: true` if a new Gist was created from local state
    */
   async bootstrapWithMigration(existingState: AgentState): Promise<BootstrapResult & { migrated: boolean }> {
+    let goneId: string | null = null;
     try {
       await this.checkGistScope();
+
+      // Read before any fetch writes over it.
+      const cached = readStateCache();
+      const unsynced = readUnsyncedState();
+      const live = liveStateFile(existingState, cached);
 
       // Step 1: Try loading Gist ID from local file
       const localId = this.readLocalGistId();
       if (localId) {
         debug(MODULE, `bootstrapWithMigration: found local Gist ID: ${localId}`);
         try {
+          const local = combineCopies(live, unsynced);
+          if (local) saveUnsyncedState(local, local.lastRunAt);
           this.gistId = localId;
           const state = await this.fetchAndCache(localId);
-          return { gistId: localId, state, created: false, migrated: false };
+          return { ...(await this.takeIn(localId, state, local, syncingAgain(localId))), migrated: false };
         } catch (err) {
           // See bootstrap(): only a 404 falls through to search (#1367, #1926).
           if (getHttpStatusCode(err) !== 404) throw err;
           this.gistId = null;
+          goneId = localId;
           warn(MODULE, `bootstrapWithMigration: saved Gist ${localId} no longer exists, searching`, err);
         }
       }
@@ -387,17 +456,24 @@ export class GistStateStore {
       const foundId = await this.searchForGist();
       if (foundId) {
         debug(MODULE, `bootstrapWithMigration: found Gist via search: ${foundId}`);
-        this.gistId = foundId;
-        this.writeLocalGistId(foundId);
-        const state = await this.fetchAndCache(foundId);
-        return { gistId: foundId, state, created: false, migrated: false };
+        // The cache came from the Gist that is gone, so this one may lack what it holds.
+        const local = combineCopies(live, unsynced, goneId === null ? null : cached);
+        return { ...(await this.switchToFoundGist(foundId, goneId, local)), migrated: false };
       }
 
-      // Step 3: No existing Gist found — create one seeded with the provided state
+      // Step 3: No existing Gist found — create one seeded with this machine's newest copy
       debug(MODULE, 'bootstrapWithMigration: no existing Gist found, creating one seeded with local state');
-      const { id, state } = await this.createGistFromState(existingState);
+      const seed = combineCopies(live, unsynced, cached && inGistMode(cached)) ?? existingState;
+      const { id, state } = await this.createGistFromState(seed);
       this.writeLocalGistId(id);
-      return { gistId: id, state, created: true, migrated: true };
+      setAsideUnsyncedState(unsynced?.lastRunAt);
+      return {
+        gistId: id,
+        state,
+        created: true,
+        migrated: true,
+        ...(goneId !== null && { notice: recreatedNotice(goneId, id, true) }),
+      };
     } catch (err) {
       // Same surfacing contract as bootstrap() (#1367): configuration errors
       // and rate limits rethrow; only genuine API unavailability degrades.
@@ -409,49 +485,9 @@ export class GistStateStore {
       this.gistId = null;
       this.lastFetchedEtag = null;
       warn(MODULE, 'bootstrapWithMigration: Gist bootstrap failed, entering degraded mode', err);
-
-      // Try reading from local cache file
-      const cachePath = getStateCachePath();
-      let cacheRaw: string | null = null;
-      try {
-        if (fs.existsSync(cachePath)) {
-          cacheRaw = fs.readFileSync(cachePath, 'utf8');
-          let obj: unknown = JSON.parse(cacheRaw);
-          assertNotNewerVersion(obj, 'local state cache');
-
-          // Chain migrations
-          if (typeof obj === 'object' && obj !== null) {
-            const record = obj as Record<string, unknown>;
-            if (record.version === 1) obj = migrateV1ToV2(record);
-            if ((obj as Record<string, unknown>).version === 2) obj = migrateV2ToV3(obj as Record<string, unknown>);
-            if ((obj as Record<string, unknown>).version === 3) obj = migrateV3ToV4(obj as Record<string, unknown>);
-          }
-
-          const cachedState = AgentStateSchema.parse(obj);
-          warnMalformedWorkClaims(obj, cachedState, 'Local state cache');
-          debug(MODULE, 'bootstrapWithMigration: loaded state from local cache in degraded mode');
-          return { gistId: '', state: cachedState, created: false, degraded: true, migrated: false };
-        }
-      } catch (cacheErr) {
-        if (cacheErr instanceof NewerStateVersionError) throw cacheErr;
-        if (cacheRaw) {
-          const rejectedPath = preserveRejectedGistContent(cacheRaw, 'local-cache');
-          warn(
-            MODULE,
-            `bootstrapWithMigration: local cache failed to parse: ${cacheErr instanceof Error ? cacheErr.message : String(cacheErr)}. ` +
-              `Corrupt cache preserved at: ${rejectedPath ?? '(could not preserve)'}`,
-          );
-        } else {
-          warn(
-            MODULE,
-            `bootstrapWithMigration: failed to read local cache: ${cacheErr instanceof Error ? cacheErr.message : String(cacheErr)}`,
-          );
-        }
-      }
-
-      // No cache either — use the provided existingState in degraded mode
-      debug(MODULE, 'bootstrapWithMigration: no local cache found, returning existing state in degraded mode');
-      return { gistId: '', state: existingState, created: false, degraded: true, migrated: false };
+      const offline = readOfflineState();
+      const state = combineCopies(liveStateFile(existingState, offline), offline) ?? existingState;
+      return { gistId: '', state, created: false, degraded: true, migrated: false };
     }
   }
 
@@ -894,16 +930,9 @@ export class GistStateStore {
     }
 
     try {
-      let obj: unknown = JSON.parse(raw);
-      assertNotNewerVersion(obj, 'Gist state');
-
-      // Chain migrations using shared helpers from state-persistence
-      if (typeof obj === 'object' && obj !== null) {
-        const record = obj as Record<string, unknown>;
-        if (record.version === 1) obj = migrateV1ToV2(record);
-        if ((obj as Record<string, unknown>).version === 2) obj = migrateV2ToV3(obj as Record<string, unknown>);
-        if ((obj as Record<string, unknown>).version === 3) obj = migrateV3ToV4(obj as Record<string, unknown>);
-      }
+      const parsed: unknown = JSON.parse(raw);
+      assertNotNewerVersion(parsed, 'Gist state');
+      const obj = migrateState(parsed);
 
       const newer = unknownStateKeys(obj);
       if (newer.length > 0) warn(MODULE, `Gist state (fields: ${newer.join(', ')}) ${NEWER_WRITER_HINT}`);
@@ -988,7 +1017,7 @@ export class GistStateStore {
    * Create a new private Gist with seed files and store it in memory.
    */
   private async createGist(): Promise<{ id: string; state: AgentState }> {
-    const freshState = createFreshState();
+    const freshState = createGistModeState();
     const stateContent = serializeState(freshState);
 
     const { data } = await this.octokit.gists.create({
@@ -1076,7 +1105,7 @@ export class GistStateStore {
   private writeLocalStateCache(state: AgentState): void {
     try {
       const cachePath = getStateCachePath();
-      atomicWriteFileSync(cachePath, serializeState(state), 0o600);
+      atomicWriteFileSync(cachePath, serializeState(inGistMode(state)), 0o600);
       debug(MODULE, `Wrote state cache to ${cachePath}`);
     } catch (err) {
       warn(MODULE, `Failed to write local state cache: ${err}`);

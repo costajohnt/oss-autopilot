@@ -135,6 +135,11 @@ function failAllGistCalls(octokit: MockOctokit): void {
   octokit.gists.create.mockRejectedValue(new Error('Network error'));
 }
 
+/** A state.json left behind when the machine switched to the Gist: older than any cache. */
+function olderLocalState() {
+  return { ...createFreshState(), lastRunAt: '2024-01-01T00:00:00.000Z' };
+}
+
 /** Names of the `.rejected-<ts>` copies preserved in `dir`. */
 function rejectedFilesIn(dir: string): string[] {
   return fs.readdirSync(dir).filter((name) => name.includes('.rejected-'));
@@ -1994,7 +1999,7 @@ describe('GistStateStore', () => {
         failAllGistCalls(octokit);
         const store = new GistStateStore(octokit);
 
-        const result = await store[method](createFreshState());
+        const result = await store[method](olderLocalState());
 
         expect(result.degraded).toBe(true);
         expect(result.state.version).toBe(4);
@@ -2010,7 +2015,7 @@ describe('GistStateStore', () => {
         failAllGistCalls(octokit);
         const store = new GistStateStore(octokit);
 
-        const result = await store[method](createFreshState());
+        const result = await store[method](olderLocalState());
 
         expect(result.degraded).toBe(true);
         expect(result.state.version).toBe(4);

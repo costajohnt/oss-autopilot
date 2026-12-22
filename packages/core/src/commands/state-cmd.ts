@@ -6,7 +6,9 @@
 import * as fs from 'node:fs';
 import { getStateManager, resetStateManager } from '../core/state.js';
 import { atomicWriteFileSync } from '../core/state-persistence.js';
-import { getStatePath, getGistIdPath } from '../core/paths.js';
+import { ConfigurationError, errorMessage } from '../core/errors.js';
+import { readUnsyncedState, setAsideUnsyncedState } from '../core/state-copies.js';
+import { getStatePath, getGistIdPath, getStateCachePath } from '../core/paths.js';
 import { parseGitHubUrl } from '../core/urls.js';
 import { warn } from '../core/logger.js';
 
@@ -38,6 +40,8 @@ export interface StateUnlinkOutput {
   unlinked: boolean;
   localStatePath: string;
   previousGistId: string | null;
+  /** Set when the Gist could not be read, so an older local copy was exported. */
+  warning?: string;
 }
 
 // eslint-disable-next-line @typescript-eslint/require-await -- async keeps the Promise-returning contract callers rely on; the body has no await yet
@@ -77,6 +81,13 @@ function collectInvalidUrlEntries(sm: ReturnType<typeof getStateManager>): Inval
 export async function runStateSync(): Promise<StateSyncOutput> {
   const sm = getStateManager();
   if (!sm.isGistMode()) {
+    // `state` runs without a token (#2157), so "nothing to sync" has to be told apart from "could not sync".
+    if (sm.getState().config.persistence === 'gist') {
+      throw new ConfigurationError(
+        'Gist sync is on, but this run could not use the Gist, so nothing was pushed. ' +
+          'Check that a GitHub token with the gist scope is available, then retry.',
+      );
+    }
     return { pushed: false, gistId: null };
   }
   const pushed = await sm.checkpoint();
@@ -97,6 +108,18 @@ export async function runStateUnlink(): Promise<StateUnlinkOutput> {
     await sm.refreshFromGist();
   }
 
+  // The state held here is blank, so exporting it would end Gist mode with
+  // empty settings and forget the Gist that still has the real ones (#2157).
+  if (sm.isMissingLocalCopy() || (previousGistId !== null && sm.getLoadRecovery()?.source === 'fresh')) {
+    throw new ConfigurationError(
+      'Refusing to unlink: the Gist cannot be read right now and this machine has no readable copy of its state ' +
+        '(state-cache.json), so there is nothing to switch to. Nothing was changed. Retry once the Gist is reachable. ' +
+        'To start over with empty state instead, delete the gist-id and state-cache.json files in ~/.oss-autopilot.',
+    );
+  }
+
+  const isStale = sm.isGistDegraded() || sm.getStateStaleness() !== null;
+
   // Write current state to local state.json with persistence set to local
   const localState = JSON.parse(JSON.stringify(sm.getState()));
   delete localState.gistId;
@@ -113,6 +136,17 @@ export async function runStateUnlink(): Promise<StateUnlinkOutput> {
     warn(MODULE, `Failed to remove gist-id file: ${err}`);
   }
 
+  // The export has its choices; left in place, a later re-link would merge them again.
+  setAsideUnsyncedState(readUnsyncedState()?.lastRunAt);
+
+  // Out of the way, not deleted: a cache left in place marks this as a Gist machine.
+  const cachePath = getStateCachePath();
+  try {
+    if (fs.existsSync(cachePath)) fs.renameSync(cachePath, `${cachePath}.unlinked`);
+  } catch (err) {
+    warn(MODULE, `Failed to move the Gist state cache aside: ${errorMessage(err)}`);
+  }
+
   // Do NOT delete the remote Gist — the user may want it as a backup
 
   // Reset the singleton so subsequent calls in this process use local mode
@@ -122,5 +156,10 @@ export async function runStateUnlink(): Promise<StateUnlinkOutput> {
     unlinked: true,
     localStatePath: statePath,
     previousGistId,
+    ...(isStale && {
+      warning:
+        `The Gist could not be read, so this is the copy this machine saved last (${state.lastRunAt}). ` +
+        'Changes other machines made since are only in the Gist, which was not deleted.',
+    }),
   };
 }

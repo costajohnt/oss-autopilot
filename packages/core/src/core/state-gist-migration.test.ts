@@ -16,7 +16,7 @@
  *    is missing — e.g. installs migrated before the cache write existed),
  *  - a genuinely fresh install (no artifacts at all) still reads local-mode,
  *  - an explicit non-gist config in the cache wins over a stray gist-id file,
- *  - an unreadable cache reports state-unreadable, not a local-mode choice.
+ *  - a damaged cache still reads as gist mode: only gist mode writes it.
  */
 
 import { vi, describe, it, expect, beforeEach, afterEach } from 'vitest';
@@ -44,8 +44,6 @@ vi.mock('./paths.js', async (importOriginal) => {
       if (!fs.existsSync(backupDir)) fs.mkdirSync(backupDir, { recursive: true, mode: 0o700 });
       return backupDir;
     },
-    getLegacyStatePath: () => path.join(mockTmpDir, 'legacy-data', 'state.json'),
-    getLegacyBackupDir: () => path.join(mockTmpDir, 'legacy-data', 'backups'),
   };
 });
 
@@ -129,8 +127,8 @@ describe('post-migration persistence detection (#1438)', () => {
     await expect(ensureGistPersistence(null)).resolves.toBe('local-mode');
   });
 
-  it('reports state-unreadable, not local-mode, when the cache cannot be parsed', async () => {
+  it('reads a cache that cannot be parsed as gist mode, so the next bootstrap repairs it (#2155)', async () => {
     fs.writeFileSync(path.join(mockTmpDir, 'state-cache.json'), '{not json', 'utf8');
-    await expect(ensureGistPersistence(null)).resolves.toBe('state-unreadable');
+    await expect(ensureGistPersistence(null)).resolves.toBe('no-token');
   });
 });

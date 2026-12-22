@@ -629,8 +629,8 @@ describe('batch and auto-save', () => {
 
     // save() is in the try block, so it's skipped on throw — partial state not persisted
     expect(saveSpy).not.toHaveBeenCalled();
-    // In-memory state IS mutated (mutations happened before throw)
-    expect(sm.getState().config.githubUsername).toBe('dave');
+    // Undone in memory too: the next save would write it (#2159).
+    expect(sm.getState().config.githubUsername).toBe('');
     saveSpy.mockRestore();
   });
 
