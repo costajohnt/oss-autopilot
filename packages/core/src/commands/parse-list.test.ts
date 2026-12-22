@@ -1099,9 +1099,8 @@ describe('pruneIssueList — frontmatter (#2138)', () => {
     expect(pruneIssueList(content).pruned).toBe(content);
   });
 
-  it('still drops a standalone --- in the body, and an opening fence that is never closed', () => {
-    expect(pruneIssueList(`---\ntitle: x\n---\n${body}---\n`).pruned).toBe(`---\ntitle: x\n---\n${body}`);
-    expect(pruneIssueList(`---\n${body}`).pruned).toBe(body);
+  it.each([`---\ntitle: x\n---\n${body}---\n`, `---\n${body}`])('keeps a --- that is only a rule in %j', (content) => {
+    expect(pruneIssueList(content)).toEqual({ pruned: content, removedCount: 0 });
   });
 
   it.each([
@@ -1109,8 +1108,8 @@ describe('pruneIssueList — frontmatter (#2138)', () => {
     ['a list entry with a URL', '- [#3](https://github.com/o/r/issues/3) — Active\n'],
     ['a numbered entry with a URL', '1. [#3](https://github.com/o/r/pull/3) — Active\n'],
   ])('reads a leading --- as a rule when %s comes before the next ---', (_name, section) => {
-    expect(pruneIssueList(`---\n${section}---\n${body}${struck}`)).toEqual({
-      pruned: section + body,
+    expect(pruneIssueList(`---\n${section}${struck}---\n${body}`)).toEqual({
+      pruned: `---\n${section}---\n${body}`,
       removedCount: 1,
     });
   });

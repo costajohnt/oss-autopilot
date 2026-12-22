@@ -17,7 +17,7 @@ import * as fs from 'node:fs';
 import * as path from 'node:path';
 import { errorMessage, ValidationError } from '../core/errors.js';
 import { canonicalGitHubUrl } from '../core/urls.js';
-import { ENTRY_LINE_RE, entryBlockEnd, lineMentionsUrl, splitListLines } from './curated-list.js';
+import { ENTRY_LINE_RE, entryBlockEnd, fencedLines, findEntries, splitListLines } from './curated-list.js';
 import { configuredIssueListPath } from './locate-issue-list.js';
 
 export type Tier = 'pursue' | 'maybe' | 'skip';
@@ -73,8 +73,9 @@ function parseLevel2Heading(line: string): string | undefined {
 }
 
 /** Identify which "## Pursue|Maybe|Skip" section a line index sits under, if any. */
-function tierForLine(lines: string[], lineIndex: number): string | undefined {
+function tierForLine(lines: string[], fenced: boolean[], lineIndex: number): string | undefined {
   for (let i = lineIndex - 1; i >= 0; i--) {
+    if (fenced[i]) continue;
     const heading = parseLevel2Heading(lines[i]);
     if (heading !== undefined) return heading;
     // A higher-level heading also resets — we don't reach back across `# Foo`.
@@ -83,27 +84,22 @@ function tierForLine(lines: string[], lineIndex: number): string | undefined {
   return undefined;
 }
 
-/** Locate every issue block (issue line + any sub-bullets) that mentions the URL. */
+/** Locate every issue block (issue line + any sub-bullets) of the URL. */
 function findIssueBlocks(lines: string[], issueUrl: string): IssueBlock[] {
-  const blocks: IssueBlock[] = [];
-  for (let i = 0; i < lines.length; i++) {
-    const line = lines[i];
-    // lineMentionsUrl (not a bare includes) so issues/1 can't match issues/10 (#1442).
-    if (!ENTRY_LINE_RE.test(line) || !lineMentionsUrl(line, issueUrl)) continue;
-
-    // Capture indented sub-bullets that follow this line.
-    const end = entryBlockEnd(lines, i);
-    blocks.push({ start: i, end, tier: tierForLine(lines, i) });
-    i = end - 1; // continue past the captured sub-bullets
-  }
-  return blocks;
+  const fenced = fencedLines(lines);
+  return findEntries(lines, fenced, issueUrl).map((start) => ({
+    start,
+    end: entryBlockEnd(lines, start),
+    tier: tierForLine(lines, fenced, start),
+  }));
 }
 
 /** Find the line index of the target tier's `## ...` header, or undefined if absent. */
 function findTierHeaderIndex(lines: string[], tier: Tier): number | undefined {
   const expected = TIER_HEADERS[tier].toLowerCase();
+  const fenced = fencedLines(lines);
   for (let i = 0; i < lines.length; i++) {
-    const heading = parseLevel2Heading(lines[i]);
+    const heading = fenced[i] ? undefined : parseLevel2Heading(lines[i]);
     if (heading !== undefined && `## ${heading}`.toLowerCase() === expected) {
       return i;
     }
@@ -202,6 +198,9 @@ export function moveIssueToTier(
   if (insertAt < lines.length && lines[insertAt].trim() === '') {
     insertAt += 1;
   }
+  // Indented lines that open the section would become notes of an entry put
+  // above them. Headings are not indented, so this stays in the section.
+  insertAt = Math.max(insertAt, entryBlockEnd(lines, headerIndex));
   // Don't cross into a different section.
   const sectionBoundary = findTierInsertionIndex(lines, headerIndex);
   if (insertAt > sectionBoundary) insertAt = sectionBoundary;
@@ -210,6 +209,9 @@ export function moveIssueToTier(
   for (const e of extracted) {
     flattened.push(...e.lines);
   }
+  // Markdown would run a paragraph right below on from the entry's last line.
+  const below = lines.at(insertAt) ?? '';
+  if (below.trim() !== '' && !ENTRY_LINE_RE.test(below) && !below.startsWith('#')) flattened.push('');
   lines.splice(insertAt, 0, ...flattened);
 
   // Report fromTier as the original tier of the first match. (Multi-match

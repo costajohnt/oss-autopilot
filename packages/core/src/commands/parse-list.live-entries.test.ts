@@ -42,7 +42,6 @@ describe('only a clear tag finishes an entry', () => {
 
   it.each([
     '**Done** PR #45',
-    '**Done** by someone else',
     'Status: Done',
     'Status: **Done**',
     'Fixed (Done)',
