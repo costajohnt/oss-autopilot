@@ -266,6 +266,7 @@ describe('StateManager.renameRepo', () => {
     (manager as unknown as { gistStore: unknown }).gistStore = {
       getDocument: (name: string) => files.get(name) ?? null,
       setDocument: (name: string, content: string) => files.set(name, content),
+      listDocuments: (prefix: string) => [...files.keys()].filter((name) => name.startsWith(prefix)),
     };
     manager.markGuidelinesReviewed(NEW, 'stale', T1);
     manager.markGuidelinesReviewed(OLD, 'hash', T1);
