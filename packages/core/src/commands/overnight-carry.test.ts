@@ -36,7 +36,13 @@ import { executeDailyCheck } from './daily.js';
 import { referencedRepos } from './fork-prune.js';
 import { MAX_CARRIED_HANDOFF } from './overnight-carry.js';
 import { GIT_TIMEOUT_MS, git } from './overnight-git.js';
-import { HANDOFF_ENV, HANDOFF_STATE, bundleFileFor, writeHandoffBundle } from './overnight-handoff.js';
+import {
+  HANDOFF_ENV,
+  HANDOFF_STATE,
+  bundleFileFor,
+  legacyBundleFileFor,
+  writeHandoffBundle,
+} from './overnight-handoff.js';
 import {
   mergePrepared,
   runOvernight,
@@ -160,9 +166,11 @@ describe('branches nobody pushed (#2177)', () => {
     expect(first.kept).toEqual([]);
     expect(first.notices).toEqual([
       expect.stringMatching(/^overnight\/1-a for .* no worktree was recorded/),
-      expect.stringMatching(/^overnight\/1-b for .* is not on this machine$/),
+      expect.stringMatching(/^overnight\/1-b for .* its worktree is not on this machine$/),
       expect.stringMatching(/^overnight\/deleted for .* the branch no longer exists in /),
     ]);
+    // The path came from the preparer's report, and the notice reaches the next unattended agent (#2177).
+    expect(first.notices[1]).not.toContain(removed.worktree);
     expect(first.report).toContain('- [overnight-carry] keep prepared branch: overnight/1-b for ');
 
     const again = await nextNight(first.held.last);
@@ -186,6 +194,26 @@ describe('branches nobody pushed (#2177)', () => {
     const pushed = { url: PR, branch: 'b', recordedAt: RECORDED_AT, pushedRef: 'prep/b' };
     const again = await nextNight({ ...held.last, reportPath, prepared: [pushed] });
     expect(again.kept).toEqual([pushed]);
+  });
+
+  it('free the list issue again when its branch was deleted here, and only then', async () => {
+    const deleted = { ...prepare('deleted', 'overnight/issue-2'), url: ISSUE, branch: 'overnight/given-up' };
+    // A worktree that is not here may be another machine's, or removed after a push by hand: no proof.
+    const missingIssue = 'https://github.com/o/b/issues/5';
+    const missing = { ...prepare('missing', 'overnight/issue-5'), url: missingIssue };
+    fs.rmSync(missing.worktree, { recursive: true });
+    const pushedIssue = 'https://github.com/o/b/issues/3';
+    const pushed = { ...prepare('pushed', 'overnight/issue-3'), url: pushedIssue, pushedRef: 'prep/overnight/issue-3' };
+    const attempts = [
+      { url: ISSUE, attemptedAt: RECORDED_AT, outcome: 'prepared' as const },
+      { url: missingIssue, attemptedAt: RECORDED_AT, outcome: 'prepared' as const },
+      { url: pushedIssue, attemptedAt: RECORDED_AT, outcome: 'prepared' as const },
+      { url: 'https://github.com/o/b/issues/4', attemptedAt: RECORDED_AT, outcome: 'blocked' as const },
+    ];
+    const previous = run({ prepared: [deleted, missing, pushed], implementAttempts: attempts });
+    const { held, kept } = await nextNight(previous);
+    expect(kept).toEqual([]);
+    expect(held.last.implementAttempts).toEqual(attempts.slice(1));
   });
 });
 
@@ -222,8 +250,42 @@ describe('branches nobody pushed, with a handoff (#2177)', () => {
     expect(kept).toEqual(many.slice(1));
     expect(notices).toEqual([
       expect.stringContaining('it could not be bundled again'),
-      expect.stringMatching(/pull\/0 is no longer tracked: only the newest 25 are handed over$/),
+      // The tick cannot see the pusher's pushes, so "dropped" is not "lost" (#2177).
+      expect.stringMatching(
+        /pull\/0 is no longer tracked: only the newest 25 are handed over; it may already be pushed$/,
+      ),
     ]);
+  });
+
+  it('rename a bundle written under the name of an earlier version instead of losing it', async () => {
+    const drop = useHandoff();
+    const bundled = prepare('upgraded', 'overnight/42-a');
+    writeHandoffBundle(drop, bundled.worktree, bundled);
+    // Before #2143 the bundle was named by branch alone, and the pusher's record has no worktree.
+    fs.renameSync(path.join(drop, bundleFileFor(bundled)), path.join(drop, legacyBundleFileFor(bundled.branch)));
+    const bundleOnly = { ...bundled, worktree: undefined };
+
+    const { kept, notices } = await nextNight(run({ prepared: [bundleOnly] }));
+
+    expect(kept).toEqual([bundleOnly]);
+    expect(notices).toEqual([]);
+    expect(fs.readdirSync(drop).filter((name) => name.endsWith('.bundle'))).toEqual([bundleFileFor(bundled)]);
+  });
+
+  it('bundle a worktree that is here again rather than trust a bundle under the earlier name', async () => {
+    const drop = useHandoff();
+    const mine = prepare('mine', 'overnight/42-a');
+    // The earlier name held no repository: before #2143 another repo's PR 42 could have written this file.
+    const other = prepare('other', 'overnight/42-a');
+    writeHandoffBundle(drop, other.worktree, other);
+    fs.renameSync(path.join(drop, bundleFileFor(other)), path.join(drop, legacyBundleFileFor(mine.branch)));
+
+    const { kept } = await nextNight(run({ prepared: [mine] }));
+
+    expect(kept).toEqual([mine]);
+    expect(fs.readdirSync(drop).filter((name) => name.endsWith('.bundle'))).toEqual([bundleFileFor(mine)]);
+    const heads = git(mine.worktree, ['bundle', 'list-heads', path.join(drop, bundleFileFor(mine))]).trim();
+    expect(heads).toBe(`${git(mine.worktree, ['rev-parse', 'HEAD']).trim()} refs/heads/${mine.branch}`);
   });
 });
 
@@ -303,9 +365,44 @@ describe('the published report after a Gist conflict (#2177)', () => {
   it('publish sends the file as it is now', async () => {
     const { held, tonight } = conflictWith(older());
     fs.appendFileSync(tonight.reportPath, '\n## Learnings\n\n- late line\n');
-    expect(await runOvernightPublish({ report: tonight.reportPath })).toEqual({ reportPath: tonight.reportPath });
+    const published = await runOvernightPublish({ report: tonight.reportPath, runAt: tonight.runAt });
+    expect(published).toEqual({ reportPath: tonight.reportPath });
     expect(held.last.runAt).toBe(tonight.runAt);
     expect(held.report).toContain('- late line');
+  });
+
+  it('overnight run adds what the refreshed record gained: a branch recorded elsewhere, and the push of a shared one', async () => {
+    const shared = prepare('shared', 'overnight/42-a');
+    const dropped = { ...prepare('dropped', 'overnight/42-b'), worktree: undefined };
+    const done = {
+      url: 'https://github.com/x/y/pull/2',
+      branch: 'again',
+      recordedAt: RECORDED_AT,
+      pushedRef: 'prep/again',
+    };
+    const elsewhere = { url: 'https://github.com/x/y/pull/1', branch: 'theirs', recordedAt: RECORDED_AT };
+    const attempt = { url: ISSUE, attemptedAt: '2020-01-02T01:00:00.000Z', outcome: 'blocked' as const };
+    const previous = run({ prepared: [shared, dropped, done] });
+    const held = useState(previous, true);
+    vi.mocked(maybeCheckpoint).mockImplementationOnce((_sm, _module, reapply) => {
+      // Since this machine last synced, push-prep elsewhere pushed `shared`, another tick recorded `elsewhere`,
+      // recorded `done` again with new commits, and marked a list issue blocked.
+      const pushed = { ...shared, worktree: undefined, pushedRef: 'prep/overnight/42-a' };
+      const redone = { url: done.url, branch: done.branch, recordedAt: '2020-01-02T00:00:00.000Z' };
+      held.last = { ...previous, prepared: [pushed, dropped, redone, elsewhere], implementAttempts: [attempt] };
+      reapply?.();
+      return Promise.resolve(null);
+    });
+
+    const out = await runOvernight();
+
+    expect(held.last.runAt).toBe(out.runAt);
+    // `dropped` was judged gone by this run and stays dropped, although the refreshed record still lists it.
+    const redone = { url: done.url, branch: done.branch, recordedAt: '2020-01-02T00:00:00.000Z' };
+    expect(held.last.prepared).toEqual([{ ...shared, pushedRef: 'prep/overnight/42-a' }, redone, elsewhere]);
+    expect(held.last.implementAttempts).toEqual([attempt]);
+    expect(fs.readFileSync(out.reportPath, 'utf8')).toContain('branch `theirs`');
+    expect(held.report).toBe(fs.readFileSync(out.reportPath, 'utf8'));
   });
 
   it('a newer run from another machine is added to, never replaced, and keeps its report', async () => {
@@ -329,6 +426,14 @@ describe('mergePrepared', () => {
     const ours = [entry('shared', 'x', 'pushed'), entry('again', 'x', 'stale'), entry('ours')];
     expect(mergePrepared(theirs, ours)).toEqual([ours[0], theirs[1], theirs[2], ours[2]]);
   });
+
+  it('keeps their pushed copy when ours only says why our push failed', () => {
+    const theirs = [{ ...entry('b'), pushedRef: 'prep/b', pushedAt: 'then' }];
+    const ours = [{ ...entry('b'), pushProblem: 'push failed: timed out' }];
+    expect(mergePrepared(theirs, ours)).toEqual(theirs);
+    // Ours still wins once it is the pushed one.
+    expect(mergePrepared(ours, theirs)).toEqual(theirs);
+  });
 });
 
 describe('overnight publish (#2177)', () => {
@@ -336,20 +441,25 @@ describe('overnight publish (#2177)', () => {
     const drop = useHandoff();
     const held = useState(run());
     fs.writeFileSync(held.last.reportPath, '# last night');
-    await expect(runOvernightPublish({ report: '/tonight.md' })).rejects.toThrow(/is not the run on record/);
+    const { reportPath, runAt } = held.last;
+    await expect(runOvernightPublish({ report: '/tonight.md', runAt })).rejects.toThrow(/is not the run on record/);
+    // Two machines with the same username file the same date under the same path (#2177).
+    const other = '2020-01-01T02:30:00.000Z';
+    await expect(runOvernightPublish({ report: reportPath, runAt: other })).rejects.toThrow(/is not the run on record/);
     expect(fs.readdirSync(drop)).toEqual([]);
   });
 
   it('fails when the report cannot be read', async () => {
     const held = useState(run());
-    await expect(runOvernightPublish({ report: held.last.reportPath })).rejects.toThrow(/ENOENT/);
+    const { reportPath, runAt } = held.last;
+    await expect(runOvernightPublish({ report: reportPath, runAt })).rejects.toThrow(/ENOENT/);
   });
 
   it('refreshes the report in the handoff directory', async () => {
     const drop = useHandoff();
     const { out } = await nextNight(run());
     fs.appendFileSync(out.reportPath, '\n## Blocked\n\n- late line\n');
-    await runOvernightPublish({ report: out.reportPath });
+    await runOvernightPublish({ report: out.reportPath, runAt: out.runAt });
     expect(fs.readFileSync(path.join(drop, 'report.md'), 'utf8')).toContain('- late line');
   });
 });

@@ -3316,12 +3316,13 @@ describe('overnight subcommands', () => {
   it('publish prints the report path and the gist warning, and --json emits the data', async () => {
     const data = { reportPath: '/r.md', gistSyncWarning: 'push failed' };
     mockRunOvernightPublish.mockResolvedValue(data);
-    await buildProgram('overnight').parseAsync(['node', 'cli', 'overnight', 'publish', '--report', '/r.md']);
-    expect(mockRunOvernightPublish).toHaveBeenCalledWith({ report: '/r.md' });
+    const args = ['node', 'cli', 'overnight', 'publish', '--report', '/r.md', '--run-at', '2026-09-22T09:30:00.000Z'];
+    await buildProgram('overnight').parseAsync(args);
+    expect(mockRunOvernightPublish).toHaveBeenCalledWith({ report: '/r.md', runAt: '2026-09-22T09:30:00.000Z' });
     expect(consoleLogSpy).toHaveBeenCalledWith('Published where configured: /r.md');
     expect(consoleLogSpy).toHaveBeenCalledWith('  Warning: push failed');
 
-    await buildProgram('overnight').parseAsync(['node', 'cli', 'overnight', 'publish', '--report', '/r.md', '--json']);
+    await buildProgram('overnight').parseAsync([...args, '--json']);
     expect(mockOutputJson).toHaveBeenCalledWith(data);
   });
 

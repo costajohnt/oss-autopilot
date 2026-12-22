@@ -37,6 +37,7 @@ import {
   runOvernightPushPrep,
 } from './overnight-push-prep.js';
 import type { OvernightPrepared, OvernightRecord } from '../core/types.js';
+import { ConcurrencyError } from '../core/errors.js';
 import { OvernightPreparedSchema } from '../core/state-schema.js';
 
 const mockExecFileSync = vi.mocked(execFileSync);
@@ -53,9 +54,13 @@ function fakeStateManager(initial: OvernightRecord | undefined, githubUsername =
     setLastOvernight: vi.fn((r: OvernightRecord) => {
       last = r;
     }),
+    reloadIfChanged: vi.fn(() => false),
     getState: () => ({ config: { githubUsername } }),
     isGistMode: () => false,
-  } as unknown as ReturnType<typeof getStateManager> & { setLastOvernight: ReturnType<typeof vi.fn> };
+  } as unknown as ReturnType<typeof getStateManager> & {
+    setLastOvernight: ReturnType<typeof vi.fn>;
+    reloadIfChanged: ReturnType<typeof vi.fn>;
+  };
 }
 
 /** The PR's head repository as the API names it: the login's fork, which is where the push must go (#1937). */
@@ -732,6 +737,30 @@ describe('runOvernightPushPrep', () => {
 
     await expect(runOvernightPushPrep({ dryRun: false })).rejects.toThrow(/too many/);
     expect(pushCalls()).toHaveLength(0);
+  });
+
+  it('reloads state before recording, so a save by another process during the pushes loses nothing (#2177)', async () => {
+    const sm = fakeStateManager(record([entry()]));
+    const save = sm.setLastOvernight.getMockImplementation() as (r: OvernightRecord) => void;
+    // Another process wrote state.json while the push ran: until a reload, the next save is refused.
+    let isStale = true;
+    sm.reloadIfChanged.mockImplementation(() => {
+      const wasStale = isStale;
+      isStale = false;
+      return wasStale;
+    });
+    sm.setLastOvernight.mockImplementation((r: OvernightRecord) => {
+      if (isStale) throw new ConcurrencyError(1, 2);
+      save(r);
+    });
+    mockGetStateManager.mockReturnValue(sm);
+    fakeOctokit();
+    fakeGit(forkRemotes);
+
+    const out = await runOvernightPushPrep({ dryRun: false });
+
+    expect(out.pushed).toBe(1);
+    expect(sm.getLastOvernight()!.prepared[0].pushedRef).toBe('prep/overnight/42-2026-09-18');
   });
 
   it('a report that cannot be rewritten is a warning: state is saved and the Gist is still checkpointed', async () => {

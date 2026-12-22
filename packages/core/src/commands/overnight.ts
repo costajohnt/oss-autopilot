@@ -42,6 +42,7 @@ import type { DailyOutput, DailyWarning, PendingLearnings } from '../formatters/
 import type { AttentionSummary } from '../core/pr-attention.js';
 import { executeDailyCheck } from './daily.js';
 import { carryOver } from './overnight-carry.js';
+import { isPreparerWorktree, worktreesRoot } from './overnight-git.js';
 import {
   exportHandoff,
   handoffDir,
@@ -326,6 +327,33 @@ export function writePreparedSection(
   return { reportRecreated: !reportExists };
 }
 
+/** The sections `/oss-overnight` appends to the report file after the run wrote it (commands/oss-overnight.md). */
+const APPENDED_HEADINGS = ['## Blocked', '## Learnings'];
+
+/** Pure: one `## ` section of a report, heading included, up to the next one; null when absent. */
+function sectionOf(report: string, heading: string): string | null {
+  const lines = report.split('\n');
+  const start = lines.indexOf(heading);
+  if (start === -1) return null;
+  const next = lines.findIndex((line, i) => i > start && line.startsWith('## '));
+  return lines
+    .slice(start, next === -1 ? lines.length : next)
+    .join('\n')
+    .trimEnd();
+}
+
+/**
+ * Pure: `report` plus the Blocked and Learnings sections of `earlier`, the
+ * report a run on the same date wrote (#2177). The command appended them to
+ * that file after its run, so the file this run writes would lose them.
+ */
+export function keepAppendedSections(report: string, earlier: string): string {
+  const kept = APPENDED_HEADINGS.filter((heading) => sectionOf(report, heading) === null)
+    .map((heading) => sectionOf(earlier, heading))
+    .filter((section): section is string => section !== null);
+  return kept.length === 0 ? report : `${report.trimEnd()}\n\n${kept.join('\n\n')}\n`;
+}
+
 /** Pure: the morning report. Prepared branches are appended by `record`. */
 export function renderReport(out: ReportBody, prepared: OvernightPrepared[] = []): string {
   const lines: string[] = [];
@@ -383,17 +411,22 @@ export async function runOvernight(): Promise<OvernightOutput> {
   const previous = sm.getLastOvernight();
   const warnings = [...daily.warnings];
   const list = loadListItems(warnings);
-  // Attempts survive across runs; the ones whose issue left the list are
-  // dropped so a re-added issue can be tried again.
-  const attempts = (previous?.implementAttempts ?? []).filter((a) => !list || list.items.some((i) => i.url === a.url));
+  const reportPath = reportPathFor(now);
+  const dropDir = handoffDir();
+  const { carried, notices, gone } = carryOver(previous, reportPath, dropDir);
+  for (const message of notices)
+    warnings.push({ phase: 'overnight-carry', operation: 'keep prepared branch', message });
+  // Attempts survive across runs. Two kinds are dropped: those whose issue
+  // left the list, so a re-added issue can be tried again, and a `prepared`
+  // one whose branch is gone, so the issue is offered again (#2177).
+  const isOnList = (url: string): boolean => !list || list.items.some((i) => i.url === url);
+  const lost = new Set(gone.filter((g) => carried.every((c) => c.url !== g.url)).map((g) => g.url));
+  const attempts = (previous?.implementAttempts ?? []).filter(
+    (a) => isOnList(a.url) && !(a.outcome === 'prepared' && lost.has(a.url)),
+  );
   const implement = list
     ? pickImplementCandidate(list.items, daily.digest.openPRs, attempts, list.path, languageOf)
     : null;
-  const reportPath = reportPathFor(now);
-  const dropDir = handoffDir();
-  const { carried, notices } = carryOver(previous, reportPath, dropDir);
-  for (const message of notices)
-    warnings.push({ phase: 'overnight-carry', operation: 'keep prepared branch', message });
   const body: ReportBody = {
     runAt,
     prepare,
@@ -403,27 +436,37 @@ export async function runOvernight(): Promise<OvernightOutput> {
     attention: daily.attention,
     failures: daily.failures,
   };
-  fs.writeFileSync(reportPath, renderReport(body, carried), { mode: 0o600 });
+  // A file already there is an earlier run's of the same date (#2177).
+  const earlier = fs.existsSync(reportPath) ? fs.readFileSync(reportPath, 'utf8') : '';
+  fs.writeFileSync(reportPath, keepAppendedSections(renderReport(body, carried), earlier), { mode: 0o600 });
 
-  const record = {
-    runAt,
-    reportPath,
-    prepareCount: prepare.length,
-    judgmentCount: judgment.length,
-    prepared: carried,
-    ...(notices.length > 0 && { carryNotices: notices }),
-    ...(implement && { implementUrl: implement.url }),
-    implementAttempts: attempts,
-  };
   // One step, also as the re-apply: a Gist refresh drops the staged report
-  // together with the record (#2177).
-  const apply = (): void => {
+  // together with the record (#2177). The record the refresh brings may hold
+  // what another machine did since this one last synced, so that is kept.
+  const apply = (): OvernightRecord => {
+    const live = sm.getLastOvernight();
+    const prepared = live ? adoptLiveChanges(carried, live.prepared, previous?.prepared ?? []) : carried;
+    const record = {
+      runAt,
+      reportPath,
+      prepareCount: prepare.length,
+      judgmentCount: judgment.length,
+      prepared,
+      ...(notices.length > 0 && { carryNotices: notices }),
+      ...(implement && { implementUrl: implement.url }),
+      implementAttempts: [
+        ...attempts,
+        ...unseenAttempts(live?.implementAttempts ?? [], previous?.implementAttempts ?? []),
+      ],
+    };
     sm.setLastOvernight(record);
+    writePreparedSection(record, prepared);
     publishReport(sm, reportPath);
+    return record;
   };
-  apply();
+  const record = apply();
   if (dropDir) {
-    pruneHandoffBundles(dropDir, carried);
+    pruneHandoffBundles(dropDir, record.prepared);
     exportHandoff(dropDir, record);
   }
   // executeDailyCheck already checkpointed the Gist; this write came after it,
@@ -476,6 +519,23 @@ function readPreparerReport(reportFile: string): PreparerReport {
 const SAFE_BRANCH = /^(?!-)[\w./@+-]+$/;
 
 /**
+ * Why `worktree` cannot be recorded, without repeating the path; null when it
+ * is an existing directory below the worktrees root (agents/overnight-preparer.md).
+ */
+function worktreeProblem(worktree: string): string | null {
+  let stat: fs.Stats;
+  try {
+    stat = fs.statSync(worktree);
+  } catch (err) {
+    const code = (err as { code?: unknown }).code;
+    if (code === 'ENOENT') return 'does not exist';
+    return typeof code === 'string' ? `cannot be read (${code})` : 'cannot be read';
+  }
+  if (!stat.isDirectory()) return 'is not a directory';
+  return isPreparerWorktree(worktree) ? null : `is not under ${worktreesRoot()}`;
+}
+
+/**
  * The record a change to `run` belongs on: the live one, unless a Gist refresh
  * put an older run's record in state. A newer run, from another machine, is
  * added to and never replaced: its branches are only there.
@@ -486,12 +546,76 @@ export function currentRecord(sm: ReturnType<typeof getStateManager>, run: Overn
   return live.runAt === run.runAt || Date.parse(live.runAt) > Date.parse(run.runAt) ? live : run;
 }
 
-/** Pure: `theirs` with our copy of each entry both hold, plus the entries only we have. */
+/**
+ * Pure: the entries of `older`, a record another machine left on this Gist,
+ * that still wait for a push there: recorded in a worktree, not pushed, and
+ * not in `run`. An entry without a worktree came through a handoff, and the
+ * tick decides whether it is carried; one it dropped must not come back (#2177).
+ */
+export function unpushedElsewhere(older: OvernightRecord, run: OvernightRecord): OvernightPrepared[] {
+  return older.prepared.filter(
+    (p) => p.worktree && !p.pushedRef && run.prepared.every((r) => !isSamePreparation(r, p)),
+  );
+}
+
+/** The push fields of `pushed` on `entry`, in place of a failed attempt of its own. */
+function withPushOf(entry: OvernightPrepared, pushed: OvernightPrepared): OvernightPrepared {
+  const { pushedRef, pushedAt, compareUrl } = pushed;
+  const adopted = { ...entry, pushedRef, ...(pushedAt && { pushedAt }), ...(compareUrl && { compareUrl }) };
+  delete adopted.pushProblem;
+  return adopted;
+}
+
+/** Pure: the same recording of the same branch, so a branch recorded again (new commits) counts as another entry. */
+function isSameRecording(a: OvernightPrepared, b: OvernightPrepared): boolean {
+  return isSamePreparation(a, b) && a.recordedAt === b.recordedAt;
+}
+
+/**
+ * Pure: `carried` with what the live record gained since `seen` was read
+ * (#2177): the push of a carried entry, recorded by push-prep elsewhere; a
+ * carried branch recorded again elsewhere, which replaces the carried copy;
+ * and recordings `seen` did not have. Recordings `seen` had and `carried`
+ * dropped stay dropped.
+ */
+export function adoptLiveChanges(
+  carried: OvernightPrepared[],
+  live: OvernightPrepared[],
+  seen: OvernightPrepared[],
+): OvernightPrepared[] {
+  const kept = carried.map((c) => {
+    const l = live.find((candidate) => isSamePreparation(candidate, c));
+    if (!l) return c;
+    if (l.recordedAt !== c.recordedAt) return l;
+    return l.pushedRef && !c.pushedRef ? withPushOf(c, l) : c;
+  });
+  const isNew = (l: OvernightPrepared): boolean =>
+    carried.every((c) => !isSamePreparation(c, l)) && seen.every((s) => !isSameRecording(s, l));
+  return [...kept, ...live.filter((l) => isNew(l))];
+}
+
+/** Pure: the attempts of `live` that `seen` did not have: made on another machine since `seen` was read. */
+function unseenAttempts(
+  live: OvernightImplementAttempt[],
+  seen: OvernightImplementAttempt[],
+): OvernightImplementAttempt[] {
+  return live.filter((a) => seen.every((s) => s.url !== a.url || s.attemptedAt !== a.attemptedAt));
+}
+
+/**
+ * Pure: `theirs` with our copy of each entry both hold, plus the entries only
+ * we have. A push recorded on either side beats the other side's failed try.
+ */
 export function mergePrepared(theirs: OvernightPrepared[], ours: OvernightPrepared[]): OvernightPrepared[] {
   const ourCopy = (t: OvernightPrepared): OvernightPrepared | undefined =>
     ours.find((o) => isSamePreparation(o, t) && o.recordedAt === t.recordedAt);
+  const pick = (t: OvernightPrepared): OvernightPrepared => {
+    const o = ourCopy(t);
+    if (!o) return t;
+    return t.pushedRef && !o.pushedRef ? t : o;
+  };
   const isOnlyOurs = (o: OvernightPrepared): boolean => theirs.every((t) => !isSamePreparation(t, o));
-  return [...theirs.map((t) => ourCopy(t) ?? t), ...ours.filter((o) => isOnlyOurs(o))];
+  return [...theirs.map((t) => pick(t)), ...ours.filter((o) => isOnlyOurs(o))];
 }
 
 /** Publish the report of `run`, unless the record it would sit next to is a newer run's. */
@@ -555,8 +679,10 @@ export async function runOvernightImplementBlocked(
 }
 
 export interface OvernightPublishOptions {
-  /** The `reportPath` that `overnight run` returned: names the run to publish. */
+  /** The `reportPath` that `overnight run` returned. */
   report: string;
+  /** The `runAt` it returned: two machines with the same username file the same date under the same path. */
+  runAt: string;
 }
 
 export interface OvernightPublishOutput {
@@ -573,9 +699,11 @@ export async function runOvernightPublish(options: OvernightPublishOptions): Pro
   const sm = getStateManager();
   const last = sm.getLastOvernight();
   // A run whose Gist push failed is not what a new process loads. Going on
-  // would hand over, and publish, the night before.
-  if (last?.reportPath !== options.report) {
-    throw new ValidationError(`${options.report} is not the run on record (${last?.reportPath ?? 'none'})`);
+  // would hand over, and publish, the night before, or another machine's run
+  // of the same date.
+  if (last?.reportPath !== options.report || last.runAt !== options.runAt) {
+    const onRecord = last ? `${last.reportPath} run at ${last.runAt}` : 'none';
+    throw new ValidationError(`${options.report} run at ${options.runAt} is not the run on record (${onRecord})`);
   }
   // publishReport only warns, and here publishing is the whole job.
   fs.accessSync(last.reportPath, fs.constants.R_OK);
@@ -624,11 +752,18 @@ export async function runOvernightRecord(options: OvernightRecordOptions): Promi
   const branch = options.branch ?? report.branch;
   if (!branch) throw new ValidationError('No branch to record: pass --branch, or --from-report with a BRANCH: line.');
   if (!SAFE_BRANCH.test(branch)) throw new ValidationError(`Refusing to record an unusual branch name: ${branch}`);
+  // The path is the preparer's text too: it goes into the report, into `git
+  // -C` here and in push-prep, and into a warning the next night's unattended
+  // agent reads when it is gone (#2177). Only a directory the preparer may
+  // make is recorded, and the error leaves the text out.
+  const worktree = options.worktree ?? report.worktree;
+  const problem = worktree === undefined ? null : worktreeProblem(worktree);
+  if (problem) throw new ValidationError(`Refusing to record an unusual worktree: it ${problem}`);
 
   const entry: OvernightPrepared = {
-    url: options.url,
     branch,
-    worktree: options.worktree ?? report.worktree,
+    worktree,
+    url: options.url,
     note: options.note ?? report.note,
     recordedAt: new Date().toISOString(),
   };

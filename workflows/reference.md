@@ -44,7 +44,7 @@ Local-only commands (no GitHub token needed): `checkSetup`, `cleanup`, `config`,
 # pushes each recorded branch to prep/<branch> on the user's fork only.
 <prefix> overnight run --json
 <prefix> overnight record --url <url> --branch <name> [--worktree <path>] [--note <text>] --json
-<prefix> overnight publish --report <report-path> --json
+<prefix> overnight publish --report <report-path> --run-at <iso> --json
 <prefix> overnight push-prep [--dry-run] --json
 <prefix> overnight schedule [--hour <n>] [--claude-path <path>] [--install] --json
 ```

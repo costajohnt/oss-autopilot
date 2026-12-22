@@ -37,7 +37,7 @@ import {
   parseGitHubUrl,
   requireGitHubToken,
 } from '../core/index.js';
-import { assertAttended } from '../core/errors.js';
+import { NewerStateVersionError, assertAttended } from '../core/errors.js';
 import { warn } from '../core/logger.js';
 import { getReportsDir } from '../core/paths.js';
 import type { OvernightPrepared, OvernightRecord } from '../core/types.js';
@@ -49,7 +49,14 @@ import {
   isSamePreparation,
   loadHandoff,
 } from './overnight-handoff.js';
-import { currentRecord, mergePrepared, publishRun, reportDateFor, writePreparedSection } from './overnight.js';
+import {
+  currentRecord,
+  mergePrepared,
+  publishRun,
+  reportDateFor,
+  unpushedElsewhere,
+  writePreparedSection,
+} from './overnight.js';
 
 export { git } from './overnight-git.js';
 
@@ -341,7 +348,12 @@ export async function runOvernightPushPrep(options: OvernightPushPrepOptions): P
     : sm.getLastOvernight();
   if (!last) throw new Error('No overnight run recorded yet; run `overnight` first.');
   const lastRun = last; // narrowed binding for the closures below
-  if (handoff?.report != null && !options.dryRun) fs.writeFileSync(lastRun.reportPath, handoff.report, { mode: 0o600 });
+  if (handoff?.report != null && !options.dryRun) {
+    fs.writeFileSync(lastRun.reportPath, handoff.report, { mode: 0o600 });
+    // The tick's copy knows nothing of the pushes on record; put them back now,
+    // or a run that stops before `persist` leaves the report without them.
+    writePreparedSection(lastRun, lastRun.prepared);
+  }
 
   const octokit = getOctokit(requireGitHubToken());
   const { data: viewer } = await octokit.users.getAuthenticated();
@@ -508,33 +520,63 @@ export async function runOvernightPushPrep(options: OvernightPushPrepOptions): P
   let reportWarning: string | null = null;
   let gistSyncWarning: string | null = null;
 
+  /**
+   * With a handoff `lastRun` is the tick's copy of the run, and `live` what
+   * this user's state holds: the same run as last recorded here or on another
+   * pusher (its pushes and extra entries are merged in), a newer run from
+   * another machine (added to, never replaced), or an older one, whose
+   * branches another machine still has to push stay on the record (#2177).
+   */
+  function handoffBase(live: OvernightRecord): OvernightRecord {
+    if (live.runAt === lastRun.runAt) return { ...lastRun, prepared: mergePrepared(lastRun.prepared, live.prepared) };
+    if (Date.parse(live.runAt) > Date.parse(lastRun.runAt)) return live;
+    return { ...lastRun, prepared: [...lastRun.prepared, ...unpushedElsewhere(live, lastRun)] };
+  }
+
   /** Record what happened so far. Runs even when the loop throws, so a ref that is live on the fork is never missing from state. */
   async function persist(): Promise<void> {
     if (options.dryRun) return;
     // Live record, not the `lastRun` snapshot: the re-apply below may run
-    // after a Gist refresh replaced it. With a handoff `lastRun` is the tick's
-    // newer copy of the same run, and state may still hold the night before.
-    const record = (): void => {
-      const live = currentRecord(sm, lastRun);
-      const base = handoff && live.runAt === lastRun.runAt ? lastRun : live;
-      sm.setLastOvernight({ ...base, prepared: mergePrepared(base.prepared, prepared) });
+    // after a Gist refresh replaced it, and in local mode another process may
+    // have saved state.json during the pushes, which makes the save below
+    // refuse until the file is read again.
+    const record = (): OvernightRecord => {
+      try {
+        sm.reloadIfChanged();
+      } catch (err) {
+        if (err instanceof NewerStateVersionError) throw err;
+        // The save below still refuses a file another process changed; only
+        // the re-read failed, and the pushes made must still be recorded.
+        warn(MODULE, `Could not re-read state before recording the pushes: ${errorMessage(err)}`);
+      }
+      const live = sm.getLastOvernight();
+      const base = handoff && live ? handoffBase(live) : currentRecord(sm, lastRun);
+      const saved = { ...base, prepared: mergePrepared(base.prepared, prepared) };
+      sm.setLastOvernight(saved);
+      return saved;
     };
-    record();
-    try {
-      reportRecreated = writePreparedSection(lastRun, prepared).reportRecreated;
-    } catch (err) {
-      // State already has the pushes; a report that cannot be written must
-      // not also cost the Gist checkpoint.
-      reportWarning = `could not rewrite ${lastRun.reportPath}: ${errorMessage(err)}`;
-      warn(MODULE, reportWarning);
-    }
+    // The report shows the record as saved, which may hold more than this
+    // run's list: pushes recorded elsewhere, branches kept from another
+    // machine. When a newer run is on record, this run's report shows its own.
+    const writeReport = (saved: OvernightRecord): void => {
+      const shown = saved.runAt === lastRun.runAt ? saved.prepared : prepared;
+      try {
+        reportRecreated = writePreparedSection(lastRun, shown).reportRecreated;
+      } catch (err) {
+        // State already has the pushes; a report that cannot be written must
+        // not also cost the Gist checkpoint.
+        reportWarning = `could not rewrite ${lastRun.reportPath}: ${errorMessage(err)}`;
+        warn(MODULE, reportWarning);
+      }
+    };
+    writeReport(record());
     const publish = (): void => {
       if (!reportWarning) publishRun(sm, lastRun);
     };
     publish();
-    // Both again after a Gist conflict: the refresh drops the staged report too (#2177).
+    // All of it again after a Gist conflict: the refresh drops the staged report too (#2177).
     gistSyncWarning = await maybeCheckpoint(sm, MODULE, () => {
-      record();
+      writeReport(record());
       publish();
     });
   }

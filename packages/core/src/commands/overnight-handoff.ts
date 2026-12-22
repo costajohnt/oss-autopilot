@@ -25,9 +25,12 @@ import { createHash } from 'node:crypto';
 import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
+import { errorMessage } from '../core/errors.js';
+import { warn } from '../core/logger.js';
 import { OvernightRecordSchema } from '../core/state-schema.js';
 import type { OvernightPrepared, OvernightRecord } from '../core/types.js';
 
+const MODULE = 'overnight-handoff';
 export const HANDOFF_ENV = 'OSS_AUTOPILOT_HANDOFF_DIR';
 export const HANDOFF_STATE = 'last-overnight.json';
 export const HANDOFF_REPORT = 'report.md';
@@ -94,14 +97,47 @@ export function writeHandoffBundle(dir: string, worktree: string, key: PreparedK
   );
 }
 
+/** Pure: the bundle name versions before #2143 used, from the branch alone. */
+export function legacyBundleFileFor(branch: string): string {
+  const stem = branch.replaceAll(/[^\w.-]/g, '_').replace(/^\.+/, '_');
+  const hash = createHash('sha1').update(branch).digest('hex').slice(0, 8);
+  return `${stem}_${hash}.bundle`;
+}
+
 /** Whether the drop dir holds a bundle for this prepared branch. */
 export function hasHandoffBundle(dir: string, key: PreparedKey): boolean {
   return fs.existsSync(path.join(dir, bundleFileFor(key)));
 }
 
-/** Write the run's state record (local paths dropped) and its report into the drop dir. */
+/**
+ * Take over a bundle written under the earlier name, so the next prune keeps
+ * it: before the upgrade it may be the only copy of a branch nobody has
+ * pushed. That name held no repository (#2143), so callers use this only when
+ * there is no worktree to bundle from again. The adopted bundle's path, or
+ * null when there was none to adopt.
+ */
+export function adoptLegacyBundle(dir: string, key: PreparedKey): string | null {
+  const legacy = path.join(dir, legacyBundleFileFor(key.branch));
+  if (!fs.existsSync(legacy)) return null;
+  const current = path.join(dir, bundleFileFor(key));
+  try {
+    fs.renameSync(legacy, current);
+  } catch (err) {
+    // A probe must not end the run; the caller then reports the branch as having no bundle.
+    warn(MODULE, `Could not rename the bundle ${path.basename(legacy)} for ${key.url}: ${errorMessage(err)}`);
+    return null;
+  }
+  return current;
+}
+
+/**
+ * Write the run's state record (local paths dropped) and its report into the
+ * drop dir. Only branches with a bundle here are handed over: an entry adopted
+ * from another machine's record (adoptLiveChanges) has none, and the pusher
+ * would fail on it; its own record keeps it (overnight-push-prep.ts).
+ */
 export function exportHandoff(dir: string, record: OvernightRecord): void {
-  const prepared = record.prepared.map(({ worktree: _local, ...rest }) => rest);
+  const prepared = record.prepared.filter((p) => hasHandoffBundle(dir, p)).map(({ worktree: _local, ...rest }) => rest);
   publishFile(dir, HANDOFF_STATE, (tmp) => fs.writeFileSync(tmp, JSON.stringify({ ...record, prepared })));
   if (fs.existsSync(record.reportPath)) {
     publishFile(dir, HANDOFF_REPORT, (tmp) => fs.copyFileSync(record.reportPath, tmp));

@@ -34,7 +34,7 @@ vi.mock('../core/paths.js', async () => {
   return { ...actual, getReportsDir: vi.fn() };
 });
 
-import { getOctokit, getStateManager } from '../core/index.js';
+import { getOctokit, getStateManager, maybeCheckpoint } from '../core/index.js';
 import { getReportsDir } from '../core/paths.js';
 import type { OvernightRecord } from '../core/types.js';
 import { HANDOFF_ENV, HANDOFF_STATE, bundleFileFor, exportHandoff, writeHandoffBundle } from './overnight-handoff.js';
@@ -77,10 +77,18 @@ function fakeStateManager(initial?: OvernightRecord) {
     setLastOvernight: vi.fn((r: OvernightRecord) => {
       last = r;
     }),
+    reloadIfChanged: () => false,
     getState: () => ({ config: { githubUsername: 'octocat' } }),
     isGistMode: () => true,
     setOvernightReportDocument: vi.fn(),
   };
+}
+
+/** A fresh directory under the worktrees root of the temp home, the only place `record` accepts a worktree (#2177). */
+function preparerDir(prefix: string): string {
+  const root = path.join(os.homedir(), '.oss-autopilot', 'worktrees');
+  fs.mkdirSync(root, { recursive: true });
+  return fs.mkdtempSync(path.join(root, prefix));
 }
 
 function fakeOctokit(opts: { headOwner?: string; parent?: string; fork?: boolean } = {}) {
@@ -173,8 +181,18 @@ describe('tick side', () => {
     expect(fs.readFileSync(path.join(drop, 'report.md'), 'utf8')).toBe('# report\n');
   });
 
+  it('hands over only branches with a bundle here: one adopted from another machine has none (#2177)', () => {
+    const { dir } = tickClone();
+    writeHandoffBundle(drop, dir, KEY);
+    const adopted = { url: 'https://github.com/a/b/pull/1', branch: 'theirs', recordedAt: 'x' };
+    const record = handoffRecord();
+    exportHandoff(drop, { ...record, reportPath: path.join(tmp, 'none.md'), prepared: [...record.prepared, adopted] });
+    const saved = JSON.parse(fs.readFileSync(path.join(drop, HANDOFF_STATE), 'utf8'));
+    expect(saved.prepared.map((p: { branch: string }) => p.branch)).toEqual([BRANCH]);
+  });
+
   it('overnight record bundles the branch before recording it', async () => {
-    const { dir, sha } = tickClone();
+    const { dir, sha } = tickClone(preparerDir('facebook-react-'));
     const sm = fakeStateManager({ ...handoffRecord(), prepared: [], reportPath: path.join(tmp, 'r.md') });
     vi.mocked(getStateManager).mockReturnValue(sm as never);
 
@@ -244,8 +262,8 @@ describe('push-prep from the handoff', () => {
   it('keeps the bundles of two repos apart when PR number and branch are the same (#2143)', async () => {
     const tick = fakeStateManager({ ...handoffRecord(), prepared: [], reportPath: path.join(tmp, 'r.md') });
     vi.mocked(getStateManager).mockReturnValue(tick as never);
-    const first = tickClone(path.join(tmp, 'first'));
-    const second = tickClone(path.join(tmp, 'second'));
+    const first = tickClone(preparerDir('first-'));
+    const second = tickClone(preparerDir('second-'));
     run(['commit', '-q', '--allow-empty', '-m', 'other repo'], second.dir);
     run(['branch', '-f', BRANCH], second.dir);
     await runOvernightRecord({ url: PR_URL, branch: BRANCH, worktree: first.dir });
@@ -478,5 +496,77 @@ describe('push-prep without the handoff (#1937)', () => {
     });
     expect(run(['for-each-ref'], fork)).toBe('');
     expect(fs.existsSync(marker)).toBe(false);
+  });
+});
+
+describe('push-prep from the handoff, beside other records (#2177)', () => {
+  it("keeps another machine's unpushed worktree branches from an older record, not what the tick dropped", async () => {
+    stage();
+    const elsewhere = '/home/a/.oss-autopilot/worktrees/b';
+    const waiting = { url: 'https://github.com/a/b/pull/1', branch: 'a-waiting', recordedAt: 'x', worktree: elsewhere };
+    const pushedThere = { ...waiting, branch: 'a-pushed', pushedRef: 'prep/a-pushed' };
+    // A handoff entry this pusher recorded the night before: no worktree, and the tick did not carry it tonight.
+    const dropped = { url: 'https://github.com/c/d/pull/2', branch: 'bundle-gone', recordedAt: 'x' };
+    const sm = fakeStateManager({
+      runAt: '2026-09-21T09:30:00.000Z',
+      reportPath: path.join(tmp, 'reports', 'overnight-2026-09-21.md'),
+      prepareCount: 8,
+      judgmentCount: 9,
+      prepared: [waiting, pushedThere, dropped],
+    });
+    vi.mocked(getStateManager).mockReturnValue(sm as never);
+    fakeOctokit();
+
+    const out = await runOvernightPushPrep({ dryRun: false });
+
+    expect(out.results.map((r) => r.branch)).toEqual([BRANCH]);
+    const saved = sm.getLastOvernight()!;
+    expect(saved).toMatchObject({ runAt: '2026-09-22T09:30:00.000Z' });
+    expect(saved.prepared).toEqual([expect.objectContaining({ pushedRef: `prep/${BRANCH}` }), waiting]);
+    // The report lists the record as saved, so `startup` and the report agree on the count.
+    expect(fs.readFileSync(saved.reportPath, 'utf8')).toContain('branch `a-waiting`');
+  });
+
+  it('after a Gist conflict, a push another pusher recorded and a branch it kept stay on the record', async () => {
+    stage();
+    fs.rmSync(fork, { recursive: true });
+    const sm = fakeStateManager();
+    vi.mocked(getStateManager).mockReturnValue(sm as never);
+    fakeOctokit();
+    const pushedElsewhere = { url: PR_URL, branch: BRANCH, recordedAt: 'x', pushedRef: `prep/${BRANCH}` };
+    const kept = { url: 'https://github.com/a/b/pull/1', branch: 'theirs', recordedAt: 'x', worktree: '/home/a/wt' };
+    vi.mocked(maybeCheckpoint).mockImplementationOnce((_sm, _module, reapply) => {
+      // The refresh brings the same run as another pusher left it: our failed push succeeded there.
+      sm.setLastOvernight({ ...handoffRecord(), reportPath: '/elsewhere.md', prepared: [pushedElsewhere, kept] });
+      reapply?.();
+      return Promise.resolve(null);
+    });
+
+    const out = await runOvernightPushPrep({ dryRun: false });
+
+    expect(out.failed).toBe(1);
+    const saved = sm.getLastOvernight()!;
+    expect(saved.reportPath).toBe(path.join(tmp, 'reports', 'overnight-2026-09-22.md'));
+    expect(saved.prepared).toEqual([pushedElsewhere, kept]);
+    // The published report says what state says: pushed, not our failed try.
+    const published = sm.setOvernightReportDocument.mock.calls.at(-1)![0] as string;
+    expect(published).toBe(fs.readFileSync(saved.reportPath, 'utf8'));
+    expect(published).toContain(`(pushed to \`prep/${BRANCH}\`)`);
+    expect(published).not.toContain('NOT pushed');
+  });
+
+  it('a retry that fails early leaves the report with the pushes already recorded', async () => {
+    stage();
+    const sm = fakeStateManager();
+    vi.mocked(getStateManager).mockReturnValue(sm as never);
+    const octokit = fakeOctokit();
+    await runOvernightPushPrep({ dryRun: false });
+    const reportPath = sm.getLastOvernight()!.reportPath;
+    expect(fs.readFileSync(reportPath, 'utf8')).toContain('(pushed to `prep/');
+
+    octokit.users.getAuthenticated.mockRejectedValueOnce(new Error('bad credentials'));
+    await expect(runOvernightPushPrep({ dryRun: false })).rejects.toThrow(/bad credentials/);
+
+    expect(fs.readFileSync(reportPath, 'utf8')).toContain('(pushed to `prep/');
   });
 });

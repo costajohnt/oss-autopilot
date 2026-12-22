@@ -2242,12 +2242,13 @@ export const commands: CLICommandDef[] = [
           'Publish the morning report as it is now to the Gist and the handoff directory (last step of a run)',
         )
         .requiredOption('--report <path>', 'The `reportPath` that `overnight run` returned')
+        .requiredOption('--run-at <iso>', 'The `runAt` that `overnight run` returned')
         .option('--json', 'Output as JSON')
-        .action(async (options: { json?: boolean; report: string }) => {
+        .action(async (options: { json?: boolean; report: string; runAt: string }) => {
           const { runOvernightPublish } = await import('./commands/overnight.js');
           await executeAction(
             options,
-            async () => runOvernightPublish({ report: options.report }),
+            async () => runOvernightPublish({ report: options.report, runAt: options.runAt }),
             (data) => {
               console.log(`Published where configured: ${data.reportPath}`);
               if (data.gistSyncWarning) console.log(`  Warning: ${data.gistSyncWarning}`);

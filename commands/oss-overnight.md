@@ -80,6 +80,9 @@ or `$(...)` it contains. The CLI reads the file instead.
     --url "{url}" --from-report "{data.reportPath}.preparer.txt" --json
   ```
   `{url}` and `{data.reportPath}` come from the CLI's own JSON, not from the agent.
+  If `record` refuses (an unusual branch name, URL or worktree; its error says
+  why), treat the item as blocked with that error as the note, so the branch
+  is at least named in the report.
 - `STATUS: blocked` → append one line to the report file under a `## Blocked` heading
   (create it if missing): `- {label} {url} — {NOTE}`. Do not retry.
 - Agent failed or returned nothing → same as blocked, with the note `agent returned no result`.
@@ -140,11 +143,12 @@ the local file only, so without this the Gist copy and the handoff copy can
 miss them (#2177):
 
 ```bash
-node "${CLAUDE_PLUGIN_ROOT}/packages/core/dist/cli.bundle.cjs" overnight publish --report "{data.reportPath}" --json
+node "${CLAUDE_PLUGIN_ROOT}/packages/core/dist/cli.bundle.cjs" overnight publish --report "{data.reportPath}" --run-at "{data.runAt}" --json
 ```
 
 It refuses when that run is not the one on record, which happens when Step 1
-could not sync to the Gist. If it fails, or `data.gistSyncWarning` is present,
+could not sync to the Gist, or when another machine with the same username
+ran on the same date since. If it fails, or `data.gistSyncWarning` is present,
 print that line too. Then print, in this order:
 
 1. `Overnight report: <reportPath>`
@@ -255,6 +259,14 @@ directory for both users (writable by the tick, readable by the pusher):
   needs no Gist write access either. The tick cannot see those pushes unless
   it reads the same Gist, so a pushed branch may be handed over again;
   push-prep skips it as `already pushed`.
+
+When two machines share a Gist, each run keeps the other's branches as the
+record describes them: a branch pushed elsewhere since the last sync reads as
+pushed, and one recorded elsewhere is added, never replaced. But a run cannot
+check a worktree on another machine, so a run on the second machine drops the
+first machine's unpushed branches from the record and names them in the
+report under "Check problems"; the branch stays in its worktree there. A
+machine id on entries, so each run judges only its own, is a follow-up.
 
 The report itself travels too: in Gist mode, `overnight run`, `record`,
 `implement-blocked`, `publish` and `push-prep` each publish the rendered report as the
