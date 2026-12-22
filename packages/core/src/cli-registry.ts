@@ -2167,12 +2167,16 @@ export const commands: CLICommandDef[] = [
               }
               if (data.mergeRate.unknownReason === 'too_early') {
                 console.log(
-                  `  Merge rate (90d): unknown (${data.mergeRate.opened} PRs opened, none old enough to judge)`,
+                  data.mergeRate.opened === 0
+                    ? '  Merge rate (90d): unknown (no PRs opened)'
+                    : `  Merge rate (90d): unknown (${data.mergeRate.opened} PRs opened, none old enough to judge)`,
                 );
               }
               if (data.mergeRate.coveredSince) {
                 console.log(
-                  `  Too many PRs to read: merge time, merge rate and score cover only PRs opened since ${data.mergeRate.coveredSince}, and lean low`,
+                  data.mergeRate.unknownReason
+                    ? `  Too many PRs to read: the counts cover only PRs opened since ${data.mergeRate.coveredSince}`
+                    : `  Too many PRs to read: merge time, merge rate and score cover only PRs opened since ${data.mergeRate.coveredSince}, and lean low`,
                 );
               }
             },

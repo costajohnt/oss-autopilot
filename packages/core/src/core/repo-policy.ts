@@ -357,11 +357,11 @@ function linkTargets(text: string, repo: string): string[] {
   return Array.from(text.matchAll(MD_LINK), ([, href]) => href.split(/[?#]/, 1)[0].replace(sameRepo, '/'));
 }
 
-/** A doc to read: the first of `paths` that exists. */
+/** A doc to read: whichever of `paths` exist, since only one of them is what the link means and we cannot tell which. */
 export interface PolicyDocToRead {
   paths: string[];
-  /** False for the guess made when nothing links to an AI policy: that file missing is no surprise. */
-  isLinked: boolean;
+  /** The repo's docs link to it as an AI policy, so finding none of `paths` is worth a warning. */
+  isLinkedAiPolicy: boolean;
 }
 
 /**
@@ -383,7 +383,7 @@ export function policyDocsToRead(readme: string, contributing: string, repo: str
   for (const paths of [...aiDocs, ...linkedPolicyDocs(readme, repo).map((path) => [path])]) {
     if (paths.every((path) => known.has(path))) continue;
     for (const path of paths) known.add(path);
-    docs.push({ paths, isLinked: linkedAiDocs.length > 0 || paths[0] !== DEFAULT_AI_DOC });
+    docs.push({ paths, isLinkedAiPolicy: linkedAiDocs.includes(paths) });
   }
   return docs.slice(0, MAX_LINKED_DOCS);
 }
@@ -391,7 +391,7 @@ export function policyDocsToRead(readme: string, contributing: string, repo: str
 /** The repo path a link target in a doc of `folder` names when it looks like a contribution doc, else null. */
 function policyDocPath(target: string, folder: string): string | null {
   // A scheme means another site (or a blob link to another repo).
-  if (/^[a-z][\w+.-]*:/i.test(target)) return null;
+  if (/^(?:[a-z][\w+.-]*:|\/\/)/i.test(target)) return null;
   const path = posix.join(target.startsWith('/') ? '' : folder, target).replace(/^\/+/, '');
   if (path.split('/', 1)[0] === '..') return null;
   const isPolicyDoc = (POLICY_DOC_PATH.test(path) || POLICY_DOC_FOLDER.test(path)) && !NOT_A_GUIDE.test(path);

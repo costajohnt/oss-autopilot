@@ -233,37 +233,51 @@ async function docText(octokit: Octokit, owner: string, repo: string, path: stri
   return text ?? '';
 }
 
-/** The first of a doc's paths that has text. A linked doc found at none of them is an unread one: `content` is null. */
-async function firstDoc(
+/** The docs `wanted` names that exist in `slug`; `content` is null for one that could not be read. */
+async function readPolicyDocs(
   octokit: Octokit,
-  owner: string,
-  repo: string,
-  { paths, isLinked }: PolicyDocToRead,
-): Promise<{ file: string; content: string | null }> {
-  for (const file of paths) {
-    const content = await docText(octokit, owner, repo, file);
-    if (content !== '') return { file, content };
-  }
-  const file = paths[0];
-  if (!isLinked) return { file, content: '' };
-  warn('vet', `The docs of ${owner}/${repo} link to a policy that was not found (tried ${paths.join(', ')})`);
-  return { file, content: null };
+  slug: string,
+  wanted: PolicyDocToRead[],
+): Promise<Array<{ file: string; content: string | null }>> {
+  const { owner, repo } = splitRepo(slug);
+  const found = await Promise.all(
+    wanted.map(async ({ paths, isLinkedAiPolicy }) => {
+      const docs = await Promise.all(
+        paths.map(async (file) => ({ file, content: await docText(octokit, owner, repo, file) })),
+      );
+      const existing = docs.filter((doc) => doc.content !== '');
+      // A dead link is a fact about the repo, not a failed read: it must not keep a stored policy from refreshing.
+      if (isLinkedAiPolicy && existing.length === 0) {
+        warn('vet', `${slug} links to an AI policy that was not found: ${quote(paths[0])}`);
+      }
+      return existing;
+    }),
+  );
+  return found.flat();
 }
 
 /**
- * The CONTRIBUTING GitHub shows for a repo that has none where scout looks: usually the one in the organization's
- * `.github` repo. No docs when there is none, null when the read failed.
- * shortcut: links in it are not followed, add that when an organization's policy turns up behind one.
+ * The CONTRIBUTING GitHub shows for a repo that has none where scout looks, usually the one in the organization's
+ * `.github` repo, and the AI policy it links to there. A null `content` is a failed read.
  */
-async function defaultContributing(octokit: Octokit, owner: string, repo: string): Promise<PolicyDoc[] | null> {
+async function defaultContributing(
+  octokit: Octokit,
+  owner: string,
+  repo: string,
+): Promise<Array<{ file: string; content: string | null }>> {
+  const what = `the default CONTRIBUTING of ${owner}/${repo}`;
+  let file: Awaited<ReturnType<typeof profileFile>>;
   try {
-    const file = await profileFile(octokit, owner, repo, 'contributing');
-    return file ? [{ file: `${file.repo}/${file.path}`, content: file.text }] : [];
+    file = await profileFile(octokit, owner, repo, 'contributing');
   } catch (error) {
     // A 404 is a repo without a community profile, such as a fork.
-    if (getHttpStatusCode(error) === 404) return [];
-    return unreadDoc(error, `the default CONTRIBUTING of ${owner}/${repo}`);
+    return getHttpStatusCode(error) === 404 ? [] : [{ file: what, content: unreadDoc(error, what) }];
   }
+  if (!file) return [];
+  const holder = file.repo;
+  const linked = policyDocsToRead('', file.text, holder).filter((doc) => doc.isLinkedAiPolicy);
+  const docs = [{ file: file.path, content: file.text }, ...(await readPolicyDocs(octokit, holder, linked))];
+  return docs.map((doc) => ({ ...doc, file: `${holder}/${doc.file}` }));
 }
 
 /** The README's text: '' when there is none, null when the read failed. */
@@ -298,23 +312,23 @@ export async function readExtraDocs(repoSlug: string, contributing = ''): Promis
     readmeText(octokit, owner, repo),
     contributing === '' ? defaultContributing(octokit, owner, repo) : [],
   ]);
-  const linked = await Promise.all(
-    policyDocsToRead(readme ?? '', contributing, repoSlug).map((doc) => firstDoc(octokit, owner, repo, doc)),
-  );
+  const linked = await readPolicyDocs(octokit, repoSlug, policyDocsToRead(readme ?? '', contributing, repoSlug));
   const templateDocs = template.templates.map((t) => ({ file: t.source, content: t.template }));
-  const docs = [...(fallback ?? []), ...templateDocs, ...linked]
+  const read = [...fallback, ...linked];
+  const docs = [...templateDocs, ...read]
     .filter((d): d is PolicyDoc => d.content !== null)
     .map((d) => ({ file: d.file, content: d.content.slice(0, LINKED_DOC_MAX_CHARS) }));
-  const isEveryDocRead = readme !== null && fallback !== null && linked.every((d) => d.content !== null);
+  const isEveryDocRead = readme !== null && read.every((d) => d.content !== null);
   const isComplete = template.error === undefined && isEveryDocRead;
   return { docs, complete: isComplete };
 }
 
 /**
  * Docs beyond scout's CONTRIBUTING: the PR template and up to two of the AI
- * policy and the contribution guides in the same repo, each tried at up to
- * three paths. Best effort: a failed
- * read leaves docs out and never fails the vet.
+ * policy and the contribution guides in the same repo, plus the organization's
+ * CONTRIBUTING and its AI policy when the repo has none. An AI policy linked
+ * from CONTRIBUTING is tried at three paths. Best effort: a failed read leaves
+ * docs out and never fails the vet.
  */
 async function extraPolicyDocs(repoSlug: string, contributing: string | undefined): Promise<ExtraDocs> {
   try {

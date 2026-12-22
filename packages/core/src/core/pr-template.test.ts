@@ -115,16 +115,19 @@ describe('fetchPRTemplate with a token GitHub refuses the field to (#2133)', () 
     "Your token has not been granted the required scopes to execute this query. The 'body' field requires one of the following scopes: ['repo']",
   );
 
-  function octokitWithProfile(url: string | null, getContent = vi.fn()) {
-    const files = { pull_request_template: url === null ? null : { url } };
+  /** GitHub's payload for a template at `path`: `url` names owner/repo even when `holder` has the file. */
+  function octokitWithProfile(path: string | null, getContent = vi.fn(), holder = 'owner/repo') {
+    const url = `https://api.github.com/repos/owner/repo/contents/${path}`;
+    const file = { url, html_url: `https://github.com/${holder}/blob/main/${path}` };
+    const files = { pull_request_template: path === null ? null : file };
     const repos = { getContent, getCommunityProfileMetrics: vi.fn().mockResolvedValue({ data: { files } }) };
     return { repos, graphql: vi.fn().mockRejectedValue(refusal) } as unknown as Octokit;
   }
 
   it('reads the template the community profile names from the repo that holds it, and says there may be others', async () => {
     const getContent = vi.fn().mockResolvedValue({ data: { type: 'file', content: 'aMOpbGxv' } });
-    const url = 'https://api.github.com/repos/owner/.github/contents/docs/PULL_REQUEST_TEMPLATE.md';
-    const result = await fetchFrom(octokitWithProfile(url, getContent));
+    const path = 'docs/PULL_REQUEST_TEMPLATE.md';
+    const result = await fetchFrom(octokitWithProfile(path, getContent, 'owner/.github'));
     expect(getContent).toHaveBeenCalledExactlyOnceWith({
       owner: 'owner',
       repo: '.github',
@@ -133,6 +136,12 @@ describe('fetchPRTemplate with a token GitHub refuses the field to (#2133)', () 
     expect(result).toMatchObject({ template: 'héllo', source: 'docs/PULL_REQUEST_TEMPLATE.md' });
     expect(result.templates).toHaveLength(1);
     expect(result.error).toContain('there may be others');
+  });
+
+  it('reports a file the profile names but GitHub does not have, instead of "no template" (#2224)', async () => {
+    const getContent = vi.fn().mockRejectedValue(Object.assign(new Error('Not Found'), { status: 404 }));
+    const result = await fetchFrom(octokitWithProfile('PULL_REQUEST_TEMPLATE.md', getContent, 'owner/.github'));
+    expect(result.error).toContain('owner/.github/PULL_REQUEST_TEMPLATE.md, which was not found');
   });
 
   it('says it could not look everywhere when the profile names none', async () => {

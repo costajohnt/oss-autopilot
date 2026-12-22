@@ -338,12 +338,19 @@ describe('policyDocsToRead (#2216)', () => {
     },
   );
 
+  it('still reads a README policy that is not one of the places a CONTRIBUTING link can mean (#2224)', () => {
+    expect(pathsOf('[AI](policies/ai-policy.md)', '[AI](AI_POLICY.md)', 'owner/repo')[1]).toEqual([
+      'policies/ai-policy.md',
+    ]);
+    expect(pathsOf('', '[AI](//example.com/AI_POLICY.md)', 'owner/repo')).toEqual([['AI_POLICY.md']]);
+  });
+
   it('drops a link that leaves the repo from every folder, and reads one policy linked twice once (#2224)', () => {
     expect(policyDocsToRead('', '[AI](../../AI_POLICY.md)', 'owner/repo')).toEqual([
-      { paths: ['AI_POLICY.md'], isLinked: false },
+      { paths: ['AI_POLICY.md'], isLinkedAiPolicy: false },
     ]);
     expect(policyDocsToRead('[AI](AI_POLICY.md)', '[AI](AI_POLICY.md) [again](AI_POLICY.md)', 'owner/repo')).toEqual([
-      { paths: ['AI_POLICY.md', '.github/AI_POLICY.md', 'docs/AI_POLICY.md'], isLinked: true },
+      { paths: ['AI_POLICY.md', '.github/AI_POLICY.md', 'docs/AI_POLICY.md'], isLinkedAiPolicy: true },
     ]);
   });
 });

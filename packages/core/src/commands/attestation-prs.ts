@@ -6,13 +6,13 @@
  * repo policy). This runs the same scan for PRs that are already open, so the
  * user can do the check before a maintainer asks. Read-only: nothing is stored.
  *
- * Only those docs are read: CONTRIBUTING, the PR template and up to two guides
- * the README links to. A rule stated anywhere else is not found, and the scan
+ * Only those docs are read: CONTRIBUTING (the organization's when the repo has
+ * none), the PR template, the AI policy and the guides the README links to, as `vet` reads them. A rule stated anywhere else is not found, and the scan
  * has the precision limits of `findHumanAttestationPolicy`.
  *
- * API cost: one search (up to three pages), then up to 10 REST reads per repo
- * (three CONTRIBUTING paths, then vet's PR template and README-linked docs
- * when CONTRIBUTING states no rule).
+ * API cost: one search (up to three pages), then about 10 reads per repo, up to
+ * 20 for one with no CONTRIBUTING of its own (three CONTRIBUTING paths, then
+ * vet's reads when CONTRIBUTING states no rule).
  */
 
 import { getOctokit, getStateManager, requireGitHubToken, splitRepo, errorMessage, warn } from '../core/index.js';

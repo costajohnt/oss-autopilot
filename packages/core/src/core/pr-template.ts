@@ -63,11 +63,17 @@ export async function profileFile(
   kind: 'pull_request_template' | 'contributing',
 ): Promise<{ repo: string; path: string; text: string } | null> {
   const { data: profile } = await octokit.repos.getCommunityProfileMetrics({ owner, repo });
-  const url = profile.files[kind]?.url ?? '';
-  const [, fileOwner, fileRepo, encodedPath] = /\/repos\/([^/]+)\/([^/]+)\/contents\/([^?#]+)/.exec(url) ?? [];
-  if (!encodedPath) return null;
+  const file = profile.files[kind];
+  // For an inherited file `url` names the repo asked about, where the path is a 404: only `html_url` names the holder.
+  const [, fileOwner, fileRepo] = /^https:\/\/github\.com\/([^/]+)\/([^/]+)\/blob\//.exec(file?.html_url ?? '') ?? [];
+  const [, encodedPath] = /\/repos\/[^/]+\/[^/]+\/contents\/([^?#]+)/.exec(file?.url ?? '') ?? [];
+  if (!fileRepo || !encodedPath) return null;
   const path = decodeURIComponent(encodedPath);
-  const { data } = await octokit.repos.getContent({ owner: fileOwner, repo: fileRepo, path });
+  const { data } = await octokit.repos.getContent({ owner: fileOwner, repo: fileRepo, path }).catch((err: unknown) => {
+    // Not the 404 of a repo without a profile: the profile says this file exists.
+    if (getHttpStatusCode(err) !== 404) throw err;
+    throw new Error(`the community profile names ${fileOwner}/${fileRepo}/${path}, which was not found`);
+  });
   if (Array.isArray(data) || data.type !== 'file') return null;
   return { path, repo: `${fileOwner}/${fileRepo}`, text: decodeBase64(data.content) };
 }

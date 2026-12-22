@@ -123,7 +123,7 @@ describe('runVet: PR template and README-linked docs (#2013)', () => {
   });
 
   it.each([
-    ['CONTRIBUTING links to it', 'See our [AI rules](docs/AI_USAGE.md).', 'docs/AI_USAGE.md'],
+    ['CONTRIBUTING links to it', 'See our [AI rules](/docs/AI_USAGE.md).', 'docs/AI_USAGE.md'],
     ['nothing links to it', 'Thanks for contributing.', 'AI_POLICY.md'],
   ])('reads a ban from the AI policy when %s (#2216)', async (_name, rawContent, policyPath) => {
     getContent.mockImplementation(({ path }: { path: string }) =>
@@ -161,12 +161,46 @@ describe('runVet: PR template and README-linked docs (#2013)', () => {
     expect(mockSetRepoPolicy.mock.calls[0][1].source).toContainEqual(expect.objectContaining({ file: policyPath }));
   });
 
-  it('a linked policy found nowhere makes the reading incomplete; a missing AI_POLICY.md nobody links to does not (#2224)', async () => {
+  it('a dead link to a policy leaves the reading complete, so a stored policy still refreshes (#2224)', async () => {
     getContent.mockRejectedValue(notFound);
     mockOctokit.value = { repos: { getContent, getReadme: vi.fn().mockRejectedValue(notFound) } };
 
-    expect((await readExtraDocs('owner/repo', 'See [AI rules](AI_POLICY.md).')).complete).toBe(false);
-    expect((await readExtraDocs('owner/repo', 'Thanks for contributing.')).complete).toBe(true);
+    expect((await readExtraDocs('owner/repo', 'See [AI rules](AI_POLICY.md).')).complete).toBe(true);
+  });
+
+  it('reads every place the link can mean: another file of that name, or a failed read, does not hide the policy (#2224)', async () => {
+    const getReadme = vi.fn().mockRejectedValue(notFound);
+    mockOctokit.value = { repos: { getContent, getReadme } };
+    getContent.mockImplementation(({ path }: { path: string }) => {
+      if (path === '.github/AI_POLICY.md') return Promise.resolve(fileResponse('No AI-generated code.'));
+      return path === 'AI_POLICY.md' ? Promise.resolve(fileResponse('Our product uses AI.')) : Promise.reject(notFound);
+    });
+    const files = async () => {
+      const extra = await readExtraDocs('owner/repo', 'See [AI rules](AI_POLICY.md).');
+      return { complete: extra.complete, files: extra.docs.map((doc) => doc.file).filter((file) => /AI/.test(file)) };
+    };
+    expect(await files()).toEqual({ complete: true, files: ['AI_POLICY.md', '.github/AI_POLICY.md'] });
+
+    getContent.mockImplementation(({ path }: { path: string }) =>
+      path === '.github/AI_POLICY.md'
+        ? Promise.resolve(fileResponse('No AI-generated code.'))
+        : Promise.reject(Object.assign(new Error('Bad Gateway'), { status: 502 })),
+    );
+    expect(await files()).toEqual({ complete: false, files: ['.github/AI_POLICY.md'] });
+  });
+
+  it("follows the AI policy link of the organization's CONTRIBUTING in the organization's repo (#2224)", async () => {
+    mockOctokit.value = { repos: { getContent, getReadme: vi.fn().mockRejectedValue(notFound) } };
+    mockProfileFile.mockResolvedValue({ repo: 'owner/.github', path: 'CONTRIBUTING.md', text: '[AI](AI_POLICY.md)' });
+    getContent.mockImplementation(({ repo, path }: { repo: string; path: string }) =>
+      repo === '.github' && path === 'AI_POLICY.md'
+        ? Promise.resolve(fileResponse('No AI-generated code.'))
+        : Promise.reject(notFound),
+    );
+
+    const extra = await readExtraDocs('owner/repo');
+
+    expect(extra.docs).toContainEqual({ file: 'owner/.github/AI_POLICY.md', content: 'No AI-generated code.' });
   });
 
   it("reads the organization's CONTRIBUTING when the repo has none (#2224)", async () => {
