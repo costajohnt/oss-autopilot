@@ -102,10 +102,14 @@ Once the clone is located:
 cd /path/to/repo
 git switch "<pr-branch>" || { echo "STOP: <pr-branch> is not here (no such local branch, or checked out in another worktree)"; exit 1; }
 git remote add upstream "https://github.com/<upstream-owner>/<repo>.git" 2>/dev/null
-node "${CLAUDE_PLUGIN_ROOT}/packages/core/dist/cli.bundle.cjs" pr-preflight --local --fetch --base "<main-branch>" --json
+node "${CLAUDE_PLUGIN_ROOT}/packages/core/dist/cli.bundle.cjs" pr-preflight --local --fetch --json
 ```
 
-`<pr-branch>` and `<main-branch>` are the PR's `headRefName` and `baseRefName`, names other people chose: apply the name check from the "Rebase Push Protocol" in `workflows/reference.md` before either goes into a command, and stop when `git switch` fails (a later rebase would act on whatever is checked out). `--local` makes no GitHub call and `<main-branch>` is the PR's base branch. Read `data.behind`: the number of commits the branch is behind `data.remote`/`data.base` after a fetch (`null` means the ref could not be fetched; the `upstream-drift` entry's `summary` says why). Ignore the other `data.checks` entries and the exit code here: they gate a new PR. `success: false` means the command did not run; report the error instead of a count.
+`<pr-branch>` is the PR's `headRefName`, a name someone else may have chosen: apply the name check from the "Rebase Push Protocol" in `workflows/reference.md` before it goes into a command, and stop when `git switch` fails (a later rebase would act on whatever is checked out).
+
+`--local` makes no GitHub call. `data.base` is the default branch, and the CLI returns it only when it is a plain branch name. Compare it with the PR's `baseRefName`. When they differ, the PR targets another branch: run the command again with `--base "<baseRefName>"`, but only if `baseRefName` consists of letters, digits, `.`, `_`, `/` and `-` and does not start with `-` or `/`. Any other name can run as a command inside double quotes (`$(...)`): put it in no command, report it to the user and stop (#2174). `<remote>` and `<base>` below are `data.remote` and `data.base` of the last run.
+
+Read `data.behind`: the number of commits the branch is behind `data.remote`/`data.base` after a fetch (`null` means the ref could not be fetched; the `upstream-drift` entry's `summary` says why). Ignore the other `data.checks` entries and the exit code here: they gate a new PR. `success: false` means the command did not run; report the error instead of a count.
 
 If behind, or `git rev-parse -q --verify "refs/oss-autopilot/pre-rebase/<pr-branch>"` prints a saved tip (an earlier run rebased this branch and the push is still pending; after a local rebase the branch is no longer behind), check review state first: `reviewDecision` from `gh pr view NUMBER --repo OWNER/REPO --json reviewDecision`, plus `data.reviews` from `comments <pr-url> --include-own --json` (each entry's `user`, `state` and `submittedAt`; `--include-own` keeps verdict-only approvals; skip entries by the user). `reviewDecision` stays empty on repos that require no review, so a review by someone else in `data.reviews` counts as active even then. A failed or truncated lookup is not a clean result: no rebase and no push until it succeeds:
 

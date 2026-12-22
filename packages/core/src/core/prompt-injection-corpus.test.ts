@@ -314,6 +314,61 @@ describe('end-to-end: toDailyOutput emits fenced commentedIssues bodies (#1372)'
   });
 });
 
+describe('end-to-end: toDailyOutput fences the rendered summary (#2173)', () => {
+  it('titles and reply excerpts rendered into `summary` stay inside one fence', async () => {
+    const { toDailyOutput } = await import('../commands/daily.js');
+    const { formatSummary } = await import('../commands/daily-render.js');
+    const { makeDailyDigest, makeCapacityAssessment, makeFetchedPR } = await import('./test-utils.js');
+    const capacity = makeCapacityAssessment();
+
+    for (const payload of PAYLOADS) {
+      const digest = makeDailyDigest({ needsAddressingPRs: [makeFetchedPR({ title: payload })] });
+      const reply = {
+        repo: 'owner/repo',
+        number: 1,
+        title: payload,
+        url: 'https://github.com/owner/repo/issues/1',
+        userLastCommentedAt: '2026-01-01T00:00:00Z',
+        userLastCommentBody: 'mine',
+        labels: [],
+        daysSinceUserComment: 1,
+        status: 'new_response' as const,
+        lastResponseAuthor: 'attacker',
+        lastResponseBody: payload,
+        lastResponseAt: '2026-01-02T00:00:00Z',
+        isFromMaintainer: false,
+      };
+      const summary = formatSummary(digest, capacity, [reply]);
+      expect(summary).toContain(payload);
+
+      const output = toDailyOutput({
+        digest,
+        capacity,
+        summary,
+        briefSummary: '',
+        actionableIssues: [],
+        attention: { needsAttention: 0, stuckCI: 0, dormantFollowup: 0, waiting: 0 },
+        actionMenu: {
+          items: [],
+          context: {
+            hasActionableIssues: false,
+            actionableCount: 0,
+            hasCapacity: true,
+            hasIssueResponses: true,
+            issueResponseCount: 1,
+          },
+        },
+        commentedIssues: [reply],
+        repoGroups: [],
+        failures: [],
+        warnings: [],
+      });
+
+      expectFenced(output.summary, summary);
+    }
+  });
+});
+
 describe('end-to-end: toDailyOutput fences openPRs lastMaintainerComment bodies (#1420)', () => {
   it('the maintainer-comment excerpt is fenced in digest.openPRs of the agent-facing daily JSON', async () => {
     const { toDailyOutput } = await import('../commands/daily.js');

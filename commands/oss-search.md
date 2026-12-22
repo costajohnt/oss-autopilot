@@ -108,6 +108,8 @@ Task(general-purpose, "Run the CLI search command and return the raw JSON output
 **If `data.candidates` is empty:**
 > "No matching issues found. Scout's search returned zero candidates — the skip list, exclude list, or filters may be too narrow."
 
+Add `data.noResultsMessage` or `data.rateLimitWarning` when present: it names any search phase that failed. A retry starts from the next rotation position, not the same one. When no phase completed (each one failed, for example with a timeout, or none had anything to search) and scout does not blame rate limits, the search returns `success: false` instead and a retry covers the same slice.
+
 Use AskUserQuestion: "Retry" / "Done for now".
 
 ### Dispatch Features Search

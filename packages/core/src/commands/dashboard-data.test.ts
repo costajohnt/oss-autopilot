@@ -1308,10 +1308,32 @@ describe('fetchDashboardData', () => {
         ...makePRCountsResult(),
         searchedPRs: [{ url: 'https://github.com/new/r/pull/3', title: 'moved' }],
       });
+      mockGetOctokit.mockReturnValueOnce({
+        repos: { get: vi.fn().mockResolvedValue({ data: { full_name: 'new/r' } }) },
+      });
 
       await fetchDashboardData('test-token');
 
       expect(mockRenameRepo).toHaveBeenCalledWith('old/r', 'new/r');
+    });
+
+    it('reports a rename it could not confirm, and aborts on a rate limit (#2141)', async () => {
+      mockGetMergedPRs.mockReturnValue([
+        { url: 'https://github.com/old/r/pull/3', title: 'moved', mergedAt: '2026-01-01T00:00:00Z' },
+      ]);
+      mockFetchUserMergedPRCounts.mockResolvedValue({
+        ...makePRCountsResult(),
+        searchedPRs: [{ url: 'https://github.com/new/r/pull/3', title: 'moved' }],
+      });
+      const get = vi.fn().mockRejectedValue(new Error('API rate limit exceeded'));
+      mockGetOctokit.mockReturnValueOnce({ repos: { get } }).mockReturnValueOnce({ repos: { get } });
+
+      const { partialFailures } = await fetchDashboardData('test-token');
+      expect(partialFailures).toEqual(['check renamed repos']);
+      expect(mockRenameRepo).not.toHaveBeenCalled();
+
+      mockIsRateLimitOrAuthError.mockReturnValueOnce(true);
+      await expect(fetchDashboardData('test-token')).rejects.toThrow('rate limit');
     });
 
     it('still stores and serves the digest when the eviction throws', async () => {

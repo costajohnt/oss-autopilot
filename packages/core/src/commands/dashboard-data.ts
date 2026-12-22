@@ -43,6 +43,7 @@ import {
 } from '../core/types.js';
 import type { DailyWarning, ParseIssueListOutput } from '../formatters/json.js';
 import {
+  confirmRepoTransfers,
   evictNeverTrackedRepos,
   fetchClosedLedgerGap,
   fetchMergedLedgerGap,
@@ -490,6 +491,11 @@ export async function fetchDashboardData(token: string): Promise<DashboardFetchR
   // Same for a recent-list truncation (#1928): the short label here, the full sentence already logged.
   partialFailures.push(...recentListTruncations.map((truncation) => truncation.label));
 
+  const searchedPRs = [...mergedResult.searchedPRs, ...closedResult.searchedPRs];
+  const renameWarnings: DailyWarning[] = [];
+  const transfers = await confirmRepoTransfers(octokit, stateManager, searchedPRs, renameWarnings, gapOptions);
+  if (renameWarnings.length > 0) partialFailures.push('check renamed repos');
+
   // Wrap all state mutations in a batch for a single disk write.
   // try-catch: save errors should not crash the dashboard data fetch.
   try {
@@ -510,7 +516,7 @@ export async function fetchDashboardData(token: string): Promise<DashboardFetchR
       // the daily run only: it is the one that reads repository visibility.
       // Separate guards, so one failing does not skip the other.
       try {
-        syncLedgersWithGitHub(stateManager, [...mergedResult.searchedPRs, ...closedResult.searchedPRs], prs);
+        syncLedgersWithGitHub(stateManager, transfers, prs);
       } catch (error) {
         partialFailures.push('clean up PR ledgers');
         warn(MODULE, `Failed to clean up PR ledgers: ${errorMessage(error)}`);

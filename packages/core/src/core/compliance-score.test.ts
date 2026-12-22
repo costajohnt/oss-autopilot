@@ -136,6 +136,93 @@ describe('issueReference check — verified linked issues (#1246 B)', () => {
   });
 });
 
+/** The issue reference check for a body whose references were looked up. */
+function linkedCheck(body: string, linkedIssues: RepoContext['linkedIssues']) {
+  return computeComplianceScore(meta({ body }), { linkedIssues }).checks.issueReference;
+}
+
+function titleStatus(title: string, recentTitles?: string[]) {
+  return computeComplianceScore(meta({ title }), { recentTitles }).checks.title.status;
+}
+
+describe('issueReference check — mentions of closed issues and PRs (#2167)', () => {
+  const closed = { repo: 'owner/repo', crossRepo: false, state: 'closed' as const, closedDaysAgo: 400 };
+
+  it('ignores a mentioned merged PR beside an open closing reference', () => {
+    const open = { number: 1, repo: 'owner/repo', crossRepo: false, state: 'open' as const };
+    const linked = [open, { ...closed, number: 7, mentionOnly: true }];
+    expect(linkedCheck('Closes #1. Follow-up to owner/repo#7', linked).status).toBe('pass');
+  });
+
+  it('scores a lone mention of a closed PR as a reference without a closing keyword', () => {
+    const check = linkedCheck('Follow-up to owner/repo#7', [{ ...closed, number: 7, mentionOnly: true }]);
+    expect(check).toMatchObject({ status: 'warn', detail: 'issue referenced without a closing keyword' });
+  });
+
+  it('does not let a closed mention hide that the closing reference could not be verified', () => {
+    const unverifiable = { number: 1, repo: 'owner/repo', crossRepo: false, state: 'unverifiable' as const };
+    const check = linkedCheck('Closes #1, see #7', [unverifiable, { ...closed, number: 7, mentionOnly: true }]);
+    expect(check.detail).toMatch(/could not be verified/);
+  });
+});
+
+describe('issueReference check — tracker IDs and bare refs (#2195)', () => {
+  const NO_REF = 'Keeps the last page when the count is exact.';
+  const referenceStatus = (title: string, body = NO_REF, recentTitles?: string[]) =>
+    computeComplianceScore(meta({ title, body }), { recentTitles }).checks.issueReference.status;
+
+  it.each(['SPARK-1234: keep the last page', '[SPARK-9] Keep the last page'])(
+    'passes a tracker ID in the title of a repo that uses that tracker: %j',
+    (title) => {
+      expect(referenceStatus(title, NO_REF, ['[SPARK-7][SQL] Add a lock', 'Bump deps'])).toBe('pass');
+      // Possibly a version ("JDK-21"): a reference, but not a sure one.
+      expect(referenceStatus(title, NO_REF, ['Add a lock'])).toBe('warn');
+      expect(referenceStatus(title)).toBe('warn');
+    },
+  );
+
+  it.each([
+    ['Keep the last page', `${NO_REF}\nhttps://issues.example.org/browse/KAFKA-77`],
+    ['Keep the last page', `${NO_REF} [ENG-12](https://linear.app/acme/issue/ENG-12/last-page)`],
+  ])('passes a tracker reference: %j / %j', (title, body) => {
+    expect(referenceStatus(title, body)).toBe('pass');
+  });
+
+  it.each([
+    ['Fixed #12345 -- Keep the last page', NO_REF],
+    ['Keep the last page', `${NO_REF} (#12)`],
+  ])('warns, not fails, on a bare #N: %j / %j', (title, body) => {
+    expect(referenceStatus(title, body)).toBe('warn');
+  });
+
+  it.each([
+    ['Decode UTF-8 and SHA-256 input', NO_REF],
+    ['Patch CVE-2026-1234', NO_REF],
+    ['Keep the last page', `${NO_REF} Colour #000000, &#123; and C#5.`],
+    ['Keep the last page', `${NO_REF}\n<!-- e.g. #12 or https://x.example/browse/ABC-1 -->\n\`see #12\``],
+  ])('still fails without a reference: %j / %j', (title, body) => {
+    expect(referenceStatus(title, body)).toBe('fail');
+  });
+});
+
+describe('title check — against the repo’s own titles (#2195)', () => {
+  const plain = ['Keep the last page', 'Drop Python 3.8', 'Speed up the pager', 'Document retries', 'Add a lock'];
+
+  it('asks for a conventional title only where the repo uses them', () => {
+    const title = 'Retry the upload once';
+    expect(titleStatus(title, plain)).toBe('pass');
+    expect(titleStatus(title, [...plain.slice(0, 3), 'fix: a', 'feat: b', 'docs: c'])).toBe('warn');
+    // Too few titles, or none read, say nothing about the repo.
+    expect(titleStatus(title, plain.slice(0, 4))).toBe('warn');
+    expect(titleStatus(title)).toBe('warn');
+  });
+
+  it('still faults a vague or overlong title there', () => {
+    expect(titleStatus('WIP', plain)).toBe('fail');
+    expect(titleStatus('a '.repeat(TITLE_LENGTH_BUDGET), plain)).toBe('warn');
+  });
+});
+
 describe('issueReference check', () => {
   it('passes on a closing keyword', () => {
     expect(computeComplianceScore(meta({ body: 'Closes #42' })).checks.issueReference.status).toBe('pass');

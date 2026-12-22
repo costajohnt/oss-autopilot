@@ -49,6 +49,7 @@ import {
 } from './validation.js';
 import { readDraft } from './draft.js';
 import { readRepoScripts, type RepoScripts } from '../core/prose-script.js';
+import { findClosingRefs, issueRefKey } from '../core/urls.js';
 
 export interface PrPreflightOptions {
   /** Local clone or worktree; defaults to the current directory. */
@@ -86,6 +87,9 @@ export interface PrPreflightOutput {
   issueUrl: string | null;
   branch: string | null;
   remote: string | null;
+  /** `owner/repo` that `remote` points at; differs from `repo` when the clone has no remote for it. */
+  remoteRepo: string | null;
+  /** The branch the PR targets. Always matches BRANCH_NAME_PATTERN, so it is safe in a shell command (#2174). */
   base: string | null;
   mergeBase: string | null;
   ahead: number | null;
@@ -95,16 +99,24 @@ export interface PrPreflightOutput {
 
 type DriftFacts = Pick<
   PreflightFacts,
-  'remoteRefSha' | 'behind' | 'ahead' | 'mergeBase' | 'overlappingCommits' | 'branchCommits' | 'fetchError'
+  | 'remoteRefSha'
+  | 'behind'
+  | 'ahead'
+  | 'mergeBase'
+  | 'overlappingCommits'
+  | 'uncomparedFiles'
+  | 'branchCommits'
+  | 'uncheckedCommits'
+  | 'fetchError'
 >;
 
 type FetchMode = 'fetch' | 'no-fetch';
 
 const ISSUE_NUMBER = /^#?(\d+)$/;
 const MAX_OVERLAP_LINES = 20;
-// ponytail: a branch with more commits than this has only its newest 200 checked against the commit rules.
+// ponytail: a branch with more commits than this has only its newest 200 checked, and the commit-rules check warns.
 const MAX_BRANCH_COMMITS = 200;
-// ponytail: argv ceiling. A branch touching more files than this is checked on the first 500 only.
+// ponytail: argv ceiling. A branch touching more files than this is checked on the first 500, and the drift check warns.
 const MAX_PATHSPECS = 500;
 
 /** Output of a command that may legitimately fail (missing ref, unborn HEAD); null when it does. */
@@ -172,7 +184,10 @@ async function fetchGitHubFacts(
   };
 }
 
-type TargetFacts = Pick<PreflightFacts, 'repo' | 'remote' | 'remoteRepo' | 'issueUrl'>;
+type TargetFacts = Pick<
+  PreflightFacts,
+  'repo' | 'remote' | 'remoteRepo' | 'issueUrl' | 'isIssueFromBody' | 'uncheckedIssues' | 'isNewPr'
+>;
 type NetworkFacts = Pick<
   PreflightFacts,
   | 'networkSkip'
@@ -215,12 +230,15 @@ interface Attempt<T> {
 
 const NOT_RUN = { value: null, error: null };
 
-/** One GitHub read. A failure is recorded for its check; bad input (an issue that does not exist) still throws. */
-async function attempt<T>(read: () => Promise<T>): Promise<Attempt<T>> {
+/**
+ * One GitHub read. A failure is recorded for its check; bad input from the caller (an issue that does not exist)
+ * still throws, unless the input was derived: then it is recorded too, so the other checks can say what is wrong.
+ */
+async function attempt<T>(read: () => Promise<T>, isInputDerived = false): Promise<Attempt<T>> {
   try {
     return { value: await read(), error: null };
   } catch (err) {
-    if (err instanceof ValidationError) throw err;
+    if (!isInputDerived && err instanceof ValidationError) throw err;
     return { value: null, error: errorMessage(err).split('\n', 1)[0] };
   }
 }
@@ -248,10 +266,10 @@ async function gatherNetworkFacts(
   const parsed = issueUrl ? parseGitHubUrl(issueUrl) : null;
   const github = await attempt(() => fetchGitHubFacts(octokit, repo, options.base));
   const issue: Attempt<IssueVerification> = parsed
-    ? await attempt(() => fetchIssueVerification(octokit, parsed))
+    ? await attempt(() => fetchIssueVerification(octokit, parsed), target.isIssueFromBody)
     : NOT_RUN;
-  // The cap gates a new PR, so it runs only for an issue; its search needs the username.
-  const cap: Attempt<RepoCapStatus> = parsed && login ? await attempt(() => runRepoCap({ repo })) : NOT_RUN;
+  // The cap gates a new PR, with or without an issue (#2130); its search needs the username.
+  const cap: Attempt<RepoCapStatus> = login && target.isNewPr ? await attempt(() => runRepoCap({ repo })) : NOT_RUN;
   // One more read only where the recorded policy waits for a maintainer's label (#2040).
   const labels: Attempt<string[]> =
     parsed && shouldReadLabels ? await attempt(() => fetchIssueLabels(octokit, parsed)) : NOT_RUN;
@@ -269,12 +287,20 @@ async function gatherNetworkFacts(
   };
 }
 
-/** `git log --oneline` lines for commits in `mergeBase..upstream` touching files changed in `mergeBase..HEAD`. */
-function overlappingCommits(dir: string, mergeBase: string, upstream: string): string[] {
+/**
+ * `git log --oneline` lines for commits in `mergeBase..upstream` touching files changed in `mergeBase..HEAD`,
+ * and how many of those files were past the limit.
+ */
+function overlapFacts(
+  dir: string,
+  mergeBase: string,
+  upstream: string,
+): Pick<PreflightFacts, 'overlappingCommits' | 'uncomparedFiles'> {
   const files = git(dir, ['diff', '--name-only', '-z', mergeBase, 'HEAD'])
     .split('\0')
     .filter((file) => file !== '');
-  if (files.length === 0) return [];
+  // With no upstream commit since the merge base there is nothing to compare a file with.
+  if (mergeBase === upstream || files.length === 0) return { overlappingCommits: [], uncomparedFiles: 0 };
   const range = `${mergeBase}..${upstream}`;
   const limit = `--max-count=${MAX_OVERLAP_LINES}`;
   const log = git(dir, [
@@ -286,22 +312,24 @@ function overlappingCommits(dir: string, mergeBase: string, upstream: string): s
     '--',
     ...files.slice(0, MAX_PATHSPECS),
   ]);
-  return log.split('\n').filter((line) => line !== '');
+  return {
+    overlappingCommits: log.split('\n').filter((line) => line !== ''),
+    uncomparedFiles: Math.max(0, files.length - MAX_PATHSPECS),
+  };
 }
 
-/** Full messages of the branch's own non-merge commits since `mergeBase`, newest first. */
-function branchCommits(dir: string, mergeBase: string): string[] {
-  const log = git(dir, [
-    'log',
-    '--no-merges',
-    `--max-count=${MAX_BRANCH_COMMITS}`,
-    '--format=%B%x00',
-    `${mergeBase}..HEAD`,
-  ]);
-  return log
-    .split('\0')
-    .map((message) => message.trim())
-    .filter((message) => message !== '');
+/** Full messages of the branch's own non-merge commits since `mergeBase`, newest first, and how many were past the limit. */
+function commitFacts(dir: string, mergeBase: string): Pick<PreflightFacts, 'branchCommits' | 'uncheckedCommits'> {
+  const range = `${mergeBase}..HEAD`;
+  const log = git(dir, ['log', '--no-merges', `--max-count=${MAX_BRANCH_COMMITS}`, '--format=%B%x00', range]);
+  const total = Number(git(dir, ['rev-list', '--count', '--no-merges', range]));
+  return {
+    branchCommits: log
+      .split('\0')
+      .map((message) => message.trim())
+      .filter((message) => message !== ''),
+    uncheckedCommits: Math.max(0, total - MAX_BRANCH_COMMITS),
+  };
 }
 
 /**
@@ -324,7 +352,9 @@ function gatherDriftFacts(dir: string, remote: string | null, base: string | nul
     ahead: null,
     mergeBase: null,
     overlappingCommits: [],
+    uncomparedFiles: 0,
     branchCommits: null,
+    uncheckedCommits: 0,
   };
   if (!remote || !base) return { ...none, fetchError: null };
   const fetchError = mode === 'fetch' ? fetchBase(dir, remote, base) : null;
@@ -333,15 +363,9 @@ function gatherDriftFacts(dir: string, remote: string | null, base: string | nul
   if (!remoteRefSha || !counts) return { ...none, remoteRefSha, fetchError };
   const [behind, ahead] = counts.split(/\s+/).map(Number);
   const mergeBase = tryGit(dir, ['merge-base', remoteRefSha, 'HEAD']);
-  return {
-    remoteRefSha,
-    behind,
-    ahead,
-    mergeBase,
-    fetchError,
-    overlappingCommits: mergeBase ? overlappingCommits(dir, mergeBase, remoteRefSha) : [],
-    branchCommits: mergeBase ? branchCommits(dir, mergeBase) : null,
-  };
+  const measured = { ...none, remoteRefSha, behind, ahead, mergeBase, fetchError };
+  if (!mergeBase) return measured;
+  return { ...measured, ...overlapFacts(dir, mergeBase, remoteRefSha), ...commitFacts(dir, mergeBase) };
 }
 
 /**
@@ -364,13 +388,41 @@ function repoRoot(dir: string): string {
   return root;
 }
 
-/** Which repository the PR goes to and which remote stands for it. */
-function resolveTarget(remotes: GitRemote[], issue: string | undefined): TargetFacts {
+/** URLs of the issues the staged body closes, once each; a bare `#N` is in `repo`, the PR's target. */
+function closedIssueUrls(body: string | null, repo: string | null): string[] {
+  const refs = findClosingRefs(body ?? '', { markdown: true });
+  const byKey = new Map<string, string>();
+  for (const ref of refs) {
+    const url = `https://github.com/${ref.repo ?? repo ?? ''}/issues/${ref.number}`;
+    const key = issueRefKey(url);
+    if (key !== null && !byKey.has(key)) byKey.set(key, url);
+  }
+  return Array.from(byKey.values());
+}
+
+/**
+ * Which repository the PR goes to, which remote stands for it, and which issue it is for: the given one, else the
+ * first issue of that repository the staged body closes (#2130). The body never picks the repository.
+ */
+function resolveTarget(remotes: GitRemote[], issue: string | undefined, staged: StagedPrText): TargetFacts {
   const fromIssue = issueRepo(issue);
   const remote = pickRemote(remotes, fromIssue);
   const remoteRepo = repoName(remote);
   const repo = fromIssue ?? remoteRepo;
-  return { repo, remoteRepo, remote: remote?.name ?? null, issueUrl: issueUrlFor(issue, repo) };
+  const closed = closedIssueUrls(staged.prBody, repo);
+  const inRepo = `https://github.com/${repo ?? ''}/`.toLowerCase();
+  const fromBody = issue === undefined ? closed.find((url) => url.toLowerCase().startsWith(inRepo)) : undefined;
+  const issueUrl = fromBody ?? issueUrlFor(issue, repo);
+  const checkedKey = issueUrl === null ? null : issueRefKey(issueUrl);
+  return {
+    repo,
+    remoteRepo,
+    issueUrl,
+    remote: remote?.name ?? null,
+    isIssueFromBody: fromBody !== undefined,
+    uncheckedIssues: closed.filter((url) => issueRefKey(url) !== checkedKey),
+    isNewPr: issue !== undefined || staged.prTitle !== null || staged.prBody !== null,
+  };
 }
 
 type HeadFacts = Pick<PreflightFacts, 'branch' | 'dirtyCount' | 'login' | 'pushRemote'>;
@@ -432,6 +484,17 @@ export interface PreflightRun {
   headSha: string | null;
 }
 
+/**
+ * Refuse a branch name the upstream repository or the clone supplied that is not a plain one: it is returned to
+ * agents that put it in shell commands, where double quotes do not stop `$(...)` (#2174).
+ */
+function assertPlainBranch(name: string | null | undefined, source: string): void {
+  if (name === null || name === undefined || BRANCH_NAME_PATTERN.test(name)) return;
+  throw new ValidationError(
+    `${source} is named ${JSON.stringify(name)}: only letters, digits, ".", "_", "/" and "-" are accepted, because the name is used in shell commands. Do not run a command with it`,
+  );
+}
+
 /** Run every preflight check against staged text already read; `pr-create` sends exactly the text it checked (#2085). */
 export async function runPreflightOnText(options: PreflightRunOptions, staged: StagedPrText): Promise<PreflightRun> {
   if (options.base !== undefined && !BRANCH_NAME_PATTERN.test(options.base)) {
@@ -440,13 +503,15 @@ export async function runPreflightOnText(options: PreflightRunOptions, staged: S
   const dir = repoRoot(options.dir ?? process.cwd());
   const headSha = tryGit(dir, ['rev-parse', '--verify', '--quiet', 'HEAD']);
   const remotes = parseRemotesOutput(git(dir, ['remote', '-v']));
-  const target = resolveTarget(remotes, options.issue);
+  const target = resolveTarget(remotes, options.issue, staged);
   const sm = getStateManager();
   const login = sm.getState().config.githubUsername || null;
   const policy = policyFacts(sm.getState(), target.repo);
   const shouldReadLabels = policy.policy?.prGate === 'maintainer-label';
   const network = await gatherNetworkFacts(target, options, login, shouldReadLabels, staged);
   const localDefault = localDefaultBranch(dir, target.remote);
+  assertPlainBranch(network.github?.defaultBranch, `The default branch of ${target.repo ?? 'the repository'}`);
+  assertPlainBranch(localDefault, 'The default branch the clone records');
   const base = options.base ?? network.github?.defaultBranch ?? localDefault;
   const facts: PreflightFacts = {
     ...target,
@@ -461,9 +526,9 @@ export async function runPreflightOnText(options: PreflightRunOptions, staged: S
     isDraft: options.draft === true,
     allowScriptMismatch: options.allowScriptMismatch === true,
   };
-  const { repo, remote, issueUrl, branch, mergeBase, ahead, behind } = facts;
+  const { repo, remote, remoteRepo, issueUrl, branch, mergeBase, ahead, behind } = facts;
   const result = runPreflightChecks(facts);
-  const output = { ...result, dir, repo, issueUrl, branch, remote, base, mergeBase, ahead, behind };
+  const output = { ...result, dir, repo, issueUrl, branch, remote, remoteRepo, base, mergeBase, ahead, behind };
   return { output, facts, remotes, headSha };
 }
 
