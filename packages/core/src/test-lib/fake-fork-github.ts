@@ -28,7 +28,7 @@ export interface FakeBranch {
   tipMerged?: boolean;
   /** Commits the tip has that the parent's default branch lacks; default 0 (the parent has it). */
   aheadOfParent?: number;
-  /** The parent's branch of the same name contains the tip (the compare's second base). */
+  /** The parent's branch of the same name: true when it contains the tip, false when it does not; no such branch by default. */
   inParentSameName?: boolean;
   /** Status the compare of this tip fails with. */
   compareStatus?: number;
@@ -36,8 +36,16 @@ export interface FakeBranch {
 
 export interface FakeTag {
   name: string;
-  /** The parent has the tag at the same object; default true. */
+  /** The parent has a tag of this name; default true. */
   inParent?: boolean;
+  /** The commit an annotated tag points at; default `<name>-commit`, null for a tag of something else. */
+  commit?: string | null;
+  /** The parent's tag of this name is at this commit instead (the parent moved it). */
+  parentCommit?: string;
+  /** What in the parent contains the fork's tag commit: its default branch, or its current tag commit. */
+  reachableFrom?: 'default' | 'tag';
+  /** Status the compare of the tag's commit fails with. */
+  compareStatus?: number;
 }
 
 export interface FakeFork {
@@ -46,16 +54,18 @@ export interface FakeFork {
   isFork?: boolean;
   createdAt?: string;
   openPRsToFork?: number;
+  /** Closed, unmerged PRs whose base is the fork. */
+  closedPRsToFork?: number;
   branches: FakeBranch[];
-  /** Pages of branches after the first come back as a missing repository. */
+  /** Pages of branches after the first fail as a missing repository. */
   brokenRefs?: boolean;
-  /** The open-PR lookup comes back as a missing repository. */
+  /** The open-PR lookup fails as a missing repository. */
   brokenOpenPRLookup?: boolean;
   /** The parent's default branch; default `main`, null for none. */
   parentDefaultBranch?: string | null;
   releases?: number;
   tags?: FakeTag[];
-  /** The fork's tag listing comes back as a missing repository. */
+  /** The fork's tag listing fails as a missing repository. */
   brokenTags?: boolean;
 }
 
@@ -80,6 +90,10 @@ export interface FakeWorld {
   renames?: Record<string, string>;
   /** Lowercase names a REST read finds no repository for. */
   missingRepos?: string[];
+  /** Lowercase name to the error a REST read of it fails with. */
+  readFailures?: Record<string, { status: number; message?: string }>;
+  /** Lowercase name to its parent and source, for a repository outside `forks` that is itself a fork. */
+  forkOf?: Record<string, { parent: string; source: string }>;
 }
 
 const FORK_CREATED = '2026-01-01T00:00:00Z';
@@ -142,37 +156,66 @@ function repoNode(fork: FakeFork) {
     createdAt: fork.createdAt ?? FORK_CREATED,
     parent: fork.parent ? { nameWithOwner: fork.parent, defaultBranchRef: defaultBranchRef(fork) } : null,
     pullRequests: { totalCount: fork.openPRsToFork ?? 0 },
+    closedPullRequests: { totalCount: fork.closedPRsToFork ?? 0 },
     releases: { totalCount: fork.releases ?? 0 },
     refs: refs(fork, null),
   };
 }
 
-function defaultBranchRef(fork: FakeFork): { name: string } | null {
+/** The commit the parent's branch `name` is at. */
+const parentOid = (name: string) => `${name}@parent`;
+
+function defaultBranchRef(fork: FakeFork): { name: string; target: { oid: string } } | null {
   const name = fork.parentDefaultBranch === undefined ? 'main' : fork.parentDefaultBranch;
-  return name === null ? null : { name };
+  return name === null ? null : { name, target: { oid: parentOid(name) } };
 }
 
-const tagOid = (tag: FakeTag) => `${tag.name}-tag`;
+const tagCommit = (tag: FakeTag) => (tag.commit === undefined ? `${tag.name}-commit` : tag.commit);
+
+/** An annotated tag's target: the tag object, then the commit it points at (or a tree). */
+function tagTarget(oid: string, commit: string | null) {
+  const target = commit === null ? { __typename: 'Tree', oid: `${oid}-tree` } : { __typename: 'Commit', oid: commit };
+  return { __typename: 'Tag', oid, target };
+}
+
+/** What Octokit does with a repository GitHub cannot resolve: it throws, with the null data attached. */
+function missingRepository(): Error {
+  const message = 'Could not resolve to a Repository with the name given.';
+  return Object.assign(new Error(`Request failed due to following response errors:\n - ${message}`), {
+    errors: [{ type: 'NOT_FOUND', path: ['repository'], message }],
+    data: { repository: null },
+  });
+}
 
 /** A page of the fork's tags. */
 function forkTags(fork: FakeFork | undefined, after: unknown): unknown {
-  if (!fork || fork.brokenTags) return { repository: null };
+  if (!fork || fork.brokenTags) throw missingRepository();
   const { slice, pageInfo } = page(fork.tags ?? [], 100, after);
-  return {
-    repository: { refs: { pageInfo, nodes: slice.map((t) => ({ name: t.name, target: { oid: tagOid(t) } })) } },
-  };
+  const nodes = slice.map((t) => ({ name: t.name, target: tagTarget(`${t.name}-tag`, tagCommit(t)) }));
+  return { repository: { refs: { pageInfo, nodes } } };
 }
 
-/** The parent's tags `t0`, `t1`, ... by qualified name: the same object when the parent has the tag, else no ref. */
-function parentTags(world: FakeWorld, vars: Record<string, unknown>): unknown {
+/** The parent's ref by qualified name, or null when it has none. */
+function parentRef(fork: FakeFork, qualifiedName: string): unknown {
+  const tag = fork.tags?.find((t) => `refs/tags/${t.name}` === qualifiedName);
+  if (tag) {
+    if (tag.inParent === false) return null;
+    if (tag.parentCommit === undefined) return { target: tagTarget(`${tag.name}-tag`, tagCommit(tag)) };
+    return { target: tagTarget(`${tag.name}-moved-tag`, tag.parentCommit) };
+  }
+  const branch = fork.branches.find((b) => `refs/heads/${b.name}` === qualifiedName);
+  const isDefault = qualifiedName === `refs/heads/${defaultBranchRef(fork)?.name}`;
+  if (!branch || (!isDefault && branch.inParentSameName === undefined)) return null;
+  return { target: { __typename: 'Commit', oid: parentOid(branch.name) } };
+}
+
+/** The parent's refs `t0`, `t1`, ... by qualified name. */
+function parentRefs(world: FakeWorld, vars: Record<string, unknown>): unknown {
   const parent = `${String(vars.owner)}/${String(vars.name)}`.toLowerCase();
   const fork = world.forks.find((f) => f.parent?.toLowerCase() === parent);
-  if (!fork) return { repository: null };
+  if (!fork) throw missingRepository();
   const repository: Record<string, unknown> = {};
-  for (let i = 0; vars[`t${i}`] !== undefined; i++) {
-    const tag = fork.tags?.find((t) => `refs/tags/${t.name}` === vars[`t${i}`]);
-    repository[`t${i}`] = tag && tag.inParent !== false ? { target: { oid: tagOid(tag) } } : null;
-  }
+  for (let i = 0; vars[`t${i}`] !== undefined; i++) repository[`t${i}`] = parentRef(fork, String(vars[`t${i}`]));
   return { repository };
 }
 
@@ -180,24 +223,49 @@ function httpError(status: number, message = `HTTP ${status}`): Error {
   return Object.assign(new Error(message), { status });
 }
 
-/** The REST compare of a parent branch with a fork's tip commit. */
-function compare(world: FakeWorld, owner: string, repo: string, basehead: string) {
-  const [base, head] = basehead.split('...', 2);
-  const parent = `${owner}/${repo}`.toLowerCase();
-  const fork = world.forks.find((f) => f.parent?.toLowerCase() === parent && f.branches.some((b) => tipOf(b) === head));
-  const branch = fork?.branches.find((b) => tipOf(b) === head);
-  if (!fork || !branch) throw httpError(404, 'Not Found');
-  if (branch.compareStatus) throw httpError(branch.compareStatus);
-  let aheadBy: number;
-  if (base === defaultBranchRef(fork)?.name) aheadBy = branch.aheadOfParent ?? 0;
-  else if (base === branch.name && branch.inParentSameName) aheadBy = 0;
-  else throw httpError(404, 'Not Found');
+function compareAnswer(aheadBy: number) {
   return { data: { status: aheadBy === 0 ? 'behind' : 'diverged', ahead_by: aheadBy } };
 }
 
-/** The two tag queries: the fork's tag pages, and the parent's tags by name. */
-function tagAnswer(world: FakeWorld, query: string, vars: Record<string, unknown>): unknown {
-  if (query.includes('ref(qualifiedName: $t')) return parentTags(world, vars);
+/** The compare of a fork tag's commit with a parent commit. */
+function compareTag(fork: FakeFork, tag: FakeTag, base: string) {
+  if (tag.compareStatus) throw httpError(tag.compareStatus);
+  const containing = tag.reachableFrom === 'tag' ? tag.parentCommit : defaultBranchRef(fork)?.target.oid;
+  const isContained = tag.reachableFrom !== undefined && base === containing;
+  return compareAnswer(isContained ? 0 : 1);
+}
+
+/**
+ * The REST compare in the parent. Like GitHub, a base that is a hex object id
+ * or ends in `-<n>-g<sha>` is read as that commit, whatever branch has the
+ * name, and it resolves even when only the fork has it (shared storage).
+ */
+function compare(world: FakeWorld, owner: string, repo: string, basehead: string) {
+  const [base, head] = basehead.split('...', 2);
+  const parent = `${owner}/${repo}`.toLowerCase();
+  const forks = world.forks.filter((f) => f.parent?.toLowerCase() === parent);
+  for (const fork of forks) {
+    const tag = fork.tags?.find((t) => tagCommit(t) === head);
+    if (tag) return compareTag(fork, tag, base);
+    const branch = fork.branches.find((b) => tipOf(b) === head);
+    if (branch) return compareBranch(fork, branch, base, head);
+  }
+  throw httpError(404, 'Not Found');
+}
+
+function compareBranch(fork: FakeFork, branch: FakeBranch, base: string, head: string) {
+  if (branch.compareStatus) throw httpError(branch.compareStatus);
+  const sha = /^(?:.+-\d+-g)?([\da-f]{4,40})$/.exec(base)?.[1];
+  if (sha !== undefined && head.startsWith(sha)) return { data: { status: 'identical', ahead_by: 0 } };
+  const isAt = (name: string | undefined) => name !== undefined && [name, parentOid(name)].includes(base);
+  if (isAt(defaultBranchRef(fork)?.name)) return compareAnswer(branch.aheadOfParent ?? 0);
+  if (branch.inParentSameName === undefined || !isAt(branch.name)) throw httpError(404, 'Not Found');
+  return compareAnswer(branch.inParentSameName ? 0 : 1);
+}
+
+/** The parent's refs by name, and the fork's tag pages. */
+function refAnswer(world: FakeWorld, query: string, vars: Record<string, unknown>): unknown {
+  if (query.includes('ref(qualifiedName: $t')) return parentRefs(world, vars);
   if (query.includes('refs/tags/')) return forkTags(find(world, vars.owner, vars.name), vars.after);
   return undefined;
 }
@@ -210,14 +278,14 @@ function branchPRs(world: FakeWorld, vars: Record<string, unknown>): Record<stri
   const out: Record<string, unknown> = {};
   for (let i = 0; vars[`o${i}`] !== undefined; i++) {
     const fork = find(world, vars[`o${i}`], vars[`n${i}`]);
-    const branch = fork?.branches.find((b) => `refs/heads/${b.name}` === vars[`r${i}`]);
-    const tipPRs = [...(branch?.tipPRs ?? []), ...(branch?.tipMerged ? [{ state: 'MERGED', base: fork?.parent }] : [])];
+    if (!fork) throw missingRepository();
+    const branch = fork.branches.find((b) => `refs/heads/${b.name}` === vars[`r${i}`]);
+    const tipPRs = [...(branch?.tipPRs ?? []), ...(branch?.tipMerged ? [{ state: 'MERGED', base: fork.parent }] : [])];
     out[`b${i}`] = {
-      ref: branch &&
-        fork && {
-          associatedPullRequests: { nodes: prsOf(branch, fork).map((pr) => prNode(pr)) },
-          target: { associatedPullRequests: { nodes: tipPRs.map((pr) => prNode(pr)) } },
-        },
+      ref: branch && {
+        associatedPullRequests: { nodes: prsOf(branch, fork).map((pr) => prNode(pr)) },
+        target: { associatedPullRequests: { nodes: tipPRs.map((pr) => prNode(pr)) } },
+      },
     };
   }
   return out;
@@ -225,7 +293,7 @@ function branchPRs(world: FakeWorld, vars: Record<string, unknown>): Record<stri
 
 /** A page of branches with their count of open PRs, as the open-PR lookup reads them. */
 function openPRRefs(fork: FakeFork | undefined, after: unknown): unknown {
-  if (!fork || fork.brokenOpenPRLookup) return { repository: null };
+  if (!fork || fork.brokenOpenPRLookup) throw missingRepository();
   const { slice, pageInfo } = page(fork.branches, 25, after);
   const nodes = slice.map((b) => ({
     name: b.name,
@@ -249,15 +317,29 @@ function answer(world: FakeWorld, query: string, vars: Record<string, unknown>):
       },
     };
   }
-  const tags = tagAnswer(world, query, vars);
-  if (tags !== undefined) return tags;
+  const refsFound = refAnswer(world, query, vars);
+  if (refsFound !== undefined) return refsFound;
   if (query.includes('qualifiedName')) return branchPRs(world, vars);
   const fork = find(world, vars.owner, vars.name);
   if (query.includes('associatedPullRequests(states: OPEN, first: 1)')) return openPRRefs(fork, vars.after);
   if (query.startsWith('query($owner: String!, $name: String!, $after')) {
-    return { repository: fork && !fork.brokenRefs ? { refs: refs(fork, vars.after) } : null };
+    if (!fork || fork.brokenRefs) throw missingRepository();
+    return { repository: { refs: refs(fork, vars.after) } };
   }
-  return { repository: fork ? repoNode(fork) : null };
+  if (!fork) throw missingRepository();
+  return { repository: repoNode(fork) };
+}
+
+/** Fail a REST read of `name` the way the world says it fails. */
+function throwIfUnreadable(world: FakeWorld, name: string): void {
+  if (world.missingRepos?.includes(name)) throw httpError(404, 'Not Found');
+  const failure = world.readFailures?.[name];
+  if (failure) throw httpError(failure.status, failure.message);
+}
+
+function lineageOf(world: FakeWorld, name: string, fork: FakeFork | undefined) {
+  const parent = fork?.parent ?? null;
+  return world.forkOf?.[name] ?? { parent, source: parent };
 }
 
 export function fakeOctokit(world: FakeWorld) {
@@ -270,16 +352,18 @@ export function fakeOctokit(world: FakeWorld) {
   });
   const get = vi.fn(async ({ owner, repo }: { owner: string; repo: string }) => {
     const name = `${owner}/${repo}`;
-    if (world.missingRepos?.includes(name.toLowerCase())) throw httpError(404, 'Not Found');
+    throwIfUnreadable(world, name.toLowerCase());
     const override = world.restOverride?.[name];
     const fork = find(world, owner, repo);
     const isFork = override ? override.fork : (fork?.isFork ?? true);
-    const hasParent = override ? override.parent : Boolean(fork?.parent);
+    const { parent, source } = lineageOf(world, name.toLowerCase(), fork);
+    const hasParent = override ? override.parent : parent !== null;
     return {
       data: {
         full_name: world.renames?.[name.toLowerCase()] ?? name,
         fork: isFork,
-        parent: hasParent ? { full_name: fork?.parent ?? 'x/y' } : undefined,
+        parent: hasParent ? { full_name: parent ?? 'x/y' } : undefined,
+        source: hasParent ? { full_name: source ?? 'x/y' } : undefined,
         owner: { login: override?.owner ?? owner },
       },
     };

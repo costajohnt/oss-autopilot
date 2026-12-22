@@ -34,12 +34,13 @@ function branch(name: string, overrides: Partial<ForkBranch> = {}): ForkBranch {
 const FORK: ForkFacts = {
   repo: 'me/proj',
   parent: 'up/proj',
-  parentDefaultBranch: 'main',
+  parentDefaultOid: 'main@parent',
   isFork: true,
   releaseCount: 0,
   tagReasons: [],
   createdAt: '2026-01-01T00:00:00Z',
   openPRsToFork: 0,
+  closedPRsToFork: 0,
   branchCount: 1,
   branches: [branch('main')],
   hasAllBranches: true,
@@ -49,6 +50,7 @@ const CTX: PruneContext = {
   login: LOGIN,
   openPRHeadRepos: new Set(),
   referencedRepos: new Set(),
+  unresolvedRepoNames: new Set(),
   keepForks: new Set(),
   branchPRs: new Map(),
 };
@@ -96,6 +98,12 @@ describe('evaluateFork: the five keep conditions (#1912)', () => {
   it('2. keeps a fork an open PR targets, from the first one (#2186)', () => {
     expect(evaluateFork({ ...FORK, openPRsToFork: 1 }, CTX).reasons).toEqual(['1 open PR(s) target this fork']);
     expect(evaluateFork({ ...FORK, openPRsToFork: 2 }, CTX).reasons).toEqual(['2 open PR(s) target this fork']);
+  });
+
+  it('2. keeps a fork with a closed, unmerged PR into it: its commits may live only in the pull refs', () => {
+    expect(evaluateFork({ ...FORK, closedPRsToFork: 1 }, CTX).reasons).toEqual([
+      '1 closed, unmerged PR(s) target this fork: their commits may exist only in its pull request refs',
+    ]);
   });
 
   it('3. keeps a branch of your commits that no PR finished', () => {
@@ -166,6 +174,14 @@ describe('evaluateFork: the five keep conditions (#1912)', () => {
   it('4. keeps a fork local state refers to, by the fork or its parent', () => {
     expect(evaluateFork(FORK, { ...CTX, referencedRepos: new Set(['up/proj']) }).verdict).toBe('KEEP');
     expect(evaluateFork(FORK, { ...CTX, referencedRepos: new Set(['me/proj']) }).verdict).toBe('KEEP');
+  });
+
+  it('4. keeps a fork named like a repository of local state that GitHub did not return, by the fork or its parent', () => {
+    const ctx = { ...CTX, unresolvedRepoNames: new Set(['proj']) };
+    const reason = 'local state refers to a repository of the same name that GitHub did not return';
+    expect(evaluateFork({ ...FORK, repo: 'me/Proj', parent: 'up/other' }, ctx).reasons).toEqual([reason]);
+    expect(evaluateFork({ ...FORK, repo: 'me/proj-1', parent: 'up/Proj' }, ctx).reasons).toEqual([reason]);
+    expect(evaluateFork({ ...FORK, repo: 'me/proj-1', parent: 'up/other' }, ctx).verdict).toBe('PRUNE');
   });
 
   it('5. keeps a fork on keepForks, by the fork or its parent', () => {
@@ -358,7 +374,7 @@ describe('the GraphQL reads', () => {
     expect(octokit.repos.compareCommitsWithBasehead).toHaveBeenCalledWith({
       owner: 'up',
       repo: 'clean',
-      basehead: 'main...main-tip',
+      basehead: 'main@parent...main-tip',
       per_page: 1,
     });
   });
@@ -403,6 +419,15 @@ describe('the GraphQL reads', () => {
       // The parent comparison decides nothing once the open-PR check could not finish.
       expect(octokit.repos.compareCommitsWithBasehead).not.toHaveBeenCalled();
     }
+  });
+
+  it('asks for closed PRs into the fork, the parent default commit, and what an annotated tag points at', async () => {
+    const { octokit } = await verdictOf(oneFork({ tags: [{ name: 'v1' }] }));
+    const queries = octokit.graphql.mock.calls.map(([query]) => query);
+    expect(queries[0]).toContain('closedPullRequests: pullRequests(states: CLOSED) { totalCount }');
+    expect(queries[0]).toContain('parent { nameWithOwner defaultBranchRef { target { oid } } }');
+    const tagQueries = queries.filter((query) => query.includes('... on Tag { target { __typename oid } }'));
+    expect(tagQueries).toHaveLength(2);
   });
 
   it('collects the head repositories of every open PR', async () => {
@@ -470,8 +495,8 @@ describe('the parent comparison (#2128)', () => {
     const pruned = await verdictOf(oneFork({ branches: [{ ...release, inParentSameName: true }] }));
     expect(pruned.verdict.safeBranches).toEqual([{ name: 'release-1', tipOid: 'release-1-tip', why: 'in parent' }]);
     expect(pruned.octokit.repos.compareCommitsWithBasehead.mock.calls.map(([args]) => args.basehead)).toEqual([
-      'main...release-1-tip',
-      'release-1...release-1-tip',
+      'main@parent...release-1-tip',
+      'release-1@parent...release-1-tip',
     ]);
   });
 
@@ -512,14 +537,114 @@ describe('the parent comparison (#2128)', () => {
   });
 });
 
-describe('the parent comparison never takes a hex branch name as a base (#2128 review)', () => {
-  it('keeps a fork whose hex-named branch is not in the parent default branch', async () => {
-    const hex = { name: 'deadbeef', author: 'maintainer', aheadOfParent: 1, inParentSameName: true };
-    const { verdict, octokit } = await verdictOf(oneFork({ branches: [hex] }));
-    expect(verdict.reasons).toEqual(['branch deadbeef has commits the parent does not have']);
+/** A tip whose object id starts with `sha`, held by the fork only. */
+const forkOnly = (name: string, sha: string) => ({
+  name,
+  author: 'maintainer',
+  oid: sha.padEnd(40, '0'),
+  aheadOfParent: 1,
+});
+
+describe('the parent comparison never takes a branch name as a base (#2128 review)', () => {
+  it.each([
+    ['describe-style', 'v19.0.0-3-gfe65ea9', 'fe65ea9'],
+    ['hex', 'deadbeef', 'deadbeef'],
+  ])('keeps a fork-only branch whose %s name GitHub reads as its own tip', async (_kind, name, sha) => {
+    const { verdict, octokit } = await verdictOf(oneFork({ branches: [forkOnly(name, sha)] }));
+    expect(verdict.reasons).toEqual([`branch ${name} has commits the parent does not have`]);
+    // The parent has no such branch, so only its default branch was compared, by commit.
     expect(octokit.repos.compareCommitsWithBasehead.mock.calls.map(([args]) => args.basehead)).toEqual([
-      'main...deadbeef-tip',
+      `main@parent...${sha.padEnd(40, '0')}`,
     ]);
+  });
+
+  it('keeps such a branch when the parent has the name at a commit that lacks the tip', async () => {
+    const tip = { ...forkOnly('v19.0.0-3-gfe65ea9', 'fe65ea9'), inParentSameName: false };
+    const { verdict } = await verdictOf(oneFork({ branches: [tip] }));
+    expect(verdict.reasons).toEqual(['branch v19.0.0-3-gfe65ea9 has commits the parent does not have']);
+  });
+
+  it('keeps a fork whose tip the name of the parent default branch describes', async () => {
+    const branches = [forkOnly('fix', 'fe65ea9')];
+    const { verdict } = await verdictOf(oneFork({ branches, parentDefaultBranch: 'v19.0.0-3-gfe65ea9' }));
+    expect(verdict.reasons).toEqual(['branch fix has commits the parent does not have']);
+  });
+
+  it('prunes a hex-named branch that the parent branch of that name contains', async () => {
+    const tip = { ...forkOnly('deadbeef', 'deadbeef'), inParentSameName: true };
+    const { verdict } = await verdictOf(oneFork({ branches: [tip] }));
+    expect(verdict.safeBranches).toMatchObject([{ name: 'deadbeef', why: 'in parent' }]);
+  });
+
+  it("keeps a fork when the parent's branch of the same name could not be read", async () => {
+    const w = oneFork({ branches: [{ name: 'release-1', author: 'maintainer', aheadOfParent: 1 }] });
+    w.onQuery = (query, current) => {
+      if (query.includes('t0: ref(qualifiedName')) current.forks[0].parent = 'gone/proj';
+    };
+    const { verdict } = await verdictOf(w);
+    expect(verdict.reasons).toEqual([
+      'branch release-1 could not be compared with the parent: its branch of the same name could not be read',
+    ]);
+  });
+});
+
+const listing = 'refPrefix: "refs/tags/"';
+const inParent = 't0: ref(qualifiedName';
+
+/** The keep reasons of the fork of `w` (one tag by default) when the query containing `part` fails with `error`. */
+async function failingAt(part: string, error: Error, w = oneFork({ tags: [{ name: 'v1' }] })) {
+  const octokit = fakeOctokit(w);
+  const answer = octokit.graphql.getMockImplementation();
+  octokit.graphql.mockImplementation(async (query: string, vars?: Record<string, unknown>) => {
+    if (query.includes(part)) throw error;
+    return answer?.(query, vars);
+  });
+  const gql = new CountingGraphQL(octokit.graphql as never);
+  const { forks } = await fetchForks(gql);
+  const [verdict] = await evaluateAll(gql, octokit.repos as never, forks, CTX);
+  return verdict.reasons;
+}
+
+describe('a tip older than the fork that the parent lacks gets its PR lookup (review)', () => {
+  const inherited = { name: 'feature', author: 'maintainer', aheadOfParent: 2 };
+
+  it.each([
+    ['its commit was merged through a PR', { tipMerged: true }, 'tip commit merged through a PR'],
+    ['a PR closed at this tip', { prs: ['CLOSED'] }, 'PR closed at this tip'],
+  ])('prunes when %s', async (_name, prs, why) => {
+    const { verdict, octokit } = await verdictOf(
+      oneFork({
+        branches: [
+          { name: 'main', author: 'maintainer' },
+          { ...inherited, ...prs },
+        ],
+      }),
+    );
+    expect(verdict.verdict).toBe('PRUNE');
+    expect(verdict.safeBranches[1]).toEqual({ name: 'feature', tipOid: 'feature-tip', why });
+    // Only the branch the parent lacks was looked up.
+    const lookups = octokit.graphql.mock.calls.filter(([query]) => query.includes('headRefOid'));
+    expect(lookups.map(([, vars]) => vars)).toEqual([{ o0: 'me', n0: 'proj', r0: 'refs/heads/feature' }]);
+  });
+
+  it.each([
+    ['no PR', {}],
+    ['only a PR merged into the fork itself', { prs: [{ state: 'MERGED', base: 'me/proj' }] }],
+    ['only a PR at an older commit', { prs: [{ state: 'MERGED', headOid: 'older' }] }],
+  ])('keeps the fork when it has %s', async (_name, prs) => {
+    const { verdict } = await verdictOf(oneFork({ branches: [{ ...inherited, ...prs }] }));
+    expect(verdict.verdict).toBe('KEEP');
+    expect(verdict.reasons).toContain('branch feature has commits the parent does not have');
+  });
+
+  it('keeps the fork and goes on when that lookup fails, but stops at a rate limit', async () => {
+    const lacking = oneFork({ branches: [inherited] });
+    const badGateway = Object.assign(new Error('Bad Gateway'), { status: 502 });
+    await expect(failingAt('headRefOid', badGateway, lacking)).resolves.toEqual([
+      'branch feature has commits the parent does not have',
+    ]);
+    const limited = Object.assign(new Error('limited'), { errors: [{ type: 'RATE_LIMITED' }] });
+    await expect(failingAt('headRefOid', limited, lacking)).rejects.toBe(limited);
   });
 });
 
@@ -576,5 +701,49 @@ describe('releases and tags (#2129)', () => {
     };
     const { verdict } = await verdictOf(w);
     expect(verdict.reasons).toEqual(['its tags could not be compared with the parent']);
+  });
+
+  it.each(['default', 'tag'] as const)(
+    'prunes when the parent moved a tag and its %s still contains the old commit (review)',
+    async (reachableFrom) => {
+      const { verdict } = await verdictOf(oneFork({ tags: [{ name: 'v2', parentCommit: 'newer', reachableFrom }] }));
+      expect(verdict).toMatchObject({ verdict: 'PRUNE', reasons: [] });
+    },
+  );
+
+  it('keeps a fork whose tag points elsewhere in the parent, at a commit the parent does not contain', async () => {
+    const elsewhere = 'tag latest points elsewhere in the parent, and the parent was not shown to have its commit';
+    for (const tag of [
+      { name: 'latest', parentCommit: 'newer' },
+      // A tag of a tree has no commit to compare.
+      { name: 'latest', parentCommit: 'newer', commit: null },
+    ]) {
+      const { verdict } = await verdictOf(oneFork({ tags: [{ name: 'v1' }, tag] }));
+      expect(verdict.reasons).toEqual([elsewhere]);
+    }
+  });
+
+  it('keeps a fork whose moved tag could not be compared', async () => {
+    const tag = { name: 'v2', parentCommit: 'newer', reachableFrom: 'default' as const, compareStatus: 502 };
+    const { verdict } = await verdictOf(oneFork({ tags: [tag] }));
+    expect(verdict.reasons).toEqual(['tag v2 could not be compared with the parent: HTTP 502: HTTP 502']);
+  });
+
+  it.each([
+    [listing, 'not all of its tags could be read'],
+    [inParent, 'its tags could not be compared with the parent'],
+  ])('keeps the fork and goes on when the query with %s fails (review)', async (part, reason) => {
+    const error = Object.assign(new Error('Bad Gateway'), { status: 502 });
+    await expect(failingAt(part, error)).resolves.toEqual([reason]);
+  });
+
+  it.each([
+    ['a GraphQL rate limit', { errors: [{ type: 'RATE_LIMITED' }] }],
+    ['a secondary rate limit', { status: 403 }],
+    ['a refused token', { status: 401 }],
+  ])('still stops the scan at %s', async (_name, fields) => {
+    const error = Object.assign(new Error('rate limit exceeded'), fields);
+    await expect(failingAt(listing, error)).rejects.toBe(error);
+    await expect(failingAt(inParent, error)).rejects.toBe(error);
   });
 });

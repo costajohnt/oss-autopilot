@@ -4,7 +4,8 @@
  * A fork is prunable only when none of these keep conditions holds:
  *  1. an open PR anywhere has it as its head repository: one of the user's
  *     open PRs, or an open PR by any account on any of its branches;
- *  2. an open PR targets the fork itself;
+ *  2. an open PR targets the fork itself, or a closed, unmerged one does: its
+ *     commits may live only in the fork's pull request refs;
  *  3. a branch tip is the user's own commit (authored or committed) and the
  *     work is not done: done means a merged or closed PR into another
  *     repository whose head was exactly this tip, or the tip commit merged
@@ -12,13 +13,15 @@
  *     squash merges leave no ancestry). A PR merged inside the fork, a
  *     branch pushed to after its PR, or a reused branch name stays kept;
  *  4. local state references it (claimed issues, work claims, prepared
- *     overnight branches): matched on the fork or its parent;
+ *     overnight branches): matched on the fork or its parent, or on the
+ *     repository name alone when GitHub does not return the referenced one;
  *  5. it, or its parent, is on `config.keepForks`;
  *  6. any other branch whose work is not done has commits the parent does
- *     not have: its tip is compared with the parent's default branch, then
- *     with the parent's branch of the same name (#2128). Authorship is no
- *     proof that work exists elsewhere;
- *  7. it has a release, or a tag the parent does not have (#2129).
+ *     not have: its tip is compared with the commit the parent's default
+ *     branch is at, then with the one the parent's branch of the same name is
+ *     at (#2128). Authorship is no proof that work exists elsewhere;
+ *  7. it has a release, a tag the parent does not have, or a tag the parent
+ *     moved whose commit the parent no longer has (#2129).
  *
  * A fork whose parent is gone, or whose branches could not all be read or
  * compared, is kept too: anything unknown keeps the fork. The dry run and
@@ -28,7 +31,12 @@
  */
 
 import type { Octokit } from '@octokit/rest';
-import { describeError, getHttpStatusCode } from './errors.js';
+import { describeError, getHttpStatusCode, isRateLimitOrAuthError } from './errors.js';
+import { isGraphqlNotFound } from './issue-verification.js';
+import { warn } from './logger.js';
+import { chunk, isGraphqlRateLimited } from './pr-graphql.js';
+
+const MODULE = 'fork-prune';
 
 /** One branch of a fork: its tip commit, who wrote and committed it, and its open PRs. */
 export interface ForkBranch {
@@ -43,6 +51,8 @@ export interface ForkBranch {
   openPRs: number | null;
   /** Whether the tip is in the parent; null until compared ({@link evaluateAll} compares only where it decides the verdict). */
   parentCheck: ParentCheck | null;
+  /** PR facts read only after the parent turned out to lack the tip ({@link isPRLookupNeeded} was false). */
+  latePRs?: BranchPRs;
 }
 
 /** The parent comparison of one branch tip: in the parent, or why that could not be shown. */
@@ -54,16 +64,18 @@ export interface ForkFacts {
   repo: string;
   /** `owner/name` of the parent; null when the parent is gone or hidden. */
   parent: string | null;
-  /** The parent's default branch; null when unknown. */
-  parentDefaultBranch: string | null;
+  /** The commit the parent's default branch is at; null when unknown. */
+  parentDefaultOid: string | null;
   isFork: boolean;
   /** Releases published on the fork itself (a fork does not inherit its parent's releases). */
   releaseCount: number;
-  /** Why the fork's tags must stay: tags the parent does not have, or tags that could not be compared; [] when all are in the parent, null until compared. */
+  /** Why the fork's tags must stay: tags the parent does not have or moved, or tags that could not be compared; [] when all are in the parent, null until compared. */
   tagReasons: string[] | null;
   createdAt: string;
   /** Open PRs whose base repository is this fork. */
   openPRsToFork: number;
+  /** Closed, unmerged PRs whose base repository is this fork. */
+  closedPRsToFork: number;
   branchCount: number;
   /** Every branch, all pages. */
   branches: ForkBranch[];
@@ -95,6 +107,8 @@ export interface PruneContext {
   openPRHeadRepos: ReadonlySet<string>;
   /** Lowercase `owner/name` of repos local state refers to. */
   referencedRepos: ReadonlySet<string>;
+  /** Lowercase repository names, without owner, of the referenced repos GitHub did not return. */
+  unresolvedRepoNames: ReadonlySet<string>;
   /** Lowercase `config.keepForks`. */
   keepForks: ReadonlySet<string>;
   /** PR facts for the user's own branches, keyed by `branchKey`. */
@@ -165,7 +179,8 @@ export function isOwnTip(branch: ForkBranch, fork: ForkFacts, login: string): bo
  * The branch's PRs are read: the user's own tips, and any tip committed after
  * the fork was created (someone else's PR merged into the fork in the web UI
  * leaves a tip authored by them and committed by `web-flow`). Tips older than
- * the fork are inherited and need no lookup.
+ * the fork are inherited: {@link withParentChecks} looks one up only when the
+ * parent does not have it.
  */
 export function isPRLookupNeeded(branch: ForkBranch, fork: ForkFacts, login: string): boolean {
   return isOwnTip(branch, fork, login) || isCommittedAfterFork(branch, fork);
@@ -201,7 +216,7 @@ export function isBranchDone(branch: ForkBranch, fork: ForkFacts, prs: BranchPRs
 }
 
 function prsOf(fork: ForkFacts, branch: ForkBranch, ctx: PruneContext): BranchPRs | undefined {
-  return ctx.branchPRs.get(branchKey(fork.repo, branch.name));
+  return ctx.branchPRs.get(branchKey(fork.repo, branch.name)) ?? branch.latePRs;
 }
 
 /** Someone else's tip whose work no PR finished: it is safe only when the parent has it (#2128). */
@@ -218,6 +233,17 @@ function safeReason(branch: ForkBranch, fork: ForkFacts, ctx: PruneContext): str
 
 function isListed(set: ReadonlySet<string>, fork: ForkFacts): boolean {
   return set.has(fork.repo.toLowerCase()) || (fork.parent !== null && set.has(fork.parent.toLowerCase()));
+}
+
+/**
+ * The fork, or its parent, is named like a referenced repository GitHub did
+ * not return: that may be the fork's former parent, since GitHub gives a fork
+ * another parent when its own is deleted or goes private.
+ */
+function isNamedLikeUnresolved(fork: ForkFacts, ctx: PruneContext): boolean {
+  return [fork.repo, fork.parent].some(
+    (repo) => repo !== null && ctx.unresolvedRepoNames.has(splitName(repo).name.toLowerCase()),
+  );
 }
 
 /** The keep reason of a fork whose branches have not been checked for open PRs by other accounts yet. */
@@ -268,19 +294,32 @@ function branchReasons(
   return [...open, ...unfinished, ...mergedHere];
 }
 
+/** Local state or keepForks names the fork or its parent. */
+function listReasons(fork: ForkFacts, ctx: PruneContext): string[] {
+  const reasons: string[] = [];
+  if (isListed(ctx.referencedRepos, fork))
+    reasons.push('local state refers to it (claimed issue, work claim or prepared branch)');
+  if (isNamedLikeUnresolved(fork, ctx))
+    reasons.push('local state refers to a repository of the same name that GitHub did not return');
+  if (isListed(ctx.keepForks, fork)) reasons.push('on keepForks');
+  return reasons;
+}
+
 /** The verdict for one fork under the keep conditions. Pure. */
 export function evaluateFork(fork: ForkFacts, ctx: PruneContext): ForkVerdict {
   const reasons = repoReasons(fork);
   const hasOpenPRFromFork = ctx.openPRHeadRepos.has(fork.repo.toLowerCase());
   if (hasOpenPRFromFork) reasons.push('an open PR has this fork as its head');
   if (fork.openPRsToFork > 0) reasons.push(`${fork.openPRsToFork} open PR(s) target this fork`);
+  if (fork.closedPRsToFork > 0) {
+    reasons.push(
+      `${fork.closedPRsToFork} closed, unmerged PR(s) target this fork: their commits may exist only in its pull request refs`,
+    );
+  }
   const ownBranches = fork.branches
     .filter((branch) => isOwnTip(branch, fork, ctx.login))
     .map((branch) => ({ branch, prs: prsOf(fork, branch, ctx) }));
-  reasons.push(...branchReasons(fork, ownBranches, ctx), ...parentReasons(fork, ctx));
-  if (isListed(ctx.referencedRepos, fork))
-    reasons.push('local state refers to it (claimed issue, work claim or prepared branch)');
-  if (isListed(ctx.keepForks, fork)) reasons.push('on keepForks');
+  reasons.push(...branchReasons(fork, ownBranches, ctx), ...parentReasons(fork, ctx), ...listReasons(fork, ctx));
   const safeBranches = fork.branches.map((branch) => ({
     name: branch.name,
     tipOid: branch.tipOid,
@@ -319,6 +358,13 @@ interface CommitPerson {
   user: { login: string } | null;
 }
 
+/** What a ref points at: a commit, or an annotated tag with what it points at in turn. */
+interface RefTarget {
+  __typename: string;
+  oid: string;
+  target?: { __typename: string; oid: string } | null;
+}
+
 interface RefNode {
   name: string;
   target: {
@@ -339,8 +385,9 @@ interface RepoNode {
   nameWithOwner: string;
   isFork: boolean;
   createdAt: string;
-  parent: { nameWithOwner: string; defaultBranchRef: { name: string } | null } | null;
+  parent: { nameWithOwner: string; defaultBranchRef: { target: { oid: string } | null } | null } | null;
   pullRequests: { totalCount: number };
+  closedPullRequests: { totalCount: number };
   releases: { totalCount: number };
   refs: RefsConnection;
 }
@@ -362,8 +409,8 @@ const OPEN_PR_REFS_PER_PAGE = 25;
 const OPEN_PR_REFS_QUERY = `query($owner: String!, $name: String!, $after: String) { repository(owner: $owner, name: $name) {
   refs(refPrefix: "refs/heads/", first: ${OPEN_PR_REFS_PER_PAGE}, after: $after) {
     pageInfo { hasNextPage endCursor } nodes { name associatedPullRequests(states: OPEN, first: 1) { totalCount } } } } }`;
-const REPO_FIELDS = `nameWithOwner isFork createdAt parent { nameWithOwner defaultBranchRef { name } }
-  pullRequests(states: OPEN) { totalCount } releases { totalCount }
+const REPO_FIELDS = `nameWithOwner isFork createdAt parent { nameWithOwner defaultBranchRef { target { oid } } }
+  pullRequests(states: OPEN) { totalCount } closedPullRequests: pullRequests(states: CLOSED) { totalCount } releases { totalCount }
   refs(refPrefix: "refs/heads/", first: ${REFS_PER_PAGE}) { totalCount pageInfo { hasNextPage endCursor } nodes { ${REF_FIELDS} } }`;
 
 const FORKS_QUERY = `query($after: String) { viewer { login
@@ -380,12 +427,13 @@ const OPEN_PRS_QUERY = `query($after: String) { viewer { login
   pullRequests(states: OPEN, first: 100, after: $after) {
     pageInfo { hasNextPage endCursor } nodes { headRepository { nameWithOwner } } } } }`;
 
+const PEELED_TARGET = 'target { __typename oid ... on Tag { target { __typename oid } } }';
 const TAGS_PER_PAGE = 100;
 const FORK_TAGS_QUERY = `query($owner: String!, $name: String!, $after: String) { repository(owner: $owner, name: $name) {
   refs(refPrefix: "refs/tags/", first: ${TAGS_PER_PAGE}, after: $after) {
-    pageInfo { hasNextPage endCursor } nodes { name target { oid } } } } }`;
-/** Tags looked up in the parent per aliased query. */
-const TAGS_PER_PARENT_QUERY = 50;
+    pageInfo { hasNextPage endCursor } nodes { name ${PEELED_TARGET} } } } }`;
+/** Refs looked up in the parent per aliased query. */
+const REFS_PER_PARENT_QUERY = 50;
 
 /** Counts the GraphQL requests one scan makes. */
 export class CountingGraphQL {
@@ -394,6 +442,23 @@ export class CountingGraphQL {
   async query<T>(query: string, variables: Record<string, unknown> = {}): Promise<T> {
     this.requests += 1;
     return this.graphql<T>(query, variables);
+  }
+
+  /**
+   * The answer, or null when GitHub could not give it, for a read whose
+   * absence keeps the fork. Octokit throws for a repository GitHub cannot
+   * resolve, so one unreadable fork would end the scan. A rate limit or a
+   * refused token still throws: every later read would fail too.
+   */
+  async queryOrNull<T>(query: string, variables: Record<string, unknown>): Promise<T | null> {
+    try {
+      return await this.query<T>(query, variables);
+    } catch (error) {
+      if (isRateLimitOrAuthError(error) || isGraphqlRateLimited(error)) throw error;
+      const { owner = variables.o0, name = variables.n0 } = variables;
+      warn(MODULE, `A read of ${String(owner)}/${String(name)} failed: ${describeError(error)}`);
+      return null;
+    }
   }
 }
 
@@ -422,11 +487,11 @@ async function allBranches(
   const branches = node.refs.nodes.map((ref) => toBranch(ref));
   let page = node.refs.pageInfo;
   while (page.hasNextPage) {
-    const data = await gql.query<{ repository: { refs: RefsConnection } | null }>(MORE_REFS_QUERY, {
+    const data = await gql.queryOrNull<{ repository: { refs: RefsConnection } | null }>(MORE_REFS_QUERY, {
       ...splitName(node.nameWithOwner),
       after: page.endCursor,
     });
-    if (!data.repository) return { branches, complete: false };
+    if (!data?.repository) return { branches, complete: false };
     branches.push(...data.repository.refs.nodes.map((ref) => toBranch(ref)));
     page = data.repository.refs.pageInfo;
   }
@@ -438,12 +503,13 @@ async function toFacts(gql: CountingGraphQL, node: RepoNode): Promise<ForkFacts>
   return {
     repo: node.nameWithOwner,
     parent: node.parent?.nameWithOwner ?? null,
-    parentDefaultBranch: node.parent?.defaultBranchRef?.name ?? null,
+    parentDefaultOid: node.parent?.defaultBranchRef?.target?.oid ?? null,
     isFork: node.isFork,
     releaseCount: node.releases.totalCount,
     tagReasons: null,
     createdAt: node.createdAt,
     openPRsToFork: node.pullRequests.totalCount,
+    closedPRsToFork: node.closedPullRequests.totalCount,
     branchCount: node.refs.totalCount,
     hasAllBranches: complete,
     branches,
@@ -468,7 +534,13 @@ export async function fetchForks(gql: CountingGraphQL): Promise<{ login: string;
 
 /** One repository read fresh, or null when it no longer exists. */
 export async function fetchFork(gql: CountingGraphQL, repo: string): Promise<ForkFacts | null> {
-  const data = await gql.query<{ repository: RepoNode | null }>(ONE_FORK_QUERY, splitName(repo));
+  let data: { repository: RepoNode | null };
+  try {
+    data = await gql.query(ONE_FORK_QUERY, splitName(repo));
+  } catch (error) {
+    if (isGraphqlNotFound(error)) return null;
+    throw error;
+  }
   return data.repository ? toFacts(gql, data.repository) : null;
 }
 
@@ -516,6 +588,16 @@ export async function fetchBranchPRs(
   const wanted = forks.flatMap((fork) =>
     fork.branches.filter((branch) => isPRLookupNeeded(branch, fork, login)).map((branch) => ({ fork, branch })),
   );
+  return lookupBranchPRs((query, variables) => gql.query(query, variables), wanted);
+}
+
+type BranchPRAnswer = Record<string, BranchPRNode | null>;
+
+/** `read` decides what a failed query does: throw, or null for branches that then have no facts. */
+async function lookupBranchPRs(
+  read: (query: string, variables: Record<string, unknown>) => Promise<BranchPRAnswer | null>,
+  wanted: ReadonlyArray<{ fork: ForkFacts; branch: ForkBranch }>,
+): Promise<Map<string, BranchPRs>> {
   const result = new Map<string, BranchPRs>();
   for (let start = 0; start < wanted.length; start += BRANCHES_PER_QUERY) {
     const batch = wanted.slice(start, start + BRANCHES_PER_QUERY);
@@ -529,12 +611,9 @@ export async function fetchBranchPRs(
         associatedPullRequests(first: 20) { nodes { state headRefOid baseRepository { nameWithOwner } } }
         target { ... on Commit { associatedPullRequests(first: 5) { nodes { state baseRepository { nameWithOwner } } } } } } }`;
     });
-    const data = await gql.query<Record<string, BranchPRNode | null>>(
-      `query(${declarations.join(', ')}) { ${fields.join('\n')} }`,
-      variables,
-    );
+    const data = await read(`query(${declarations.join(', ')}) { ${fields.join('\n')} }`, variables);
     for (const [i, { fork, branch }] of batch.entries()) {
-      const ref = data[`b${i}`]?.ref;
+      const ref = data?.[`b${i}`]?.ref;
       if (!ref) continue;
       result.set(branchKey(fork.repo, branch.name), {
         prs: ref.associatedPullRequests.nodes.map((pr) => toPRFact(pr)),
@@ -554,8 +633,8 @@ export async function withOpenPRCounts(gql: CountingGraphQL, fork: ForkFacts): P
       repository: {
         refs: { pageInfo: PageInfo; nodes: Array<{ name: string; associatedPullRequests: { totalCount: number } }> };
       } | null;
-    } = await gql.query(OPEN_PR_REFS_QUERY, { ...splitName(fork.repo), after });
-    if (!data.repository) break;
+    } | null = await gql.queryOrNull(OPEN_PR_REFS_QUERY, { ...splitName(fork.repo), after });
+    if (!data?.repository) break;
     for (const ref of data.repository.refs.nodes) counts.set(ref.name, ref.associatedPullRequests.totalCount);
     after = data.repository.refs.pageInfo.hasNextPage ? data.repository.refs.pageInfo.endCursor : null;
   } while (after !== null);
@@ -575,71 +654,106 @@ export async function withOpenPRCounts(gql: CountingGraphQL, fork: ForkFacts): P
 /** The REST call the parent comparison makes. */
 export type CompareAPI = Pick<Octokit['repos'], 'compareCommitsWithBasehead'>;
 
+/** In the keep reason of a branch or tag whose compare failed or could not be made: worth running again later. */
+export const COMPARE_FAILED = 'could not be compared with the parent';
+
+/** Whether a commit is in the parent, or why the compare could not tell. */
+type Reach = boolean | { failed: string };
+
 /**
- * Whether `tipOid` is reachable from `base` in `parent`: the compare shows no
- * commit ahead of it. Null when GitHub has no such branch or commit (404).
- * Anything but a well-formed "behind" or "identical" answer is false. Forks
- * share object storage with their parent, so a fork's commit resolves there
- * whether or not the parent has it; the compare is by reachability, which
- * does not depend on that.
+ * Whether `oid` is reachable from the commit `baseOid` in `parent`: the
+ * compare shows no commit ahead of it. Anything but a well-formed "behind" or
+ * "identical" answer is false, and so is a commit GitHub does not find (404).
+ * Forks share object storage with their parent, so a fork's commit resolves
+ * there whether or not the parent has it; the compare is by reachability,
+ * which does not depend on that. The base is an object id, never a name:
+ * GitHub reads a base named like `v1-3-g<sha>` (or like a hex object id) as
+ * that commit, which can be the very tip being checked.
  */
-async function isReachable(rest: CompareAPI, parent: string, base: string, tipOid: string): Promise<boolean | null> {
+async function reach(rest: CompareAPI, parent: string, baseOid: string, oid: string): Promise<Reach> {
   const { owner, name } = splitName(parent);
-  const request = { owner, repo: name, basehead: `${base}...${tipOid}`, per_page: 1 };
+  const request = { owner, repo: name, basehead: `${baseOid}...${oid}`, per_page: 1 };
   let data: { ahead_by?: unknown; status?: unknown };
   try {
     ({ data } = await rest.compareCommitsWithBasehead(request));
   } catch (error) {
-    if (getHttpStatusCode(error) === 404) return null;
-    throw error;
+    return getHttpStatusCode(error) === 404 ? false : { failed: describeError(error) };
   }
   return data.ahead_by === 0 && (data.status === 'behind' || data.status === 'identical');
 }
 
-const LOOKS_LIKE_OID = /^[\da-f]{4,64}$/i;
-/** In the keep reason of a branch whose compare failed or could not be made: worth running again later. */
-export const COMPARE_FAILED = 'could not be compared with the parent';
+/** What the parent's refs of these qualified names point at, null for a ref it does not have; null when they could not be read. */
+async function parentRefs(
+  gql: CountingGraphQL,
+  parent: string,
+  qualifiedNames: readonly string[],
+): Promise<Map<string, RefTarget | null> | null> {
+  const found = new Map<string, RefTarget | null>();
+  const batches = chunk([...qualifiedNames], REFS_PER_PARENT_QUERY);
+  for (const batch of batches) {
+    const variables: Record<string, string> = splitName(parent);
+    const fields = batch.map((qualifiedName, i) => {
+      variables[`t${i}`] = qualifiedName;
+      return `t${i}: ref(qualifiedName: $t${i}) { ${PEELED_TARGET} }`;
+    });
+    const declarations = batch.map((_, i) => `$t${i}: String!`).join(', ');
+    const data = await gql.queryOrNull<{ repository: Record<string, { target: RefTarget | null } | null> | null }>(
+      `query($owner: String!, $name: String!, ${declarations}) { repository(owner: $owner, name: $name) { ${fields.join(' ')} } }`,
+      variables,
+    );
+    if (!data?.repository) return null;
+    for (const [i, qualifiedName] of batch.entries()) {
+      found.set(qualifiedName, data.repository[`t${i}`]?.target ?? null);
+    }
+  }
+  return found;
+}
 
 /**
  * Compare one tip with the parent's default branch, then with the parent's
  * branch of the same name (a branch the parent kept but did not merge into
- * its default). Anything that fails or cannot be read is "not in parent".
+ * its default), each by the commit it is at. Anything that fails or cannot be
+ * read is "not in parent".
  */
-async function compareWithParent(rest: CompareAPI, fork: ForkFacts, branch: ForkBranch): Promise<ParentCheck> {
+async function compareWithParent(
+  gql: CountingGraphQL,
+  rest: CompareAPI,
+  fork: ForkFacts,
+  branch: ForkBranch,
+): Promise<ParentCheck> {
   const notShown = (why: string): ParentCheck => ({ inParent: false, reason: `branch ${branch.name} ${why}` });
-  if (fork.parent === null || fork.parentDefaultBranch === null || branch.tipOid === null) {
+  const { parent, parentDefaultOid } = fork;
+  const { tipOid } = branch;
+  if (parent === null || parentDefaultOid === null || tipOid === null) {
     return notShown(`${COMPARE_FAILED}: its tip or the parent default branch is unknown`);
   }
-  // A hex name could be read as a commit, maybe one only the fork has (forks share object storage): never a base.
-  const bases = [...new Set([fork.parentDefaultBranch, branch.name])].filter((base) => !LOOKS_LIKE_OID.test(base));
-  for (const base of bases) {
-    let isInBase: boolean | null;
-    try {
-      isInBase = await isReachable(rest, fork.parent, base, branch.tipOid);
-    } catch (error) {
-      return notShown(`${COMPARE_FAILED}: ${describeError(error)}`);
-    }
-    if (isInBase) return { inParent: true };
+  let inParent = await reach(rest, parent, parentDefaultOid, tipOid);
+  if (inParent === false) {
+    const qualifiedName = `refs/heads/${branch.name}`;
+    const refs = await parentRefs(gql, parent, [qualifiedName]);
+    if (refs === null) return notShown(`${COMPARE_FAILED}: its branch of the same name could not be read`);
+    const sameName = refs.get(qualifiedName);
+    if (sameName && sameName.oid !== parentDefaultOid) inParent = await reach(rest, parent, sameName.oid, tipOid);
   }
-  return notShown('has commits the parent does not have');
+  if (typeof inParent === 'object') return notShown(`${COMPARE_FAILED}: ${inParent.failed}`);
+  return inParent ? { inParent } : notShown('has commits the parent does not have');
+}
+
+interface ForkTag {
+  name: string;
+  target: RefTarget | null;
 }
 
 /** The fork's tags, all pages; null when a page could not be read. */
-async function forkTags(
-  gql: CountingGraphQL,
-  repo: string,
-): Promise<Array<{ name: string; oid: string | null }> | null> {
-  const tags: Array<{ name: string; oid: string | null }> = [];
+async function forkTags(gql: CountingGraphQL, repo: string): Promise<ForkTag[] | null> {
+  const tags: ForkTag[] = [];
   let after: string | null = null;
   do {
-    const data: {
-      repository: {
-        refs: { pageInfo: PageInfo; nodes: Array<{ name: string; target: { oid: string } | null }> };
-      } | null;
-    } = await gql.query(FORK_TAGS_QUERY, { ...splitName(repo), after });
-    if (!data.repository) return null;
-    tags.push(...data.repository.refs.nodes.map((node) => ({ name: node.name, oid: node.target?.oid ?? null })));
-    const { hasNextPage, endCursor } = data.repository.refs.pageInfo;
+    const data: { repository: { refs: { pageInfo: PageInfo; nodes: ForkTag[] } } | null } | null =
+      await gql.queryOrNull(FORK_TAGS_QUERY, { ...splitName(repo), after });
+    if (!data?.repository) return null;
+    tags.push(...data.repository.refs.nodes);
+    const { hasNextPage, endCursor }: PageInfo = data.repository.refs.pageInfo;
     // A next page with no cursor to reach it: the list is cut short.
     if (hasNextPage && !endCursor) return null;
     after = hasNextPage ? endCursor : null;
@@ -647,35 +761,102 @@ async function forkTags(
   return tags;
 }
 
-/** Why the fork's tags must stay: tags the parent lacks or points elsewhere, or tags that could not be read (#2129). */
-async function tagReasonsFor(gql: CountingGraphQL, fork: ForkFacts): Promise<string[]> {
-  if (fork.parent === null) return ['its tags could not be compared with the parent'];
-  const tags = await forkTags(gql, fork.repo);
-  if (tags === null) return ['not all of its tags could be read'];
-  const missing: string[] = [];
-  for (let start = 0; start < tags.length; start += TAGS_PER_PARENT_QUERY) {
-    const batch = tags.slice(start, start + TAGS_PER_PARENT_QUERY);
-    const variables: Record<string, string> = splitName(fork.parent);
-    const fields = batch.map((tag, i) => {
-      variables[`t${i}`] = `refs/tags/${tag.name}`;
-      return `t${i}: ref(qualifiedName: $t${i}) { target { oid } }`;
-    });
-    const declarations = batch.map((_, i) => `$t${i}: String!`).join(', ');
-    const data = await gql.query<{ repository: Record<string, { target: { oid: string } | null } | null> | null }>(
-      `query($owner: String!, $name: String!, ${declarations}) { repository(owner: $owner, name: $name) { ${fields.join(' ')} } }`,
-      variables,
-    );
-    if (!data.repository) return ['its tags could not be compared with the parent'];
-    const parentTags = data.repository;
-    for (const [i, tag] of batch.entries()) {
-      const parentOid = parentTags[`t${i}`]?.target?.oid;
-      if (tag.oid === null || parentOid !== tag.oid) missing.push(tag.name);
+/** The commit a ref points at, through an annotated tag; null when it is not a commit. */
+function commitOid(ref: RefTarget): string | null {
+  const target = ref.__typename === 'Tag' ? ref.target : ref;
+  return target?.__typename === 'Commit' ? target.oid : null;
+}
+
+/**
+ * Why a tag the parent has at another object must stay, or null when the
+ * parent still has its commit: a tag the parent moved (`v2`, `latest`) is
+ * safe when its commit is reachable from the parent's default branch or from
+ * the parent's current tag.
+ */
+async function movedTagReason(
+  rest: CompareAPI,
+  parent: string,
+  parentDefaultOid: string | null,
+  tag: MovedTag,
+): Promise<string | null> {
+  const oid = commitOid(tag.target);
+  if (oid !== null) {
+    const bases = [parentDefaultOid, commitOid(tag.parentTarget)].filter((base) => base !== null);
+    for (const base of bases) {
+      const inParent = await reach(rest, parent, base, oid);
+      if (inParent === true) return null;
+      if (inParent !== false) return `tag ${tag.name} ${COMPARE_FAILED}: ${inParent.failed}`;
     }
   }
-  if (missing.length === 0) return [];
-  const shown = missing.slice(0, 5).join(', ');
-  const more = missing.length > 5 ? ` and ${missing.length - 5} more` : '';
-  return [`${missing.length} tag(s) the parent does not have: ${shown}${more}`];
+  return `tag ${tag.name} points elsewhere in the parent, and the parent was not shown to have its commit`;
+}
+
+interface MovedTag {
+  name: string;
+  target: RefTarget;
+  parentTarget: RefTarget;
+}
+
+const tagRef = (name: string) => `refs/tags/${name}`;
+
+/** The tags the parent does not have, and those it has at another object. */
+function sortTags(
+  tags: readonly ForkTag[],
+  refs: ReadonlyMap<string, RefTarget | null>,
+): { missing: string[]; moved: MovedTag[] } {
+  const missing: string[] = [];
+  const moved: MovedTag[] = [];
+  for (const { name, target } of tags) {
+    const parentTarget = refs.get(tagRef(name));
+    if (target && parentTarget) {
+      if (target.oid !== parentTarget.oid) moved.push({ name, target, parentTarget });
+    } else {
+      missing.push(name);
+    }
+  }
+  return { missing, moved };
+}
+
+/** Why the fork's tags must stay: tags the parent lacks or moved off a commit it no longer has, or tags that could not be read (#2129). */
+async function tagReasonsFor(gql: CountingGraphQL, rest: CompareAPI, fork: ForkFacts): Promise<string[]> {
+  const { parent } = fork;
+  if (parent === null) return [`its tags ${COMPARE_FAILED}`];
+  const tags = await forkTags(gql, fork.repo);
+  if (tags === null) return ['not all of its tags could be read'];
+  const names = tags.map((tag) => tagRef(tag.name));
+  const refs = await parentRefs(gql, parent, names);
+  if (refs === null) return [`its tags ${COMPARE_FAILED}`];
+  const { missing, moved } = sortTags(tags, refs);
+  if (missing.length > 0) {
+    const shown = missing.slice(0, 5).join(', ');
+    const more = missing.length > 5 ? ` and ${missing.length - 5} more` : '';
+    return [`${missing.length} tag(s) the parent does not have: ${shown}${more}`];
+  }
+  for (const tag of moved) {
+    const reason = await movedTagReason(rest, parent, fork.parentDefaultOid, tag);
+    // One such tag keeps the fork; the rest stay uncompared.
+    if (reason !== null) return [reason];
+  }
+  return [];
+}
+
+/**
+ * One branch compared with the parent. A tip older than the fork got no PR
+ * lookup, so it gets one when the parent lacks it: an upstream branch that
+ * was squash-merged and deleted is done, not lost.
+ */
+async function checkBranch(
+  gql: CountingGraphQL,
+  rest: CompareAPI,
+  fork: ForkFacts,
+  branch: ForkBranch,
+  login: string,
+): Promise<ForkBranch> {
+  const parentCheck = await compareWithParent(gql, rest, fork, branch);
+  if (parentCheck.inParent || isPRLookupNeeded(branch, fork, login)) return { ...branch, parentCheck };
+  // Without an answer the branch stays unfinished, so the fork is kept.
+  const prs = await lookupBranchPRs((query, variables) => gql.queryOrNull(query, variables), [{ fork, branch }]);
+  return { ...branch, parentCheck, latePRs: prs.get(branchKey(fork.repo, branch.name)) };
 }
 
 /** `fork` with its tags and every branch that {@link isParentCheckNeeded} compared with the parent. */
@@ -687,14 +868,16 @@ export async function withParentChecks(
 ): Promise<ForkFacts> {
   const branches: ForkBranch[] = [];
   for (const branch of fork.branches) {
-    const parentCheck = isParentCheckNeeded(branch, fork, ctx) ? await compareWithParent(rest, fork, branch) : null;
-    branches.push({ ...branch, parentCheck });
-    // One branch the parent lacks keeps the fork; the rest, and the tags, stay unchecked.
-    if (parentCheck?.inParent === false) {
+    const checked = isParentCheckNeeded(branch, fork, ctx)
+      ? await checkBranch(gql, rest, fork, branch, ctx.login)
+      : branch;
+    branches.push(checked);
+    // One branch the parent lacks and no PR finished keeps the fork; the rest, and the tags, stay unchecked.
+    if (checked.parentCheck?.inParent === false && isParentCheckNeeded(checked, fork, ctx)) {
       return { ...fork, branches: [...branches, ...fork.branches.slice(branches.length)] };
     }
   }
-  return { ...fork, branches, tagReasons: await tagReasonsFor(gql, fork) };
+  return { ...fork, branches, tagReasons: await tagReasonsFor(gql, rest, fork) };
 }
 
 /** Only "not checked yet" reasons: the next lookup can still decide the fork. */

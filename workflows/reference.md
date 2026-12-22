@@ -183,17 +183,18 @@ The draft protocol, "Before drafting a comment" and "Approval to post" live in [
 <prefix> repo-cap <owner/repo> --json
 
 # List your forks and which could be deleted (#1912). A fork is prunable only when no open PR (by any account) has
-# it as head or targets it, every branch tip you authored or committed was the head of a merged or closed PR into
+# it as head or targets it, no closed, unmerged PR targets it (its commits may live only in the fork), every branch tip you authored or committed was the head of a merged or closed PR into
 # another repository or was merged into one (PR state, not ancestry; a PR merged inside the fork does not count),
-# local state does not refer to it, and it (or its parent) is not on keepForks (names resolved through renames). A tip authored and committed under
+# local state does not refer to it, and it (or its parent) is not on keepForks (names resolved through renames; a stored repo that is itself a fork also protects its parent and source).
+# A fork named like a referenced repo that GitHub does not return (unresolvedReferences) is kept too. A tip authored and committed under
 # an email not linked to your account and dated before the fork was created is not recognised as yours. Every other
 # branch without a finished PR must be in the parent (compared with its default branch, then its branch of the same
-# name); a fork with a release or a tag the parent lacks is kept, and anything that cannot be read or compared keeps
+# name); a fork with a release, a tag the parent lacks, or a tag the parent moved off a commit it no longer has is kept, and anything that cannot be read or compared keeps
 # the fork. Each prunable fork lists its branches with tip and why they are safe (safeBranches). Dry run by default; the output
 # carries setDigest (fork names and branch tips) and, when something is prunable, the exact apply command. Never run --apply yourself: deleting
 # forks is the user's decision in a terminal. It needs the delete_repo scope (gh auth refresh -h github.com -s
 # delete_repo, which the user runs), refuses when the set differs from the dry run's digest or a keepForks entry names
-# no known repository (unresolvedKeepForks), re-checks each fork
+# no repository GitHub returns (unresolvedKeepForks), re-checks each fork
 # right before its delete, and is refused in unattended runs. The MCP fork-prune tool is the dry run only.
 <prefix> fork-prune --json
 

@@ -293,7 +293,7 @@ export interface VerifyIssueParams {
  * NOT_FOUND (e.g. a cross-referenced source in a deleted repo) must not be
  * misdiagnosed as "issue not found". Duck-typed so we don't import octokit's
  * GraphqlResponseError class just for instanceof. */
-function isGraphqlNotFound(error: unknown): boolean {
+export function isGraphqlNotFound(error: unknown): boolean {
   const errors = (error as { errors?: Array<{ type?: string; path?: unknown[] } | null> } | null)?.errors;
   if (!Array.isArray(errors) || errors.length === 0) return false;
   return errors.every((e) => {
