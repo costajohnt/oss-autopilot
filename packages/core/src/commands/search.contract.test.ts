@@ -45,6 +45,8 @@ vi.mock('../core/index.js', async () => {
       getSearchSeen: () => [],
       setSearchSeen: () => {},
       setSearchRotation: () => {},
+      reloadIfChanged: () => false,
+      batch: (fn: () => void) => fn(),
     }),
     maybeCheckpoint: mocks.maybeCheckpoint,
   };

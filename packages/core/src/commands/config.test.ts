@@ -139,8 +139,46 @@ describe('runConfig', () => {
     expect(mockUpdateConfig).not.toHaveBeenCalled();
   });
 
-  it('should throw error when value is missing', async () => {
-    await expect(runConfig({ key: 'username' })).rejects.toThrow('Value required');
+  describe('a key with no value reads the setting (#2201)', () => {
+    it('reads a setting by its config field name', async () => {
+      await expect(runConfig({ key: 'maxActivePRs' })).resolves.toEqual({ key: 'maxActivePRs', value: 10 });
+      await expect(runConfig({ key: 'languages' })).resolves.toEqual({
+        key: 'languages',
+        value: ['typescript', 'javascript'],
+      });
+      expect(mockUpdateConfig).not.toHaveBeenCalled();
+    });
+
+    it('reads a key whose name differs from its field', async () => {
+      await expect(runConfig({ key: 'username' })).resolves.toEqual({ key: 'username', value: 'testuser' });
+      await expect(runConfig({ key: 'dormantDays' })).resolves.toEqual({ key: 'dormantDays', value: 30 });
+    });
+
+    it('reads an unset setting as null', async () => {
+      await expect(runConfig({ key: 'minStars' })).resolves.toEqual({ key: 'minStars', value: null });
+    });
+
+    it('refuses a list mutator and names the list to read instead', async () => {
+      await expect(runConfig({ key: 'add-label' })).rejects.toThrow(
+        /"add-label" changes the labels list.*config labels/,
+      );
+    });
+
+    it.each(['languages', 'labels', 'scope', 'excludeRepos', 'excludeOrgs', 'avoidRepos', 'boostIssueTypes'])(
+      'reads %s, the list a mutator refusal points at',
+      async (list) => {
+        await expect(runConfig({ key: list })).resolves.toMatchObject({ key: list });
+      },
+    );
+
+    it('rejects an unknown key', async () => {
+      await expect(runConfig({ key: 'xyzabc' })).rejects.toThrow(/Unknown config key "xyzabc"/);
+    });
+
+    it('still refuses an empty value as a write', async () => {
+      await expect(runConfig({ key: 'add-label', value: '' })).rejects.toThrow('Value required');
+      expect(mockUpdateConfig).not.toHaveBeenCalled();
+    });
   });
 
   it('should not add duplicate label', async () => {

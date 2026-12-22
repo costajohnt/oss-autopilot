@@ -14,6 +14,7 @@
 
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { Command } from 'commander';
+import { ConcurrencyError } from './core/errors.js';
 
 // ─── Mock static imports used by cli-registry.ts ────────────────────────────
 
@@ -22,8 +23,11 @@ import { Command } from 'commander';
 // `manifest` reads getCLIVersion from the barrel export. Stub it so the test
 // doesn't pull in the full core/ side effects (state/gist/path modules) that
 // other tests in this file already avoid by mocking submodule-level paths.
+const mockReloadIfChanged = vi.fn();
 vi.mock('./core/index.js', () => ({
   getCLIVersion: vi.fn(() => '0.0.0-test'),
+  // The conflict retry reloads state between attempts (#2200).
+  getStateManager: () => ({ reloadIfChanged: mockReloadIfChanged }),
 }));
 
 vi.mock('./formatters/json.js', () => ({
@@ -455,6 +459,112 @@ describe('handleCommandError', () => {
   });
 });
 
+// ─── Concurrent write retry (#2200) ─────────────────────────────────────────
+
+/** What a save throws when another process wrote state.json first (#2200). */
+const conflict = () => new ConcurrencyError(1, 2, 'Another oss-autopilot process wrote state.json concurrently.');
+
+describe('retry of a state-only command after a concurrent write (#2200)', () => {
+  beforeEach(() => {
+    // The other process's write is on disk, so the reload replaces the state held here.
+    mockReloadIfChanged.mockReturnValue(true);
+  });
+
+  it('dismiss reloads state and runs again after a conflict, then reports the result', async () => {
+    mockRunDismiss.mockRejectedValueOnce(conflict()).mockResolvedValueOnce({ dismissed: true });
+
+    await buildProgram('dismiss').parseAsync(['node', 'cli', 'dismiss', ISSUE_URL, '--json']);
+
+    expect(mockRunDismiss).toHaveBeenCalledTimes(2);
+    expect(mockReloadIfChanged).toHaveBeenCalledTimes(1);
+    expect(mockReloadIfChanged.mock.invocationCallOrder[0]).toBeGreaterThan(mockRunDismiss.mock.invocationCallOrder[0]);
+    expect(mockReloadIfChanged.mock.invocationCallOrder[0]).toBeLessThan(mockRunDismiss.mock.invocationCallOrder[1]);
+    expect(mockOutputJson).toHaveBeenCalledWith({ dismissed: true });
+    expect(processExitSpy).not.toHaveBeenCalled();
+  });
+
+  it('work claim runs again after a conflict too', async () => {
+    mockRunWorkClaim.mockRejectedValueOnce(conflict()).mockResolvedValueOnce({
+      outcome: 'claimed',
+      claim: { kind: 'pr', url: PR_URL, session: 's', expiresAt: '2026-01-02T00:00:00Z' },
+      synced: true,
+    });
+
+    await buildProgram('work').parseAsync([
+      'node',
+      'cli',
+      'work',
+      'claim',
+      PR_URL,
+      '--kind',
+      'pr',
+      '--session',
+      's',
+      '--json',
+    ]);
+
+    expect(mockRunWorkClaim).toHaveBeenCalledTimes(2);
+    expect(processExitSpy).not.toHaveBeenCalled();
+  });
+
+  it('does not run again when the reload finds nothing new on disk, so a lock timeout surfaces', async () => {
+    // A failed save leaves its mutation in memory: a re-run on the same state
+    // would find the value already set and report a write that never happened.
+    mockReloadIfChanged.mockReturnValue(false);
+    mockRunDismiss.mockRejectedValue(
+      new ConcurrencyError(0, 0, 'State file is locked by another process (waited 1016 ms).'),
+    );
+
+    await expect(buildProgram('dismiss').parseAsync(['node', 'cli', 'dismiss', ISSUE_URL, '--json'])).rejects.toThrow(
+      'process.exit called',
+    );
+
+    expect(mockRunDismiss).toHaveBeenCalledTimes(1);
+    expect(mockReloadIfChanged).toHaveBeenCalledTimes(1);
+    expect(mockOutputJsonError).toHaveBeenCalledWith(
+      expect.stringContaining('locked by another process'),
+      'CONCURRENCY',
+    );
+  });
+
+  it('gives up after five attempts and reports the conflict', async () => {
+    mockRunDismiss.mockRejectedValue(conflict());
+
+    await expect(buildProgram('dismiss').parseAsync(['node', 'cli', 'dismiss', ISSUE_URL, '--json'])).rejects.toThrow(
+      'process.exit called',
+    );
+
+    expect(mockRunDismiss).toHaveBeenCalledTimes(5);
+    expect(mockReloadIfChanged).toHaveBeenCalledTimes(4);
+    expect(mockOutputJsonError).toHaveBeenCalledWith(
+      expect.stringContaining('wrote state.json concurrently'),
+      'CONCURRENCY',
+    );
+  });
+
+  it('does not retry any other error, even one carrying the concurrency code', async () => {
+    mockRunDismiss.mockRejectedValue(Object.assign(new Error('Invalid URL'), { code: 'CONCURRENCY_ERROR' }));
+
+    await expect(buildProgram('dismiss').parseAsync(['node', 'cli', 'dismiss', ISSUE_URL])).rejects.toThrow(
+      'process.exit called',
+    );
+
+    expect(mockRunDismiss).toHaveBeenCalledTimes(1);
+    expect(mockReloadIfChanged).not.toHaveBeenCalled();
+  });
+
+  it('does not retry a search: its results are kept with a warning instead', async () => {
+    mockRunSearch.mockRejectedValue(conflict());
+
+    await expect(buildProgram('search').parseAsync(['node', 'cli', 'search', '--json'])).rejects.toThrow(
+      'process.exit called',
+    );
+
+    expect(mockRunSearch).toHaveBeenCalledTimes(1);
+    expect(mockReloadIfChanged).not.toHaveBeenCalled();
+  });
+});
+
 // ─── Search count validation ────────────────────────────────────────────────
 
 describe('search count validation', () => {
@@ -604,6 +714,31 @@ describe('search text-mode display', () => {
 
 describe('search empty-result display', () => {
   const empty = { candidates: [], excludedRepos: [], aiPolicyBlocklist: [], hiddenOwnPRCount: 0, reposAtCap: [] };
+
+  it('warns about a seen-set that could not be saved, with and without candidates (#2200)', async () => {
+    const seenRecordError = 'Could not save the surfaced issues and the rotation cursor: locked';
+    mockRunSearch.mockResolvedValueOnce({ ...empty, seenRecordError });
+    await buildProgram('search').parseAsync(['node', 'cli', 'search']);
+    expect(consoleWarnSpy).toHaveBeenCalledWith(`Warning: ${seenRecordError}`);
+
+    consoleWarnSpy.mockClear();
+    mockRunSearch.mockResolvedValueOnce({
+      ...empty,
+      seenRecordError,
+      candidates: [
+        {
+          issue: { repo: 'o/r', number: 1, title: 't', url: 'https://github.com/o/r/issues/1', labels: [] },
+          recommendation: 'approve',
+          reasonsToApprove: [],
+          reasonsToSkip: [],
+          viabilityScore: 50,
+        },
+      ],
+    });
+    await buildProgram('search').parseAsync(['node', 'cli', 'search']);
+    expect(consoleWarnSpy).toHaveBeenCalledWith(`Warning: ${seenRecordError}`);
+    expect(consoleLogSpy).toHaveBeenCalledWith('Found 1 candidates:\n');
+  });
 
   it('prints the no-match note, or the rate-limit warning when present', async () => {
     mockRunSearch.mockResolvedValueOnce(empty);
@@ -2230,7 +2365,7 @@ describe('config command', () => {
   });
 
   it('prints the set confirmation for key/value', async () => {
-    mockRunConfig.mockResolvedValue({ key: 'maxActivePRs', value: 7 });
+    mockRunConfig.mockResolvedValue({ success: true, key: 'maxActivePRs', value: 7 });
 
     await buildProgram('config').parseAsync(['node', 'cli', 'config', 'maxActivePRs', '7']);
 
@@ -2238,8 +2373,22 @@ describe('config command', () => {
     expect(consoleLogSpy).toHaveBeenCalledWith('Set maxActivePRs to: 7');
   });
 
+  it('prints one setting for a key with no value (#2201)', async () => {
+    mockRunConfig.mockResolvedValue({ key: 'languages', value: ['typescript'] });
+
+    await buildProgram('config').parseAsync(['node', 'cli', 'config', 'languages']);
+
+    expect(mockRunConfig).toHaveBeenCalledWith({ key: 'languages', value: undefined, listKeys: undefined });
+    expect(consoleLogSpy).toHaveBeenCalledWith('languages: ["typescript"]');
+  });
+
   it("prints setup's warnings after the set confirmation (#1913)", async () => {
-    mockRunConfig.mockResolvedValue({ key: 'preferredOrgs', value: 'a', warnings: ['"o/r" looks like a repo path.'] });
+    mockRunConfig.mockResolvedValue({
+      success: true,
+      key: 'preferredOrgs',
+      value: 'a',
+      warnings: ['"o/r" looks like a repo path.'],
+    });
 
     await buildProgram('config').parseAsync(['node', 'cli', 'config', 'preferredOrgs', 'a,o/r']);
 
@@ -3276,6 +3425,20 @@ describe('guidelines subcommands', () => {
 
     expect(mockFetchCorpus).toHaveBeenCalledWith({ repo: REPO, limit: undefined, forceRefetch: undefined });
     expect(consoleLogSpy).not.toHaveBeenCalledWith(expect.stringContaining('Skipped'));
+    expect(consoleLogSpy).not.toHaveBeenCalledWith(expect.stringContaining('Warning'));
+  });
+
+  it('fetch-corpus prints each warning, such as stamps that could not be saved (#2200)', async () => {
+    mockFetchCorpus.mockResolvedValue({
+      repo: REPO,
+      prCount: 1,
+      skipped: 0,
+      warnings: ['commentsFetchedAt was not saved for 1 PR(s): locked'],
+    });
+
+    await buildProgram('guidelines').parseAsync(['node', 'cli', 'guidelines', 'fetch-corpus', '--repo', REPO]);
+
+    expect(consoleLogSpy).toHaveBeenCalledWith('  Warning: commentsFetchedAt was not saved for 1 PR(s): locked');
   });
 });
 

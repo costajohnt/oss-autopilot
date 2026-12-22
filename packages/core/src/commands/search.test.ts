@@ -41,6 +41,7 @@ vi.mock('../core/starred-repos.js', () => ({
 }));
 
 import { getStateManager, maybeCheckpoint } from '../core/index.js';
+import { ConcurrencyError } from '../core/errors.js';
 import { SearchOutputSchema } from '../formatters/json.js';
 import { createAutopilotScout, type ScoutBridgeDiagnostics } from './scout-bridge.js';
 import {
@@ -83,6 +84,9 @@ function healthyProjectHealth(repo: string) {
 const mockGetStateManager = vi.mocked(getStateManager);
 const mockMaybeCheckpoint = vi.mocked(maybeCheckpoint);
 
+/** When a mock was first called, for ordering assertions. */
+const firstCallOrder = (fn: { mock: { invocationCallOrder: number[] } }) => fn.mock.invocationCallOrder[0];
+
 /** State mock with open PRs in the last digest, for the per-repo cap tests. */
 function stateWithOpenPRs(openRepos: string[], repoScores: Record<string, { mergedPRCount: number }> = {}) {
   mockGetStateManager.mockReturnValue({
@@ -95,6 +99,8 @@ function stateWithOpenPRs(openRepos: string[], repoScores: Record<string, { merg
     getSearchSeen: vi.fn().mockReturnValue([]),
     setSearchSeen: vi.fn(),
     setSearchRotation: vi.fn(),
+    reloadIfChanged: vi.fn().mockReturnValue(false),
+    batch: (fn: () => void) => fn(),
   } as any);
 }
 
@@ -131,8 +137,64 @@ describe('runSearch', () => {
       getSearchSeen: vi.fn().mockReturnValue([]),
       setSearchSeen: vi.fn(),
       setSearchRotation: vi.fn(),
+      reloadIfChanged: vi.fn().mockReturnValue(false),
+      batch: (fn: () => void) => fn(),
     } as any);
     mockScoutState.searchRotation = { languageOffset: 0 };
+  });
+
+  describe('recording the seen-set while another process writes state (#2200)', () => {
+    const candidate = { issue: { url: 'https://github.com/o/r/issues/1', repo: 'o/r' } };
+
+    it('reloads state right before recording, not before the search', async () => {
+      mockSearch.mockResolvedValue({ candidates: [candidate], excludedRepos: [], aiPolicyBlocklist: [] });
+      const sm = mockGetStateManager();
+
+      await runSearch({ maxResults: 5 });
+
+      expect(sm.reloadIfChanged).toHaveBeenCalledTimes(1);
+      expect(firstCallOrder(vi.mocked(sm.reloadIfChanged))).toBeGreaterThan(firstCallOrder(mockSearch));
+      expect(firstCallOrder(vi.mocked(sm.reloadIfChanged))).toBeLessThan(firstCallOrder(vi.mocked(sm.setSearchSeen)));
+    });
+
+    it('returns the candidates with seenRecordError when the save still fails, and pushes nothing', async () => {
+      mockSearch.mockResolvedValue({ candidates: [candidate], excludedRepos: [], aiPolicyBlocklist: [] });
+      const sm = mockGetStateManager();
+      sm.batch = () => {
+        throw new ConcurrencyError(1, 2);
+      };
+
+      const result = await runSearch({ maxResults: 5 });
+
+      expect(result.candidates).toHaveLength(1);
+      expect(result.seenRecordError).toMatch(/next search may show these issues again/);
+      expect(result.seenRecordError).toMatch(/wrote state\.json concurrently/);
+      expect(mockMaybeCheckpoint).not.toHaveBeenCalled();
+    });
+
+    it('lets an error that is not a save failure out: a bug in the mutation is not a lost seen-set', async () => {
+      mockSearch.mockResolvedValue({ candidates: [candidate], excludedRepos: [], aiPolicyBlocklist: [] });
+      const sm = mockGetStateManager();
+      sm.batch = () => {
+        throw new TypeError('setSearchSeen is not a function');
+      };
+
+      await expect(runSearch({ maxResults: 5 })).rejects.toThrow(TypeError);
+    });
+
+    it('records the seen-set and the rotation cursor in one save', async () => {
+      mockSearch.mockResolvedValue({ candidates: [candidate], excludedRepos: [], aiPolicyBlocklist: [] });
+      const sm = mockGetStateManager();
+      const batch = vi.fn((fn: () => void) => fn());
+      sm.batch = batch;
+
+      const result = await runSearch({ maxResults: 5 });
+
+      expect(batch).toHaveBeenCalledTimes(1);
+      expect(sm.setSearchSeen).toHaveBeenCalledTimes(1);
+      expect(sm.setSearchRotation).toHaveBeenCalledTimes(1);
+      expect(result.seenRecordError).toBeUndefined();
+    });
   });
 
   it('with record: false, writes no seen-set or rotation and skips the Gist checkpoint', async () => {
@@ -170,6 +232,8 @@ describe('runSearch', () => {
       getSearchSeen: vi.fn().mockReturnValue([]),
       setSearchSeen: vi.fn(),
       setSearchRotation: vi.fn(),
+      reloadIfChanged: vi.fn().mockReturnValue(false),
+      batch: (fn: () => void) => fn(),
     } as any);
     mockSearch.mockResolvedValue({
       candidates: [unlockCandidate(1, {})],
@@ -492,6 +556,8 @@ describe('runSearch', () => {
       getSearchSeen: vi.fn().mockReturnValue([]),
       setSearchSeen: vi.fn(),
       setSearchRotation: vi.fn(),
+      reloadIfChanged: vi.fn().mockReturnValue(false),
+      batch: (fn: () => void) => fn(),
     } as any);
 
     const result = await runSearch({ maxResults: 5 });
@@ -654,6 +720,8 @@ describe('runSearch', () => {
       getSearchSeen: vi.fn().mockReturnValue([]),
       setSearchSeen: vi.fn(),
       setSearchRotation: vi.fn(),
+      reloadIfChanged: vi.fn().mockReturnValue(false),
+      batch: (fn: () => void) => fn(),
     } as any);
 
     const result = await runSearch({ maxResults: 5 });
@@ -866,6 +934,8 @@ describe('runSearch', () => {
         getSearchSeen: vi.fn().mockReturnValue([]),
         setSearchSeen: vi.fn(),
         setSearchRotation: vi.fn(),
+        reloadIfChanged: vi.fn().mockReturnValue(false),
+        batch: (fn: () => void) => fn(),
       } as any);
     }
 

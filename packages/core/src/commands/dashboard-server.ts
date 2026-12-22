@@ -28,7 +28,7 @@ import { warn } from '../core/logger.js';
 import { validateUrl, validateGitHubUrl, PR_URL_PATTERN, ISSUE_URL_PATTERN } from './validation.js';
 import type { ActionRequest } from './dashboard-data.js';
 import { openInBrowser } from './startup.js';
-import { dashboardUrl, writeDashboardServerInfo, removeOwnDashboardServerInfo } from './dashboard-process.js';
+import { claimDashboardServerInfo, dashboardUrl, removeOwnDashboardServerInfo } from './dashboard-process.js';
 import { RateLimiter } from './rate-limiter.js';
 import { GistSyncCoordinator, type DashboardAction } from './dashboard-gist-sync.js';
 import { DashboardRefresher, DashboardToken, describeRefreshRefusal } from './dashboard-refresh.js';
@@ -804,13 +804,23 @@ export async function startDashboardServer(options: DashboardServerOptions): Pro
     }
   }
 
-  // Write PID file so other processes can detect this running server
-  writeDashboardServerInfo({
+  // Write PID file so other processes can detect this running server. One
+  // server per machine: when another one got there first, this one stops
+  // before it fetches anything, and the launcher that started it reuses that
+  // one (#2201).
+  const other = await claimDashboardServerInfo({
     pid: process.pid,
     port: actualPort,
     startedAt: new Date().toISOString(),
     version: getCLIVersion(),
   });
+  if (other) {
+    warn(MODULE, `Another dashboard server is already running at ${other.url}; this one stops.`);
+    console.log(`Dashboard already running at ${other.url}`);
+    if (open) openInBrowser(other.url);
+    server.close();
+    return;
+  }
 
   const serverUrl = dashboardUrl(actualPort);
   warn(MODULE, `Dashboard server running at ${serverUrl}`);
