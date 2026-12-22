@@ -163,6 +163,14 @@ async function bodyOf(req: http.IncomingMessage): Promise<Record<string, unknown
   return (text ? JSON.parse(text) : {}) as Record<string, unknown>;
 }
 
+/** Whether the next read answers 502; uses up one of `failingReads`. */
+function shouldFailRead(): boolean {
+  if (fake.isDownAfterWrite && fake.writes > 0) return true;
+  if (fake.failingReads === 0) return false;
+  fake.failingReads -= 1;
+  return true;
+}
+
 async function handle(req: http.IncomingMessage, res: http.ServerResponse): Promise<void> {
   const body = await bodyOf(req);
   const { method = '' } = req;
@@ -171,9 +179,7 @@ async function handle(req: http.IncomingMessage, res: http.ServerResponse): Prom
 
   const isQuery = pathname === '/graphql';
   if (isQuery || method === 'GET') {
-    const isDown = fake.isDownAfterWrite && fake.writes > 0;
-    const isFailing = isDown || fake.failingReads > 0;
-    if (isFailing && !isDown) fake.failingReads -= 1;
+    const isFailing = shouldFailRead();
     const answer = isQuery ? query : () => read(pathname);
     send(res, isFailing ? BAD_GATEWAY : await answer(body));
     return;
