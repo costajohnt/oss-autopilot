@@ -1672,7 +1672,8 @@ export interface SearchOutput {
   rateLimitWarning?: string;
   /**
    * Scout's explanation when no phase found a candidate (#2139), including any
-   * phase that failed. `candidates` is then empty.
+   * phase that failed. `candidates` is then empty. When no phase completed
+   * the search is an error instead.
    */
   noResultsMessage?: string;
   /**
@@ -1987,7 +1988,10 @@ export interface VetOutput {
    * (`verifyError` says why) or a work claim already ruled the issue out.
    */
   verification?: VerificationSummary;
-  /** Why the verify-issue check failed: the recommendation then rests on scout's weaker linked-PR check. */
+  /**
+   * Why the verify-issue check failed: the recommendation then rests on scout's
+   * weaker linked-PR check, so an `approve` is returned as `needs_review`.
+   */
   verifyError?: string;
   /**
    * The live implementation claim on this issue (#1856), when a session is

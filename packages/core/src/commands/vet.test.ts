@@ -365,7 +365,8 @@ describe('runVet', () => {
     expect(mockGetRepoScore).toHaveBeenCalledWith('owner/repo');
     expect(result).toEqual({
       issue: { repo: 'owner/repo', number: 5, title: 'Fix bug', url: TEST_ISSUE_URL, labels: ['bug'] },
-      recommendation: 'approve',
+      // Scout approved, but nobody could check that the issue is still free.
+      recommendation: 'needs_review',
       reasonsToApprove: ['Active maintainers', 'Good first issue label'],
       reasonsToSkip: [],
       projectHealth: { avgIssueResponseDays: 2, daysSinceLastCommit: 1 },
@@ -406,6 +407,15 @@ describe('runVet', () => {
       recommendation === 'skip' ? ['Unclear requirements', `because ${verdict}`] : ['Unclear requirements'],
     );
     expect('verifyError' in result).toBe(false);
+  });
+
+  it('keeps a skip when the availability check fails', async () => {
+    mockVetIssue.mockResolvedValue({ ...policyCandidate(), recommendation: 'skip' as const });
+    mockGetRepoScore.mockReturnValue(undefined);
+
+    const result = await runVet({ issueUrl: TEST_ISSUE_URL });
+
+    expect(result).toMatchObject({ recommendation: 'skip', verifyError: 'offline' });
   });
 
   it('passes complexityUnlocked through from scout and omits the key otherwise', async () => {

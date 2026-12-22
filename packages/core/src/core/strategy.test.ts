@@ -498,6 +498,37 @@ describe('computeStrategy — trajectory', () => {
     expect(trend({ ...steady, '2026-03': 40 })).toBe('steady');
   });
 
+  it('ends the calendar at the last digest: months nobody fetched are not 0', () => {
+    vi.setSystemTime(new Date('2026-12-22T00:00:00Z'));
+    const months = ['2026-03', '2026-04', '2026-05', '2026-06', '2026-07', '2026-08', '2026-09'];
+    const strategyAt = (generatedAt: string) =>
+      computeStrategy(
+        makeState({
+          mergedPRs: Array.from({ length: 10 }, (_, i) => makeMergedPR('a/r', i + 1)),
+          monthlyMergedCounts: Object.fromEntries(months.map((month) => [month, 4])),
+          lastDigest: {
+            generatedAt,
+            openPRs: [],
+            needsAddressingPRs: [],
+            waitingOnMaintainerPRs: [],
+            recentlyClosedPRs: [],
+            recentlyMergedPRs: [],
+            shelvedPRs: [],
+            autoUnshelvedPRs: [],
+            summary: { totalActivePRs: 0, totalNeedingAttention: 0, totalMergedAllTime: 28, mergeRate: 1 },
+          },
+        }),
+      );
+
+    const stale = strategyAt('2026-09-30T12:00:00Z');
+    expect(stale?.patterns.trajectoryDirection).toBe('steady');
+    expect(stale?.recommendations.avoidPatterns).toEqual([]);
+    // A fresh digest did fetch those months, so they really are empty.
+    expect(strategyAt('2026-12-22T00:00:00Z')?.patterns.trajectoryDirection).toBe('declining');
+    // An unreadable date falls back to today.
+    expect(strategyAt('not a date')?.patterns.trajectoryDirection).toBe('declining');
+  });
+
   it('returns steady when monthly history is too thin', () => {
     const state = makeState({
       mergedPRs: Array.from({ length: 10 }, (_, i) => makeMergedPR('a/r', i + 1)),

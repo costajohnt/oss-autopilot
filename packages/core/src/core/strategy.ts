@@ -164,13 +164,16 @@ function determineTrajectory(state: AgentState): TrajectoryDirection {
   // three before. If each window has at least one merge, ratio >1.2 is
   // growing, <0.8 is declining, otherwise steady. Only months with a merge
   // are stored, so the months come from the calendar and a missing one is 0;
-  // the current month is left out because it is not over yet (#2169).
+  // the last month is left out because it is not over yet (#2169). The
+  // calendar ends at the last digest: nobody fetched the months after it, so
+  // their missing counts are unknown, not 0.
   const counts = state.monthlyMergedCounts ?? {};
-  const now = new Date();
-  /** Merges in these months, each given as how many months ago it was. */
-  const mergedIn = (monthsAgo: number[]): number =>
-    monthsAgo
-      .map((n) => new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth() - n, 1)))
+  const digestAt = Date.parse(state.lastDigest?.generatedAt ?? '');
+  const end = Number.isNaN(digestAt) ? new Date() : new Date(digestAt);
+  /** Merges in these months, each given as how many months before the end it was. */
+  const mergedIn = (monthsBefore: number[]): number =>
+    monthsBefore
+      .map((n) => new Date(Date.UTC(end.getUTCFullYear(), end.getUTCMonth() - n, 1)))
       .reduce((sum, month) => sum + (counts[month.toISOString().slice(0, 7)] ?? 0), 0);
   const recent = mergedIn([1, 2, 3]);
   const prior = mergedIn([4, 5, 6]);

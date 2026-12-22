@@ -218,9 +218,28 @@ describe('runSearch', () => {
     function scoutFindsNothing(): void {
       mockSearch.mockImplementation(() => {
         mockScoutState.searchRotation = { languageOffset: 4 };
-        return Promise.reject(new ScoutValidationError(message, ['broad']));
+        return Promise.reject(new ScoutValidationError(message, ['broad', 'maintained']));
       });
     }
+
+    it.each([
+      [[], ''],
+      [['broad'], ' Phase 2 (general): general: timed out.'],
+      [['orgs', 'broad'], ' Orgs phase (preferred orgs): timed out. Phase 2 (general): general: timed out.'],
+    ])('rethrows when no phase completed (ran: %j), and saves nothing', async (strategiesUsed, details) => {
+      const failure = `No issue candidates found across all search phases.${details} Try adjusting your search criteria.`;
+      mockSearch.mockImplementation(() => {
+        mockScoutState.searchRotation = { languageOffset: 4 };
+        return Promise.reject(new ScoutValidationError(failure, strategiesUsed));
+      });
+
+      await expect(runSearch({ maxResults: 5 })).rejects.toThrow(failure);
+
+      const sm = mockGetStateManager.mock.results[0].value;
+      expect(sm.setSearchRotation).not.toHaveBeenCalled();
+      expect(sm.setSearchSeen).not.toHaveBeenCalled();
+      expect(mockMaybeCheckpoint).not.toHaveBeenCalled();
+    });
 
     it('returns an empty result with the message, and saves the new rotation', async () => {
       scoutFindsNothing();

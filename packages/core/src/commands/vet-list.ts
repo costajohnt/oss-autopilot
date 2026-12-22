@@ -23,7 +23,13 @@ import { computeSuccessGrade, gradeFromCandidate, reconcileRecommendation } from
 import { repoCapField } from '../core/repo-cap.js';
 import { ValidationError } from '../core/errors.js';
 import { storedPolicy, type RepoPolicy } from '../core/repo-policy.js';
-import { policyFields, publicVettingResult, toVerificationSummary, vetPolicy } from './vet.js';
+import {
+  policyFields,
+  publicVettingResult,
+  toVerificationSummary,
+  unverifiedRecommendation,
+  vetPolicy,
+} from './vet.js';
 import { recordVetPolicies } from './policy.js';
 import {
   getStateManager,
@@ -380,7 +386,8 @@ export async function runVetList(options: VetListOptions = {}): Promise<VetListO
     // was never enrolled (parse-list also accepts PR URLs, which `verify-issue`
     // can't classify). Either way `listStatus` falls back to scout's heuristic,
     // so we ALWAYS tag the row with `verifyError` — the explicit signal that the
-    // status is not authoritative and must be re-verified before acting.
+    // status is not authoritative and must be re-verified before acting, and
+    // scout's `approve` becomes `needs_review`.
     if (!verification || verification.verification === undefined) {
       const verifyError = verification?.error;
 
@@ -402,7 +409,12 @@ export async function runVetList(options: VetListOptions = {}): Promise<VetListO
       };
       try {
         const { vetResult, skipReason } = await runScoutVet(item);
-        return { ...vetResult, listStatus: classifyListStatus(vetResult, skipReason), ...verifyErrorTag };
+        return {
+          ...vetResult,
+          recommendation: unverifiedRecommendation(vetResult.recommendation),
+          listStatus: classifyListStatus(vetResult, skipReason),
+          ...verifyErrorTag,
+        };
       } catch (error) {
         return { ...errorRow(item, error), ...verifyErrorTag };
       }

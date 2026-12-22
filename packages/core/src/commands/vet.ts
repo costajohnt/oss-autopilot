@@ -138,12 +138,17 @@ async function verify(output: VetOutput): Promise<{ verification?: IssueVerifica
   }
 }
 
+/** The recommendation when the verify-issue check failed: nobody knows the issue is free, so never an approve. */
+export function unverifiedRecommendation(recommendation: VetOutput['recommendation']): VetOutput['recommendation'] {
+  return recommendation === 'approve' ? 'needs_review' : recommendation;
+}
+
 /** What the verify-issue check adds to the output; a ruled-out issue becomes a skip, as in vet-list (#2166). */
 function verificationFields(
   output: VetOutput,
   { verification, verifyError }: Awaited<ReturnType<typeof verify>>,
 ): Partial<VetOutput> {
-  if (!verification) return { verifyError };
+  if (!verification) return { verifyError, recommendation: unverifiedRecommendation(output.recommendation) };
   const summary = { verification: toVerificationSummary(verification) };
   if (!RULED_OUT_VERDICTS.has(verification.verdict)) return summary;
   return {

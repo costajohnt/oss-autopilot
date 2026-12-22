@@ -119,6 +119,8 @@ Issue-scout adds two scout-specific layers on top of it (issue quality and user-
 | Guidelines | 10% | CONTRIBUTING.md, issue templates, PR templates |
 | Stability | 5% | Not archived, regular releases |
 
+**Merge rate note:** merges of PRs opened before the 90-day window are not counted, so a 0% merge rate can mean "slow" and not "never merges".
+
 **Tooling note:** "time to first review" is *not* available from `gh pr list --json`. If you want that metric, fetch `gh api repos/OWNER/REPO/pulls/PULL_NUMBER/reviews` per PR — otherwise omit the metric. Don't fabricate it from list metadata.
 
 ### Success Likelihood Score

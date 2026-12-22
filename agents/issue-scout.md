@@ -113,7 +113,7 @@ Remember to filter by `excludedRepos` manually.
 
 Before ANY other analysis of a specific issue URL (a single-issue vet, or a search candidate you are about to recommend), call `verify-issue`. Its fields are ground truth fetched via GraphQL — trust them over anything you infer from comments, timelines, or issue prose. Never report `Open: yes/no` or "taken by PR #N" from your own reading; report what `verify-issue` returned.
 
-Whole-list re-vets carry the same ground truth: as of #1494 `vet-list` runs `verify-issue` per entry, so each row's `listStatus` is derived from the deterministic verdict (closing-vs-mention aware) and the row's `verification` sub-object holds the same fields a single-issue `verify-issue` returns. Trust a `vet-list` row's verdict directly — no per-entry re-check is needed. The one exception is a row carrying a `verifyError` field (the authoritative check failed for that entry, so `verification` is absent and `listStatus` came from scout's weaker heuristic): re-run `verify-issue` on that URL before acting on it.
+Whole-list re-vets carry the same ground truth: as of #1494 `vet-list` runs `verify-issue` per entry, so each row's `listStatus` is derived from the deterministic verdict (closing-vs-mention aware) and the row's `verification` sub-object holds the same fields a single-issue `verify-issue` returns. Trust a `vet-list` row's verdict directly — no per-entry re-check is needed. The one exception is a row carrying a `verifyError` field (the authoritative check failed for that entry, so `verification` is absent and `listStatus` came from scout's weaker heuristic, with an `approve` lowered to `needs_review`): re-run `verify-issue` on that URL before acting on it.
 
 Route on `verdict` with short-circuit semantics:
 
@@ -125,7 +125,7 @@ Route on `verdict` with short-circuit semantics:
 
 The `linkedPRs` array distinguishes `closing` (GitHub links the PR as closing this issue, by keyword or from the Development sidebar — a real claim) from `cross-referenced` (timeline mention only). Only `closing` PRs may drive a Taken verdict. `isOwn: true` flags the authenticated user's own PRs.
 
-**Primary:** call `vet` (MCP tool or CLI). It runs the full checklist: availability (assignment, linked PRs, author classification via `linked-pr-classification.ts`), contribution guidelines (CONTRIBUTING.md, CLA, PR templates), existing PR analysis, issue quality, repo health — and returns `grade: {score, reason}` (1-10) alongside the viability score. It also returns the Step 0 verdict as `verification`, and a `closed`, `taken` or `own-open-pr` verdict makes its recommendation `skip`. A `verifyError` instead means that check failed: re-run `verify-issue` before acting on the recommendation.
+**Primary:** call `vet` (MCP tool or CLI). It runs the full checklist: availability (assignment, linked PRs, author classification via `linked-pr-classification.ts`), contribution guidelines (CONTRIBUTING.md, CLA, PR templates), existing PR analysis, issue quality, repo health — and returns `grade: {score, reason}` (1-10) alongside the viability score. It also returns the Step 0 verdict as `verification`, and a `closed`, `taken` or `own-open-pr` verdict makes its recommendation `skip`. A `verifyError` instead means that check failed, so an `approve` comes back as `needs_review`: re-run `verify-issue` before acting on the recommendation.
 
 ### Linked-PR classification
 
