@@ -23,7 +23,9 @@ import {
   assertAttended,
   errorMessage,
   getHttpStatusCode,
+  isOutcomeUnknown,
 } from '../core/errors.js';
+import { warn } from '../core/logger.js';
 import { getDataDir } from '../core/paths.js';
 import {
   CountingGraphQL,
@@ -161,6 +163,22 @@ async function recheck(
   return verdict.reasons;
 }
 
+/** After a failed delete: whether the repository, readable right before it, now answers 404. Throws when that is unknown. */
+async function isGone(octokit: Octokit, owner: string, repo: string, deleteError: unknown): Promise<boolean> {
+  try {
+    await octokit.repos.get({ owner, repo });
+    return false;
+  } catch (error) {
+    if (getHttpStatusCode(error) === 404) return true;
+    // No status: a 403 here is not the missing delete scope stopReason() would name.
+    throw new Error(
+      `the delete failed (${errorMessage(deleteError)}) and so did the check whether the fork is gone ` +
+        `(${errorMessage(error)}); it may be deleted`,
+      { cause: error },
+    );
+  }
+}
+
 /** Re-check one fork and delete it, or say why not. Throws on a failed read or delete. */
 async function pruneOne(
   octokit: Octokit,
@@ -175,7 +193,14 @@ async function pruneOne(
   const problem = await freshForkProblem(octokit, repo, login);
   if (problem) return { reasons: [problem] };
   const [owner, name] = repo.split('/', 2);
-  await octokit.repos.delete({ owner, repo: name });
+  try {
+    await octokit.repos.delete({ owner, repo: name });
+  } catch (error) {
+    // When the reply to a delete is lost, its retry gets a 404: the fork is deleted (#2196).
+    const isMaybeDeleted = getHttpStatusCode(error) === 404 || isOutcomeUnknown(error);
+    if (!isMaybeDeleted || !(await isGone(octokit, owner, name, error))) throw error;
+    warn('fork-prune', `Deleting ${repo} failed (${errorMessage(error)}), but it is gone; counting it as deleted`);
+  }
   return { isDeleted: true };
 }
 
