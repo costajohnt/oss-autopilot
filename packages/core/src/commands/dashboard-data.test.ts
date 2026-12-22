@@ -2150,6 +2150,29 @@ describe('fetchDashboardData', () => {
     ]);
   });
 
+  it('recovers it for a repo that moved since that digest: the rename comes first (#2198)', async () => {
+    const digestOf = (repo: string) =>
+      makeMockDigest([
+        makeFetchedPR({ repo, number: 1, title: 'moved', firstMaintainerResponseAt: '2026-01-03T09:00:00Z' }),
+      ]);
+    mockGetState.mockReturnValue(makeDefaultState({ lastDigest: digestOf('old/r') }));
+    mockRenameRepo.mockImplementationOnce(() => {
+      mockGetState.mockReturnValue(makeDefaultState({ lastDigest: digestOf('new/r') }));
+    });
+    const row = { url: 'https://github.com/new/r/pull/1', title: 'moved', mergedAt: '2026-01-10T00:00:00Z' };
+    mockFetchUserMergedPRCounts.mockResolvedValue({ ...makePRCountsResult(), searchedPRs: [row] });
+    mockFetchMergedPRsSince.mockResolvedValue({ truncated: false, prs: [row] });
+    mockGetOctokit.mockReturnValueOnce({
+      repos: { get: vi.fn().mockResolvedValue({ data: { full_name: 'new/r' } }) },
+    });
+
+    await fetchDashboardData('test-token');
+
+    expect(mockAddMergedPRs).toHaveBeenCalledWith([
+      expect.objectContaining({ url: row.url, firstMaintainerResponseAt: '2026-01-03T09:00:00Z' }),
+    ]);
+  });
+
   it('leaves firstMaintainerResponseAt undefined when the PR never appeared in a digest (#1461)', async () => {
     mockFetchMergedPRsSince.mockResolvedValue({
       truncated: false,

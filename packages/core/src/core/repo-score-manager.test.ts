@@ -11,12 +11,12 @@ import {
   getStats,
   reconcilePRCounts,
   findRepoTransfers,
-  renameRepo,
   evictClosedPRs,
   evictExcludedRepos,
   snapshotOutcomes,
   restoreUnchangedEvaluations,
 } from './repo-score-manager.js';
+import { renameRepo } from './repo-rename.js';
 import { makeAgentState, makeRepoScore } from './test-utils.js';
 
 const MS_PER_DAY = 24 * 60 * 60 * 1000;

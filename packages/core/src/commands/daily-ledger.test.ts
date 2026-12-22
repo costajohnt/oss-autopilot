@@ -7,6 +7,7 @@ import type { Octokit } from '@octokit/rest';
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { fetchMergedPRsSince } from '../core/github-stats.js';
 import { StateManager } from '../core/state.js';
+import { makeDailyDigest, makeFetchedPR } from '../core/test-utils.js';
 import type { ClosedPR, MergedPR } from '../core/types.js';
 import type { DailyWarning } from '../formatters/json.js';
 import {
@@ -14,6 +15,8 @@ import {
   confirmRepoTransfers,
   fetchClosedLedgerGap,
   fetchMergedLedgerGap,
+  newestStamp,
+  renameCounts,
   storeClosedLedger,
   storeMergedLedger,
   syncLedgersWithGitHub,
@@ -574,6 +577,9 @@ describe('untracked organisations and private repositories stay out of the ledge
   });
 });
 
+/** GitHub after old-owner/tool moved: both names answer with the new one. */
+const movedRepo = () => vi.fn().mockResolvedValue({ data: { full_name: 'new-org/tool' } });
+
 describe('confirmRepoTransfers (#2141)', () => {
   const at = daysAgo(2);
   const searched = [{ url: 'https://github.com/new-org/tool/pull/12', title: 'Fix typo' }];
@@ -586,16 +592,19 @@ describe('confirmRepoTransfers (#2141)', () => {
   });
 
   /** One daily run in which GitHub answers a read of the old name with `get`. */
-  async function confirmWith(get: ReturnType<typeof vi.fn>) {
+  async function confirmWith(get: ReturnType<typeof vi.fn>, openPRs: typeof searched = [], counted = searched) {
     const warnings: DailyWarning[] = [];
     const octokit = { repos: { get } } as unknown as Octokit;
-    const transfers = await confirmRepoTransfers(octokit, sm, searched, warnings);
+    const transfers = await confirmRepoTransfers(octokit, sm, counted, openPRs, warnings);
     syncLedgersWithGitHub(sm, transfers, []);
     return { warnings, transfers };
   }
 
+  /** What the count search returned before the move, as its cache still has it. */
+  const cached = [{ url: 'https://github.com/old-owner/tool/pull/12', title: 'Fix typo' }];
+
   it('renames to the name GitHub redirects the old one to', async () => {
-    const get = vi.fn().mockResolvedValue({ data: { full_name: 'new-org/tool' } });
+    const get = movedRepo();
     const { transfers } = await confirmWith(get);
     expect(get).toHaveBeenCalledTimes(1);
     expect(get).toHaveBeenCalledWith({ owner: 'old-owner', repo: 'tool' });
@@ -603,8 +612,49 @@ describe('confirmRepoTransfers (#2141)', () => {
     expect(storedUrls(sm)).toEqual(['https://github.com/new-org/tool/pull/12']);
   });
 
+  it('sees a move in the open PRs while the cached counts have only the old name (#2198)', async () => {
+    const open = { number: 40, title: 'Add a flag' };
+    sm.setLastDigest(makeDailyDigest({ openPRs: [makeFetchedPR({ ...open, repo: 'old-owner/tool' })] }));
+    sm.shelvePR('https://github.com/old-owner/tool/pull/40');
+    const { transfers } = await confirmWith(movedRepo(), [makeFetchedPR({ ...open, repo: 'new-org/tool' })], cached);
+    expect(transfers).toEqual(new Map([['old-owner/tool', 'new-org/tool']]));
+    expect(sm.isPRShelved('https://github.com/new-org/tool/pull/40')).toBe(true);
+  });
+
+  it('still knows the old name in the cached counts once the state has the new one (#2198)', async () => {
+    sm.renameRepo('old-owner/tool', 'new-org/tool');
+    const get = movedRepo();
+    const { transfers } = await confirmWith(get, [], cached);
+    expect(transfers).toEqual(new Map([['old-owner/tool', 'new-org/tool']]));
+    expect(get).toHaveBeenCalledTimes(2);
+    expect(storedUrls(sm)).toEqual(['https://github.com/new-org/tool/pull/12']);
+    const counts = new Map([
+      ['old-owner/tool', 1],
+      ['a/b', 5],
+      ['new-org/tool', 2],
+    ]);
+    expect(renameCounts(counts, transfers, (a, b) => a + b)).toEqual(
+      new Map([
+        ['new-org/tool', 3],
+        ['a/b', 5],
+      ]),
+    );
+  });
+
+  it.each([
+    ['2026-01-02T00:00:00Z', '2026-01-01T00:00:00Z', '2026-01-02T00:00:00Z'],
+    ['2026-01-01T00:00:00Z', '2026-01-02T00:00:00Z', '2026-01-02T00:00:00Z'],
+    ['2026-01-01T00:00:00Z', null, '2026-01-01T00:00:00Z'],
+    [null, '2026-01-01T00:00:00Z', '2026-01-01T00:00:00Z'],
+    [null, null, null],
+  ])('keeps the later merge of %s and %s', (a, b, newest) => {
+    expect(newestStamp(a, b)).toBe(newest);
+  });
+
   it('leaves the history alone when the match was a coincidence', async () => {
-    const get = vi.fn().mockResolvedValue({ data: { full_name: 'old-owner/tool' } });
+    const get = vi.fn(({ owner, repo }: { owner: string; repo: string }) =>
+      Promise.resolve({ data: { full_name: `${owner}/${repo}` } }),
+    );
     const { transfers, warnings } = await confirmWith(get);
     expect(transfers.size).toBe(0);
     expect(storedUrls(sm)).toEqual(['https://github.com/old-owner/tool/pull/12']);
@@ -623,7 +673,7 @@ describe('confirmRepoTransfers (#2141)', () => {
 
   it('reads nothing when no stored PR looks moved', async () => {
     const get = vi.fn();
-    await confirmRepoTransfers({ repos: { get } } as unknown as Octokit, sm, [], []);
+    await confirmRepoTransfers({ repos: { get } } as unknown as Octokit, sm, [], [], []);
     expect(get).not.toHaveBeenCalled();
   });
 });

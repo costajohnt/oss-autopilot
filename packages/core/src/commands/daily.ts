@@ -96,6 +96,8 @@ import { batchOnFreshBaseline, filterDismissedIssues, reloadOrWarn } from './dai
 import {
   applyRepoMetadata,
   confirmRepoTransfers,
+  newestStamp,
+  renameCounts,
   fetchClosedLedgerGap,
   fetchMergedLedgerGap,
   resetStaleClosedCounts,
@@ -1285,8 +1287,14 @@ async function executeDailyCheckInternal(token: string): Promise<DailyCheckResul
   const { prs, failures } = openFetch;
 
   // Phase 2: Update repo scores (signals, star counts, trust sync)
-  const transfers = await confirmRepoTransfers(getOctokit(token), getStateManager(), searchedPRs, warnings);
-  await updateRepoScores(prMonitor, openFetch, mergedCounts, truncatedSearches, closedCounts, transfers, warnings);
+  const transfers = await confirmRepoTransfers(getOctokit(token), getStateManager(), searchedPRs, prs, warnings);
+  // Counts from the cache can still have the old name of a moved repo, which would score it twice (#2198).
+  const mergedByRepo = renameCounts(mergedCounts, transfers, (a, b) => ({
+    count: a.count + b.count,
+    lastMergedAt: newestStamp(a.lastMergedAt, b.lastMergedAt),
+  }));
+  const closedByRepo = renameCounts(closedCounts, transfers, (a, b) => a + b);
+  await updateRepoScores(prMonitor, openFetch, mergedByRepo, truncatedSearches, closedByRepo, transfers, warnings);
 
   // Merges and closes since each ledger's newest entry, fetched before Phase 3 adds to it (#1924, #1925).
   const [mergedGap, closedGap] = await Promise.all([

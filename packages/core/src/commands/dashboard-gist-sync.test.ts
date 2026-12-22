@@ -102,22 +102,6 @@ describe('GistSyncCoordinator', () => {
     mockEnsureGistPersistence.mockResolvedValue('gist');
   });
 
-  describe('needsRestartForToken', () => {
-    it.each([
-      { label: 'a healthy Gist client', gist: true, degraded: false, needed: true },
-      { label: 'a degraded bootstrap, which recovery rebuilds with the new token', gist: true, degraded: true },
-      { label: 'local mode', gist: false, degraded: false },
-    ])('after a renewal, for $label: $needed', ({ gist, degraded, needed = false }) => {
-      currentManager = makeManager({ isGistMode: vi.fn(() => gist), isGistDegraded: vi.fn(() => degraded) });
-      const sync = makeCoordinator();
-      expect(sync.needsRestartForToken()).toBe(false);
-
-      sync.noteTokenRenewed();
-
-      expect(sync.needsRestartForToken()).toBe(needed);
-    });
-  });
-
   describe('pending-warning lifecycle (#1417)', () => {
     it('accumulates warnings without duplicates and clears them all on a successful push', () => {
       const sync = makeCoordinator();

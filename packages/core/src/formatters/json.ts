@@ -43,6 +43,8 @@ import type { IssueAvailabilityVerdict, IssueVerification, VerifiedLinkedPR } fr
 
 export type ErrorCode =
   | 'AUTH_REQUIRED'
+  /** GitHub refused the action although the login is valid (a 403), e.g. on a locked thread. */
+  | 'FORBIDDEN'
   | 'RATE_LIMITED'
   | 'VALIDATION'
   | 'CONFIGURATION'

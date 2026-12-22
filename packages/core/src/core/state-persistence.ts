@@ -172,6 +172,19 @@ function didTakeLock(lockPath: string, lockData: string): boolean {
   }
 }
 
+function makeLockData(): string {
+  return JSON.stringify({ pid: process.pid, timestamp: Date.now(), token: randomUUID() });
+}
+
+/** One attempt at a lock, taking over a stale one: the content written, or null while another process holds it. */
+export function tryAcquireLock(lockPath: string, lockData = makeLockData()): string | null {
+  if (didTakeLock(lockPath, lockData)) return lockData;
+  const staleContent = readStaleLock(lockPath);
+  if (staleContent === null) return null;
+  removeStaleLock(lockPath, staleContent);
+  return didTakeLock(lockPath, lockData) ? lockData : null;
+}
+
 /**
  * Acquire an advisory file lock using exclusive-create (`wx` flag).
  * A held lock is retried for about a second; a stale one (see
@@ -183,15 +196,11 @@ function didTakeLock(lockPath: string, lockData: string): boolean {
  */
 export function acquireLock(lockPath: string): string {
   const startedAt = Date.now();
-  const lockData = JSON.stringify({ pid: process.pid, timestamp: startedAt, token: randomUUID() });
+  const lockData = makeLockData();
   for (let attempt = 0; attempt <= LOCK_RETRY_ATTEMPTS; attempt++) {
     if (attempt > 0) sleepSync(LOCK_RETRY_INTERVAL_MS);
-    if (didTakeLock(lockPath, lockData)) return lockData;
-    const staleContent = readStaleLock(lockPath);
-    if (staleContent !== null) {
-      removeStaleLock(lockPath, staleContent);
-      if (didTakeLock(lockPath, lockData)) return lockData;
-    }
+    const held = tryAcquireLock(lockPath, lockData);
+    if (held !== null) return held;
   }
   throw new StateLockTimeoutError(lockPath, Date.now() - startedAt);
 }

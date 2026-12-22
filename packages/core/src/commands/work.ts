@@ -15,6 +15,7 @@
  */
 
 import os from 'node:os';
+import { setTimeout as sleep } from 'node:timers/promises';
 import {
   WORK_CLAIM_DEFAULT_TTL_HOURS,
   WORK_CLAIM_FINISHED_TTL_HOURS,
@@ -31,7 +32,8 @@ import {
   type WorkClaim,
   type WorkClaimKind,
 } from '../core/index.js';
-import { ValidationError } from '../core/errors.js';
+import { ValidationError, errorMessage } from '../core/errors.js';
+import { warn } from '../core/logger.js';
 import { isOwnRepo } from '../core/urls.js';
 import { buildStalenessWarning, type DailyWarning } from '../formatters/json.js';
 import { ISSUE_URL_PATTERN, PR_URL_PATTERN, validateGitHubUrl, validateUrl } from './validation.js';
@@ -298,8 +300,9 @@ function outcomeFor(existing: WorkClaim | undefined, session: string): WorkClaim
  *
  * In Gist mode the checks run again on the Gist's copy when the push
  * conflicts with another machine: if that copy refuses the claim, nothing is
- * recorded and the refusal is thrown. The claim is `synced: false` when it
- * exists locally only.
+ * recorded and the refusal is thrown. After the push the Gist is read once
+ * more to confirm the claim ({@link confirmClaim}). The claim is
+ * `synced: false` when it exists locally only or could not be confirmed.
  *
  * @throws {ValidationError} On a malformed URL or kind mismatch, a missing
  *   location for an implementation, an out-of-range TTL, or when another
@@ -330,12 +333,46 @@ export async function claimWork(stateManager: StateManager, options: WorkClaimOp
     if (remote.message === null) stateManager.upsertWorkClaim(claim, now);
   };
   apply();
-  const gistSyncWarning = await maybeCheckpoint(stateManager, MODULE, apply);
+  let gistSyncWarning = await maybeCheckpoint(stateManager, MODULE, apply);
+  const isConfirmable = stateManager.isGistMode() && !stateManager.isGistDegraded();
+  if (isConfirmable && gistSyncWarning === null && remote.message === null) {
+    gistSyncWarning = await confirmClaim(stateManager, claim, apply);
+  }
   if (remote.message !== null) {
     throw new ValidationError(`${remote.message} (recorded on another machine first; this claim was not saved)`);
   }
   const isSynced = gistSyncWarning === null && stateManager.getGistHealth().degraded === null;
   return { claim, outcome, synced: isSynced, ...(gistSyncWarning && { gistSyncWarning }) };
+}
+
+/** Reads of the Gist before a claim that is not there counts as gone. */
+const CONFIRM_READS = 3;
+/** Between them: another machine that wrote over the claim needs a moment to put it back. */
+const CONFIRM_DELAY_MS = 1500;
+
+/**
+ * Read the Gist once more after a claim was pushed (#2197): a client that
+ * does not notice that it wrote over the claim would leave two sessions on one
+ * item. A claim that stays away is applied again on what the Gist holds now,
+ * which refuses it when another session has the item.
+ *
+ * @returns a warning when the claim may not be in the Gist, else null
+ */
+async function confirmClaim(stateManager: StateManager, claim: WorkClaim, apply: () => void): Promise<string | null> {
+  for (let read = 1; read <= CONFIRM_READS; read++) {
+    let stored: WorkClaim | undefined;
+    try {
+      stored = findWorkClaim(await stateManager.fetchSyncedWorkClaims(), claim.url);
+    } catch (err) {
+      const warning = `The claim was pushed, but the Gist could not be read to confirm it: ${errorMessage(err)}`;
+      warn(MODULE, warning);
+      return warning;
+    }
+    // The stamp too: an older copy can have this session's previous claim, which expires earlier.
+    if (stored?.session === claim.session && stored.startedAt === claim.startedAt) return null;
+    if (read < CONFIRM_READS) await sleep(CONFIRM_DELAY_MS);
+  }
+  return maybeCheckpoint(stateManager, MODULE, apply);
 }
 
 /** A refusal found while (re)applying a mutation; a closure cannot throw it (conflict recovery would swallow it), so it is carried out. */
