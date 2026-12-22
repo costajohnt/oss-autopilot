@@ -1639,11 +1639,15 @@ describe('StateManager Gist staleness marker (#1193)', () => {
 
 // StateManager-shaped stub for maybeCheckpoint tests (#1370). Outer scope to
 // satisfy unicorn/consistent-function-scoping.
-const makeCheckpointStub = (overrides: { isGistMode?: () => boolean; checkpoint?: ReturnType<typeof vi.fn> }) =>
-  ({
+const makeCheckpointStub = (overrides: { isGistMode?: () => boolean; checkpoint?: ReturnType<typeof vi.fn> }) => {
+  const checkpoint = overrides.checkpoint ?? vi.fn();
+  return {
+    checkpoint,
     isGistMode: overrides.isGistMode ?? (() => true),
-    checkpoint: overrides.checkpoint ?? vi.fn(),
-  }) as unknown as StateManager;
+    checkpointNow: checkpoint,
+    queuePush: (task: () => Promise<unknown>) => task(),
+  } as unknown as StateManager;
+};
 
 describe('maybeCheckpoint (#1370)', () => {
   it('returns null without calling checkpoint when not in Gist mode', async () => {
@@ -1682,10 +1686,12 @@ describe('maybeCheckpoint (#1370)', () => {
 const conflict = () => new GistConcurrencyError('"etag-a"', '"etag-b"');
 const makeStub = (checkpoint: ReturnType<typeof vi.fn>, refreshFromGist: ReturnType<typeof vi.fn>) =>
   ({
-    isGistMode: () => true,
     checkpoint,
     refreshFromGist,
+    isGistMode: () => true,
+    checkpointNow: checkpoint,
     runMutation: (fn: () => Promise<unknown>) => fn(),
+    queuePush: (task: () => Promise<unknown>) => task(),
   }) as unknown as StateManager;
 
 describe('maybeCheckpoint Gist conflict recovery (audit 2026-10-30 H1)', () => {

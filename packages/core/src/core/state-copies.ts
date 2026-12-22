@@ -108,12 +108,7 @@ export function readUnsyncedState(): AgentState | null {
 
 /** `lastRunAt` of the unsynced file as it is now, or undefined when there is none to read. */
 function heldStamp(): string | undefined {
-  try {
-    return (JSON.parse(fs.readFileSync(unsyncedPath(), 'utf8')) as { lastRunAt?: string }).lastRunAt;
-  } catch (err) {
-    debug(MODULE, 'No unsynced state to compare with', err);
-    return undefined;
-  }
+  return stampOf(unsyncedPath());
 }
 
 /** A version of the unsynced file whose exclusions, bans, dismissals and shelves a state has taken in. */
@@ -132,30 +127,134 @@ export function wholeCopy(state: AgentState): HeldCopy {
 /**
  * Hold `state` for the next sync. `included` is the version of the file that
  * `state` has taken in already. Any other one is a different process's: its
- * exclusions, bans, dismissals and shelves are merged in. Those of `included`
- * are not merged again, or an entry the user removed since would come back.
- * Unless `state` has all of it, the replaced file is kept aside, with a notice.
+ * exclusions, bans, dismissals and shelves are merged in, and the notice
+ * names them, since one of them may have been removed elsewhere meanwhile.
+ * Those of `included` are not merged again, or an entry the user removed
+ * since would come back. Unless `state` has all of it, the replaced file is
+ * kept aside: copied before the write and reported after it, so a write that
+ * fails leaves the file in place and no notice that says otherwise.
  *
  * Returns what was written, which the caller must go on with: its next save
- * replaces the file. Throws when it cannot be written: the caller is about to
- * replace the only other copy.
+ * replaces the file. A merge gets a stamp of its own: with the stamp of
+ * `state`, a sync that pushed `state` alone would set the merged file aside
+ * as its own and lose what was merged. Throws when it cannot be written: the
+ * caller is about to replace the only other copy.
  */
 export function saveUnsyncedState(state: AgentState, included: HeldCopy | null): AgentState {
   return withFileLock(unsyncedPath(), () => {
     const isIncluded = included !== null && heldStamp() === included.stamp;
-    const replaced = isIncluded && included.isWhole ? null : readUnsyncedState();
-    const merged = replaced && !isIncluded ? mergeLocalChoices(state, replaced).state : state;
-    if (replaced) reportUnmerged(replaced.lastRunAt, preserveRejected(unsyncedPath(), 'move'));
-    atomicWriteFileSync(unsyncedPath(), serializeState(merged), 0o600);
-    return merged;
+    if (isIncluded && included.isWhole) {
+      // The file is this state's own last version: nothing to merge or keep.
+      writeUnsynced(state, null);
+      return state;
+    }
+    const replaced = readUnsyncedState();
+    const merge = replaced && !isIncluded ? mergeLocalChoices(state, replaced) : { state, added: [] };
+    if (merge.added.length > 0) merge.state.lastRunAt = stampAfter(state.lastRunAt);
+    const keptPath = replaced && preserveRejected(unsyncedPath(), 'copy');
+    writeUnsynced(merge.state, keptPath);
+    // Another process kept a copy of what this one wrote before; this write carries all of it.
+    if (!isIncluded) dropSupersededCopies(included);
+    if (keptPath) reportUnmerged(merge.added);
+    return merge.state;
   });
 }
 
-/** Tell the user where the settings are that were changed offline and could not be merged. */
-export function reportUnmerged(savedAt: string, keptPath: string): void {
+/**
+ * Now, or the first moment after `stamp`: two saves of one state in one
+ * millisecond must not share a stamp, since a process that took the first
+ * version in would treat the second as its own and write over it.
+ */
+export function stampAfter(stamp: string): string {
+  const later = Math.max(Date.now(), Date.parse(stamp) + 1);
+  const at = new Date(Number.isNaN(later) ? Date.now() : later);
+  return at.toISOString();
+}
+
+/** Write the unsynced file. On failure the copy `keptPath` is removed: the file it copies is still there. */
+function writeUnsynced(state: AgentState, keptPath: string | null): void {
+  try {
+    atomicWriteFileSync(unsyncedPath(), serializeState(state), 0o600);
+  } catch (err) {
+    if (keptPath) tryRemove(keptPath);
+    throw err;
+  }
+}
+
+function tryRemove(file: string): void {
+  try {
+    fs.rmSync(file);
+  } catch (err) {
+    debug(MODULE, `Could not remove ${file}`, err);
+  }
+}
+
+/**
+ * Remove the kept copies of `held`, the whole unsynced state this process
+ * wrote last, once another process has replaced the file: this process is
+ * writing a later version of the same state now, so they are not the only
+ * copy of anything. Without this, two processes that write while the Gist
+ * cannot be used keep a copy of each other's file on every save.
+ */
+function dropSupersededCopies(held: HeldCopy | null): void {
+  if (held?.isWhole !== true) return;
+  const dir = path.dirname(unsyncedPath());
+  const prefix = `${path.basename(unsyncedPath())}.rejected-`;
+  let names: string[];
+  try {
+    names = fs.readdirSync(dir);
+  } catch (err) {
+    warn(MODULE, `Could not look for superseded copies of state-unsynced.json: ${errorMessage(err)}`);
+    return;
+  }
+  for (const name of names) {
+    if (name.startsWith(prefix)) dropIfSavedAt(path.join(dir, name), held.stamp);
+  }
+}
+
+/** Remove `file` if it is a regular file whose state was saved at `stamp`. */
+function dropIfSavedAt(file: string, stamp: string): void {
+  if (stampOf(file) !== stamp || !isRegularFile(file)) return;
+  try {
+    fs.rmSync(file);
+  } catch (err) {
+    warn(MODULE, `Could not drop the superseded copy ${file}: ${errorMessage(err)}`);
+  }
+}
+
+function isRegularFile(file: string): boolean {
+  try {
+    return fs.lstatSync(file).isFile();
+  } catch (err) {
+    debug(MODULE, `Could not stat ${file}`, err);
+    return false;
+  }
+}
+
+/** `lastRunAt` of the state in `file`; undefined when it cannot be read. */
+export function stampOf(file: string): string | undefined {
+  try {
+    return (JSON.parse(fs.readFileSync(file, 'utf8')) as { lastRunAt?: string }).lastRunAt;
+  } catch (err) {
+    debug(MODULE, 'No unsynced state to compare with', err);
+    return undefined;
+  }
+}
+
+/**
+ * Tell the user what was taken over from the settings changed offline and
+ * where the rest is. The message names no file: a copy is dropped once the
+ * process that wrote it has written a later version, and a notice with no
+ * stamp of its own is recorded once however often the event repeats.
+ */
+export function reportUnmerged(added: string[] = []): void {
+  const taken =
+    added.length > 0
+      ? `these were taken over: ${added.join('; ')}`
+      : 'only exclusions, bans, dismissals and shelves were taken over';
   recordStateNotice(
-    `Of the changes this machine saved at ${savedAt} without the Gist, only exclusions, bans, dismissals and ` +
-      `shelves were taken over. Anything else is only in the copy kept at ${keptPath}.`,
+    `Of the changes this machine saved without the Gist, ${taken}. Anything else is only in the copies kept ` +
+      'beside state-unsynced.json, named state-unsynced.json.rejected-<time>.',
   );
 }
 
@@ -205,11 +304,28 @@ export function isBetterCopy(a: AgentState, b: AgentState): boolean {
  * stamps `lastRunAt`; the result keeps the stamp of the copy it is made from.
  */
 export function combineCopies(...copies: Array<AgentState | null>): AgentState | null {
+  return combineCopiesNamed(...copies)?.state ?? null;
+}
+
+export interface CombinedCopies {
+  state: AgentState;
+  /** What the other copies added to the best one, one line per setting; it may have been removed elsewhere since. */
+  added: string[];
+}
+
+/** {@link combineCopies}, with what the merge added, for a notice that names it. */
+export function combineCopiesNamed(...copies: Array<AgentState | null>): CombinedCopies | null {
   const found = copies.filter((copy) => copy !== null);
-  let best = found[0] ?? null;
+  if (found.length === 0) return null;
+  let best = found[0];
   for (const copy of found) if (isBetterCopy(copy, best)) best = copy;
-  let combined = best;
-  for (const copy of found) if (copy !== best) combined = mergeLocalChoices(combined, copy).state;
+  const combined: CombinedCopies = { state: best, added: [] };
+  for (const copy of found) {
+    if (copy === best) continue;
+    const merge = mergeLocalChoices(combined.state, copy);
+    combined.state = merge.state;
+    combined.added.push(...merge.added);
+  }
   return combined;
 }
 

@@ -112,19 +112,36 @@ describe('joining a Gist while a server runs', () => {
     expect(server.getState().config.excludeRepos).toEqual(['old/exclusion']);
   });
 
-  it('a state.json saved during the join is left for the next start, which merges it', async () => {
+  it('a state.json saved during the join is taken in by the joining process and set aside', async () => {
     t.gists.setState('g1', userState(OLD));
     t.machine.write('state.json', userState(MID, { excludeRepos: ['before/join'] }));
     const server = new StateManager();
     t.gists.beforeNextGet = () => {
-      server.updateConfig({ excludeRepos: ['before/join', 'during/join'] });
+      server.updateConfig({ excludeRepos: ['before/join', 'during/join'], minStars: 7 });
     };
     await ensureGistPersistence('token');
-    expect(localExcluded()).toEqual(['before/join', 'during/join']);
+    // Left in place, the server would go on writing it, and the next start
+    // would read it as older than the cache and not merge it.
+    expect(t.machine.has('state.json')).toBe(false);
+    expect(t.machine.readState('state.json.pre-gist-migration').config.minStars).toBe(7);
+    expect(getStateManager().getState().config.excludeRepos).toEqual(['before/join', 'during/join']);
+    expect(getStateManager().hasUnpushedChanges()).toBe(true);
+    expect(takeStateNotices().at(-1)).toMatch(
+      /saved by another process while.*Added from it: excludeRepos: during\/join/,
+    );
+    expect(() => {
+      server.updateConfig({ minStars: 8 });
+    }).toThrow(/switched this machine to Gist sync/);
+
+    // Held for the next sync too, in case this process exits before its next push.
+    expect(t.machine.readState('state-unsynced.json').config.excludeRepos).toEqual(['before/join', 'during/join']);
+    // Not as a disposable change: a dashboard that forgets its own after a failed push leaves this one.
+    getStateManager().forgetUnpushedChanges();
+    expect(t.machine.has('state-unsynced.json')).toBe(true);
     startProcess();
     await ensureGistPersistence('token');
     expect(excludedIn('g1')).toEqual(['before/join', 'during/join']);
-    expect(t.machine.has('state.json')).toBe(false);
+    expect(t.machine.has('state-unsynced.json')).toBe(false);
   });
 
   it('a second migration does not replace the copy the first one kept', async () => {
@@ -171,6 +188,7 @@ describe('leaving the Gist while a server runs', () => {
       persistence: 'local',
       excludeRepos: ['local/entry'],
     });
+    expect(t.machine.has('gist-id')).toBe(false);
   });
 
   it('a healthy server follows it, so its saves are not only in the Gist', async () => {
@@ -317,17 +335,39 @@ describe('a deleted Gist', () => {
     expect(hasResetNotice()).toBe(true);
   });
 
-  it('is replaced by the created one when the check for another fails', async () => {
+  it('is not replaced by the created one until a later start could check for another', async () => {
     linkedMachine();
     t.gists.gists.clear();
     const { create } = t.gists.octokit.gists;
     t.gists.octokit.gists.create = async (params) => {
+      // Another machine's, created a moment earlier, which the failed check does not see.
+      t.gists.setState('a-moment-earlier', userState(OLD, { excludeRepos: ['other/entry'] }));
       const created = await create(params);
       t.gists.failure = offline();
       return created;
     };
+    expect(await ensureGistPersistence('token')).toBe('degraded');
+    expect(t.machine.read('gist-id')).toBe('g1');
+    expect(takeStateNotices().join('\n')).toMatch(
+      /Gist created-1 was created, but whether another machine.*could not be checked/,
+    );
+    expect(getStateManager().getState().config.excludeRepos).toEqual(['old/exclusion']);
+
+    t.gists.failure = null;
+    startProcess();
+    expect(await ensureGistPersistence('token')).toBe('gist');
+    expect(t.machine.read('gist-id')).toBe('a-moment-earlier');
+    expect(new Set(excludedIn('a-moment-earlier'))).toEqual(new Set(['other/entry', 'old/exclusion']));
+  });
+
+  it('is replaced by the created one, with a notice, when the list does not have it yet', async () => {
+    linkedMachine();
+    t.gists.gists.clear();
+    const { list } = t.gists.octokit.gists;
+    t.gists.octokit.gists.list = async () => ({ ...(await list()), data: [] });
     expect(await ensureGistPersistence('token')).toBe('gist');
     expect(t.machine.read('gist-id')).toBe('created-1');
+    expect(takeStateNotices().join('\n')).toMatch(/does not have it yet.*delete created-1/);
   });
 
   it('leaves no unsynced file behind when state.json was the newer copy', async () => {
@@ -476,8 +516,10 @@ describe('what one process holds while another one works', () => {
     failPushes();
     await ensureGistPersistence('token');
     await getStateManager().checkpoint();
-    const keptPath = /kept at (\S+?)\.$/.exec(takeStateNotices().at(-1) ?? '')?.[1] ?? '';
-    expect(JSON.parse(fs.readFileSync(keptPath, 'utf8'))).toMatchObject({ config: { minStars: 7 } });
+    expect(takeStateNotices().at(-1)).toContain('state-unsynced.json.rejected-<time>');
+    const copies = filesLike('state-unsynced.json.rejected-');
+    expect(copies).toHaveLength(1);
+    expect(t.machine.readState(copies[0])).toMatchObject({ config: { minStars: 7 } });
   });
 
   it('does not undo a removal made offline after the cache was refreshed', async () => {

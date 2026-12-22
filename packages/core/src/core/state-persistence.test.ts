@@ -263,7 +263,8 @@ describe('StateManager file-system persistence (save / load)', () => {
     const statePath = path.join(mockTmpDir, 'state.json');
     const written = JSON.parse(fs.readFileSync(statePath, 'utf8'));
     expect(written.lastRunAt >= before).toBe(true);
-    expect(written.lastRunAt <= after).toBe(true);
+    // One millisecond later at most: a save in the millisecond of the last one is stamped just after it.
+    expect(Date.parse(written.lastRunAt)).toBeLessThanOrEqual(Date.parse(after) + 1);
   });
 
   it('should load previously saved state from disk', () => {
