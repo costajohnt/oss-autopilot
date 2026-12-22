@@ -994,6 +994,8 @@ export const PrCreateOutputSchema = z.object({
 
 const ForkOwnBranchSchema = z.object({ name: z.string(), prStates: z.array(z.string()) });
 const ForkStringsSchema = z.array(z.string());
+const NullableStringSchema = z.string().nullable();
+const ForkSafeBranchSchema = z.object({ name: z.string(), tipOid: NullableStringSchema, why: z.string() });
 
 const ForkRowSchema = z.object({
   repo: z.string(),
@@ -1003,6 +1005,7 @@ const ForkRowSchema = z.object({
   openPRsToFork: z.number().int().nonnegative(),
   hasOpenPRFromFork: z.boolean(),
   ownBranches: z.array(ForkOwnBranchSchema),
+  safeBranches: z.array(ForkSafeBranchSchema),
   reasons: ForkStringsSchema,
 });
 
@@ -1016,6 +1019,8 @@ export const ForkPruneOutputSchema = z.object({
   prunable: z.number().int().nonnegative(),
   kept: z.number().int().nonnegative(),
   setDigest: z.string(),
+  unresolvedKeepForks: ForkStringsSchema.optional(),
+  unresolvedReferences: ForkStringsSchema.optional(),
   applyCommand: z.string().optional(),
   requests: z.number().int().nonnegative(),
   deleted: ForkStringsSchema.optional(),

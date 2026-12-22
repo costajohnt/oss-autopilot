@@ -1554,6 +1554,52 @@ describe('GistStateStore', () => {
       expect(octokit.gists.create).not.toHaveBeenCalled();
     });
 
+    it("does not call it a migration when a failed create turns up another machine's Gist (#2196)", async () => {
+      octokit.gists.create.mockImplementation(async () => {
+        octokit.gists.list.mockResolvedValue({
+          data: [{ id: 'other-machine', description: GIST_DESCRIPTION, public: false }],
+        });
+        throw Object.assign(new Error('Server Error'), { status: 502 });
+      });
+      const otherState = makeStateJson({ lastRunAt: '2025-06-01T00:00:00.000Z' });
+      octokit.gists.get.mockResolvedValue(makeGistResponse('other-machine', otherState));
+
+      const store = new GistStateStore(octokit);
+      const result = await store.bootstrapWithMigration(createFreshState());
+
+      expect(octokit.gists.create).toHaveBeenCalledTimes(1);
+      expect(result).toMatchObject({ gistId: 'other-machine', created: false, migrated: false });
+      expect(result.state.lastRunAt).toBe('2025-06-01T00:00:00.000Z');
+    });
+
+    it('names the failed create when the search after it fails too (#2196)', async () => {
+      const consoleSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
+      octokit.gists.create.mockImplementation(async () => {
+        octokit.gists.list.mockRejectedValue(new Error('search down'));
+        throw Object.assign(new Error('Server Error'), { status: 502 });
+      });
+
+      const store = new GistStateStore(octokit);
+      const result = await store.bootstrapWithMigration(createFreshState());
+
+      expect(result).toMatchObject({ gistId: '', degraded: true, migrated: false });
+      expect(consoleSpy).toHaveBeenCalledWith(
+        expect.stringContaining('Creating the state Gist failed (Server Error) and so did the search for it'),
+      );
+      consoleSpy.mockRestore();
+    });
+
+    it('does not look for a Gist after GitHub refused the create (#2196)', async () => {
+      octokit.gists.create.mockRejectedValue(Object.assign(new Error('Validation Failed'), { status: 422 }));
+
+      const store = new GistStateStore(octokit);
+      const result = await store.bootstrapWithMigration(createFreshState());
+
+      // The scope check and the search before the create.
+      expect(octokit.gists.list).toHaveBeenCalledTimes(2);
+      expect(result).toMatchObject({ degraded: true, migrated: false });
+    });
+
     it('returns existingState with degraded: true when all API calls fail and no local cache exists', async () => {
       const existingState = createFreshState();
       existingState.config.githubUsername = 'migrated-user';

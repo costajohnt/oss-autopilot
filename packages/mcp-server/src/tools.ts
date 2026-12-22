@@ -707,7 +707,8 @@ export function registerTools(server: McpServer): void {
     {
       description:
         'List the forks you own and which of them could be deleted: a fork is prunable only when no open PR has it as head or targets it, ' +
-        'none of its branches holds your commits without a merged or closed PR, local state does not refer to it, and it is not on keepForks. ' +
+        'none of its branches holds your commits without a merged or closed PR, every other branch without one is in the parent, it has no release ' +
+        'or tag the parent lacks, local state does not refer to it, and it is not on keepForks. ' +
         'One row per fork with the reason for every KEEP. Dry run only: this tool never deletes anything. Deleting is done by the user in a terminal ' +
         '(oss-autopilot fork-prune --apply --expect <setDigest>). Writes only the cached prunable count the daily digest shows.',
       inputSchema: z.object({}),

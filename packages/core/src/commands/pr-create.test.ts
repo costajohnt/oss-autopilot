@@ -378,8 +378,11 @@ describe('runPrCreate: the head and the create call (#2085)', () => {
     expect(mocks.pullsCreate).not.toHaveBeenCalled();
   });
 
-  it('a failed create returns the open PR from this head at the checked commit', async () => {
-    mocks.pullsCreate.mockRejectedValue(new Error('A pull request already exists for me:fix/thing.'));
+  it.each([
+    ['failed', () => mocks.pullsCreate.mockRejectedValue(new Error('A pull request already exists for me:fix/thing.'))],
+    ['cut-off', () => mocks.pullsCreate.mockResolvedValue({ status: 201, data: '' })],
+  ])('a %s create returns the open PR from this head at the checked commit', async (_label, arrange) => {
+    arrange();
     mocks.pullsList.mockResolvedValue({
       data: [
         {

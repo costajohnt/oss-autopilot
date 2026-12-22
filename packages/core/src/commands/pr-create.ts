@@ -313,6 +313,12 @@ async function existingPr(octokit: Octokit, request: CreateRequest, createError:
   return { prUrl: found.html_url, number: found.number, draft: found.draft === true, alreadyExisted: true };
 }
 
+/** After a create without a usable reply: the PR it opened, counted for pacing. Throws when there is none. */
+async function findAndRecord(...args: Parameters<typeof existingPr>) {
+  const found = await existingPr(...args);
+  return { ...found, recordWarning: await recordForPacing(found.prUrl) };
+}
+
 /**
  * Open the PR, or find it when the call failed after GitHub made it (already exists, timeout, 5xx). Either way it is
  * recorded for the pacing caps, also when it then turns out not to be the PR that was checked.
@@ -325,9 +331,10 @@ async function createOrFind(octokit: Octokit, request: CreateRequest) {
   try {
     ({ data } = await octokit.pulls.create({ ...target, ...crossRepo, title, body, head, base, draft }));
   } catch (err) {
-    const found = await existingPr(octokit, request, err);
-    return { ...found, recordWarning: await recordForPacing(found.prUrl) };
+    return findAndRecord(octokit, request, err);
   }
+  // Octokit returns a reply that broke off after its headers as a success, with the text it got as data.
+  if (!data.html_url) return findAndRecord(octokit, request, new Error('the reply was cut off'));
   const recordWarning = await recordForPacing(data.html_url);
   assertOpenedAsChecked(data, request, recordWarning);
   return {
