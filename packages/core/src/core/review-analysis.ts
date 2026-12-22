@@ -5,7 +5,7 @@
  */
 
 import { FetchedPR, ReviewDecision } from './types.js';
-import { isBotAuthor, isAcknowledgmentComment, isBotCommandComment } from './comment-utils.js';
+import { isBotAuthor, isAcknowledgmentComment, isHarmlessBotCommandComment } from './comment-utils.js';
 
 /** Inline review comment shape used for self-reply detection and body extraction (#199). */
 export interface ReviewComment {
@@ -28,17 +28,25 @@ type VerdictReview = {
   state?: string | null;
   submitted_at?: string | null;
   user?: { login?: string; type?: string | null } | null;
+  author_association?: string | null;
   author_can_push?: boolean | null;
 };
 
 /**
- * True when GitHub says the review's author cannot push to the repository
- * (#2192): their verdict neither approves nor blocks the PR. An unknown answer
- * is not a no. `author_association` cannot stand in for it, since an outside
- * token sees many maintainers as CONTRIBUTOR.
+ * True when a verdict does not count towards the review decision (#2192):
+ * GitHub says its author cannot push to the repository, so it neither approves
+ * nor blocks the PR. An unknown answer is not a no, and `author_association`
+ * cannot stand in for it, since an outside token sees many maintainers as
+ * CONTRIBUTOR. One exception: a CHANGES_REQUESTED from an OWNER, MEMBER or
+ * COLLABORATOR still holds the PR. A project member without push rights on
+ * this repository is still someone whose request the contributor must answer,
+ * and hiding it would read the PR as unblocked once the contributor replies.
+ * An approval needs the push right itself: it is what lets the PR merge.
  */
-function hasNoWriteAccess(review: VerdictReview): boolean {
-  return review.author_can_push === false;
+function isUncountedVerdict(review: VerdictReview): boolean {
+  if (review.author_can_push !== false) return false;
+  if (review.state !== 'CHANGES_REQUESTED') return true;
+  return !MAINTAINER_ASSOCIATIONS.has(review.author_association ?? '');
 }
 
 /**
@@ -70,11 +78,11 @@ function standingVerdicts(reviews: VerdictReview[]): VerdictReview[] {
 /**
  * Determine review decision from reviews list: changes requested when any
  * reviewer's standing verdict ({@link standingVerdicts}) is CHANGES_REQUESTED,
- * otherwise approved when any is APPROVED. Reviewers known to have no write
- * access do not count ({@link hasNoWriteAccess}).
+ * otherwise approved when any is APPROVED. Verdicts from reviewers known to
+ * have no write access do not count ({@link isUncountedVerdict}).
  */
 export function determineReviewDecision(reviews: VerdictReview[]): ReviewDecision {
-  const verdicts = standingVerdicts(reviews).filter((review) => !hasNoWriteAccess(review));
+  const verdicts = standingVerdicts(reviews).filter((review) => !isUncountedVerdict(review));
   const states = new Set(verdicts.map((review) => review.state));
 
   if (states.has('CHANGES_REQUESTED')) {
@@ -114,7 +122,7 @@ export function getStandingApprovalDate(reviews: VerdictReview[], login: string 
 export function getLatestChangesRequestedDate(reviews: VerdictReview[]): string | undefined {
   let latestAt: string | undefined;
   for (const review of reviews) {
-    if (review.state !== 'CHANGES_REQUESTED' || isBotReview(review) || hasNoWriteAccess(review)) continue;
+    if (review.state !== 'CHANGES_REQUESTED' || isBotReview(review) || isUncountedVerdict(review)) continue;
     if (review.submitted_at && (!latestAt || review.submitted_at > latestAt)) latestAt = review.submitted_at;
   }
   return latestAt;
@@ -351,12 +359,12 @@ export function checkUnrespondedComments(
     if (item.author === 'unknown') continue; // Skip deleted/null accounts
     if (isBotAuthor(item.author, item.userType)) continue; // Skip bots
     if (item.isPasserBy) continue; // Skip accounts with no tie to the repository or the PR (#1921)
-    // Skip pure acknowledgments and bot commands here, not after the loop, so a later "thanks"
+    // Skip pure acknowledgments and harmless bot commands here, not after the loop, so a later "thanks"
     // does not clear an earlier unanswered request (#1916). A review with
     // inline comments is never skipped: those carry feedback beyond the
     // summary body that likely needs a response (#829).
     const hasInlineComments = item.reviewId != null && reviewHasInlineComments(item.reviewId, reviewComments);
-    const isNoRequest = isAcknowledgmentComment(item.body) || isBotCommandComment(item.body);
+    const isNoRequest = isAcknowledgmentComment(item.body) || isHarmlessBotCommandComment(item.body);
     if (isNoRequest && !hasInlineComments) continue;
 
     const itemTime = new Date(item.createdAt);

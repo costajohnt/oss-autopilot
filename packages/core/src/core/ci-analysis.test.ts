@@ -765,6 +765,10 @@ describe('computeCIStatus edge conclusions (#1918)', () => {
   });
 });
 
+/** CI status of one commit status that is still pending. */
+const pendingStatus = (context: string, description: string | null) =>
+  computeCIStatus([], { state: 'pending', statuses: [{ context, description, state: 'pending' }] });
+
 describe("sign-off checks are the contributor's to fix (#2193)", () => {
   const DCO_HINT = 'sign off every commit (git commit -s)';
   const CLA_HINT = 'sign the CLA';
@@ -783,9 +787,67 @@ describe("sign-off checks are the contributor's to fix (#2193)", () => {
     expect(classifyFailingChecks([{ name, conclusion }])).toEqual([{ name, conclusion, hint, category: 'actionable' }]);
   });
 
-  it.each(['clang-tidy', 'class-names', 'declarations', 'dcode'])('%s is no sign-off check', (name) => {
+  it.each([
+    'clang-tidy',
+    'class-names',
+    'declarations',
+    'dcode',
+    // A job name GitHub truncated: the word may go on ("classifier", "clang").
+    'docker-build (ubuntu-latest, py3.11-cla...',
+    'docker-build (ubuntu-latest, py3.11-cla…',
+  ])('%s is no sign-off check', (name) => {
     expect(classifyFailingChecks([{ name, conclusion: 'failure' }])[0]).not.toHaveProperty('hint');
     expect(classifyCICheck(name, undefined, 'action_required')).toBe('auth_gate');
+  });
+
+  it('a CLA name that ends the job name still matches', () => {
+    expect(classifyFailingChecks([{ name: 'checks / cla', conclusion: 'failure' }])[0]).toHaveProperty(
+      'hint',
+      CLA_HINT,
+    );
+    expect(classifyFailingChecks([{ name: 'cla.', conclusion: 'failure' }])[0]).toHaveProperty('hint', CLA_HINT);
+  });
+
+  describe('a CLA status left pending until the contributor signs (#2193)', () => {
+    const unsigned = 'Contributor License Agreement is not signed yet.';
+
+    it.each([
+      unsigned,
+      'Not all contributors have signed the CLA.',
+      "The CLA hasn't been signed by every author",
+      'CLA has not been signed',
+    ])('is an actionable failure with the hint to sign: %s', (description) => {
+      const result = pendingStatus('license/cla', description);
+      expect(result.status).toBe('failing');
+      expect(result.failingCheckNames).toEqual(['license/cla']);
+      expect(classifyFailingChecks(result.failingChecks)).toEqual([
+        { name: 'license/cla', category: 'actionable', hint: CLA_HINT },
+      ]);
+    });
+
+    it.each([null, 'Waiting for status to be reported', 'Checking the CLA signature...'])(
+      'stays pending with any other description: %s',
+      (description) => {
+        expect(pendingStatus('license/cla', description).status).toBe('pending');
+      },
+    );
+
+    it('stays pending when the status is not a sign-off check', () => {
+      expect(pendingStatus('ci/build', unsigned).status).toBe('pending');
+      expect(pendingStatus('ci/build', 'Release notes not signed off yet').status).toBe('pending');
+    });
+
+    it('is a failure beside passing statuses', () => {
+      const result = computeCIStatus([], {
+        state: 'pending',
+        statuses: [
+          { context: 'ci/test', description: 'All tests passed', state: 'success' },
+          { context: 'license/cla', description: unsigned, state: 'pending' },
+        ],
+      });
+      expect(result.status).toBe('failing');
+      expect(result.failingCheckNames).toEqual(['license/cla']);
+    });
   });
 
   it.each(['cancelled', 'timed_out'])('a %s sign-off run proves nothing about the sign-off', (conclusion) => {

@@ -62,7 +62,9 @@ const AUTH_GATE_PATTERNS: RegExp[] = [
 /**
  * Checks that fail because the contributor has not signed something, and what
  * to do about it (#2193). Letters and digits delimit the short names, not
- * `\b`, so `cla_check` matches and `clang` does not.
+ * `\b`, so `cla_check` matches and `clang` does not. Nor does `cla` followed
+ * by `...` or `…`: GitHub truncates long job names there, so the word may go
+ * on (`docker-build (... py3.11-cla...`).
  */
 const SIGNOFF_CHECKS: Array<{ pattern: RegExp; hint: string }> = [
   {
@@ -70,10 +72,29 @@ const SIGNOFF_CHECKS: Array<{ pattern: RegExp; hint: string }> = [
     hint: 'sign off every commit (git commit -s)',
   },
   {
-    pattern: /(?<![\da-z])(?:easy)?cla(?:a?ssistant)?(?![\da-z])|contributor license agreement/i,
+    pattern: /(?<![\da-z])(?:easy)?cla(?:a?ssistant)?(?![\da-z…])(?!\.{3})|contributor license agreement/i,
     hint: 'sign the CLA',
   },
 ];
+
+/**
+ * A commit-status description saying the contributor has not signed yet
+ * (#2193): "Contributor License Agreement is not signed yet.", "Not all
+ * contributors have signed the CLA". Some CLA apps report that as `pending`
+ * rather than `failure`, which would wait for ever.
+ */
+const UNSIGNED_DESCRIPTION = /(?:\bnot\b|n['’]t\b)[^.!?]+\bsigned\b|\bunsigned\b/i;
+
+/**
+ * A pending status from a sign-off check ({@link SIGNOFF_CHECKS}) whose
+ * description says the signature is missing. It will not finish on its own,
+ * so it is a failure the contributor can act on, not a check still running.
+ */
+function isUnsignedPendingStatus(status: { state: string; context: string; description: string | null }): boolean {
+  return (
+    status.state === 'pending' && !!signoffHint(status.context) && UNSIGNED_DESCRIPTION.test(status.description ?? '')
+  );
+}
 
 /** The {@link SIGNOFF_CHECKS} hint for a check with this name, if it is one. */
 function signoffHint(name: string): string | undefined {
@@ -313,16 +334,19 @@ interface CombinedStatusAnalysis {
 /**
  * Analyze combined status API results (Travis, CircleCI, etc.).
  * Filters out authorization-gate statuses and determines the effective combined state.
+ * A sign-off status left `pending` because nothing is signed counts as a failure
+ * ({@link isUnsignedPendingStatus}).
  * Returns failing status context names in the result (does not mutate caller arrays).
  */
 export function analyzeCombinedStatus(combinedStatus: {
   state: string;
   statuses: Array<{ state: string; context: string; description: string | null }>;
 }): CombinedStatusAnalysis {
+  const statuses = combinedStatus.statuses.map((s) => (isUnsignedPendingStatus(s) ? { ...s, state: 'failure' } : s));
   // Filter out authorization-gate statuses (e.g., Vercel "Authorization required to deploy")
   // These are permission gates, not real CI failures. An unsigned CLA may be worded
   // the same way ("not authorized under a signed CLA") and stays (#2193).
-  const realStatuses = combinedStatus.statuses.filter((s) => {
+  const realStatuses = statuses.filter((s) => {
     const desc = (s.description || '').toLowerCase();
     const isAuthGate = desc.includes('authorization required') || desc.includes('authorize');
     return !(isAuthGate && s.state === 'failure' && !signoffHint(s.context));
