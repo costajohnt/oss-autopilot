@@ -51,11 +51,13 @@ export interface FakeTag {
 export interface FakeFork {
   repo: string;
   parent: string | null;
+  /** The parent repository's own parent. */
+  grandparent?: string;
   isFork?: boolean;
   createdAt?: string;
   openPRsToFork?: number;
   /** Closed, unmerged PRs whose base is the fork. */
-  closedPRsToFork?: number;
+  finishedPRsToFork?: number;
   branches: FakeBranch[];
   /** Pages of branches after the first fail as a missing repository. */
   brokenRefs?: boolean;
@@ -154,9 +156,15 @@ function repoNode(fork: FakeFork) {
     nameWithOwner: fork.repo,
     isFork: fork.isFork ?? true,
     createdAt: fork.createdAt ?? FORK_CREATED,
-    parent: fork.parent ? { nameWithOwner: fork.parent, defaultBranchRef: defaultBranchRef(fork) } : null,
+    parent: fork.parent
+      ? {
+          nameWithOwner: fork.parent,
+          defaultBranchRef: defaultBranchRef(fork),
+          parent: fork.grandparent ? { nameWithOwner: fork.grandparent } : null,
+        }
+      : null,
     pullRequests: { totalCount: fork.openPRsToFork ?? 0 },
-    closedPullRequests: { totalCount: fork.closedPRsToFork ?? 0 },
+    finishedPullRequests: { totalCount: fork.finishedPRsToFork ?? 0 },
     releases: { totalCount: fork.releases ?? 0 },
     refs: refs(fork, null),
   };

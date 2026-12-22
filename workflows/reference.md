@@ -183,7 +183,7 @@ The draft protocol, "Before drafting a comment" and "Approval to post" live in [
 <prefix> repo-cap <owner/repo> --json
 
 # List your forks and which could be deleted (#1912). A fork is prunable only when no open PR (by any account) has
-# it as head or targets it, no closed, unmerged PR targets it (its commits may live only in the fork), every branch tip you authored or committed was the head of a merged or closed PR into
+# it as head or targets it, no closed or merged PR targets it (its commits may live only in the fork), every branch tip you authored or committed was the head of a merged or closed PR into
 # another repository or was merged into one (PR state, not ancestry; a PR merged inside the fork does not count),
 # local state does not refer to it, and it (or its parent) is not on keepForks (names resolved through renames; a stored repo that is itself a fork also protects its parent and source).
 # A fork named like a referenced repo that GitHub does not return (unresolvedReferences) is kept too. A tip authored and committed under

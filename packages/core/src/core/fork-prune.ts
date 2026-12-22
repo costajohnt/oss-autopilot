@@ -64,6 +64,8 @@ export interface ForkFacts {
   repo: string;
   /** `owner/name` of the parent; null when the parent is gone or hidden. */
   parent: string | null;
+  /** The parent's own parent, when the parent is itself a fork. */
+  grandparent: string | null;
   /** The commit the parent's default branch is at; null when unknown. */
   parentDefaultOid: string | null;
   isFork: boolean;
@@ -75,7 +77,7 @@ export interface ForkFacts {
   /** Open PRs whose base repository is this fork. */
   openPRsToFork: number;
   /** Closed, unmerged PRs whose base repository is this fork. */
-  closedPRsToFork: number;
+  finishedPRsToFork: number;
   branchCount: number;
   /** Every branch, all pages. */
   branches: ForkBranch[];
@@ -232,7 +234,7 @@ function safeReason(branch: ForkBranch, fork: ForkFacts, ctx: PruneContext): str
 }
 
 function isListed(set: ReadonlySet<string>, fork: ForkFacts): boolean {
-  return set.has(fork.repo.toLowerCase()) || (fork.parent !== null && set.has(fork.parent.toLowerCase()));
+  return [fork.repo, fork.parent, fork.grandparent].some((repo) => repo !== null && set.has(repo.toLowerCase()));
 }
 
 /**
@@ -241,7 +243,7 @@ function isListed(set: ReadonlySet<string>, fork: ForkFacts): boolean {
  * another parent when its own is deleted or goes private.
  */
 function isNamedLikeUnresolved(fork: ForkFacts, ctx: PruneContext): boolean {
-  return [fork.repo, fork.parent].some(
+  return [fork.repo, fork.parent, fork.grandparent].some(
     (repo) => repo !== null && ctx.unresolvedRepoNames.has(splitName(repo).name.toLowerCase()),
   );
 }
@@ -311,9 +313,9 @@ export function evaluateFork(fork: ForkFacts, ctx: PruneContext): ForkVerdict {
   const hasOpenPRFromFork = ctx.openPRHeadRepos.has(fork.repo.toLowerCase());
   if (hasOpenPRFromFork) reasons.push('an open PR has this fork as its head');
   if (fork.openPRsToFork > 0) reasons.push(`${fork.openPRsToFork} open PR(s) target this fork`);
-  if (fork.closedPRsToFork > 0) {
+  if (fork.finishedPRsToFork > 0) {
     reasons.push(
-      `${fork.closedPRsToFork} closed, unmerged PR(s) target this fork: their commits may exist only in its pull request refs`,
+      `${fork.finishedPRsToFork} closed or merged PR(s) target this fork: their commits may exist only in its pull request refs`,
     );
   }
   const ownBranches = fork.branches
@@ -385,15 +387,19 @@ interface RepoNode {
   nameWithOwner: string;
   isFork: boolean;
   createdAt: string;
-  parent: { nameWithOwner: string; defaultBranchRef: { target: { oid: string } | null } | null } | null;
+  parent: {
+    nameWithOwner: string;
+    defaultBranchRef: { target: { oid: string } | null } | null;
+    parent: { nameWithOwner: string } | null;
+  } | null;
   pullRequests: { totalCount: number };
-  closedPullRequests: { totalCount: number };
+  finishedPullRequests: { totalCount: number };
   releases: { totalCount: number };
   refs: RefsConnection;
 }
 
-/** Forks per page: each carries its first 100 branches, so a page stays well inside GitHub's node limits. */
-const FORKS_PER_PAGE = 25;
+/** Forks per page, each with its first 100 branches. Pages of 25 took 5 to 10 s on an account with 120 forks, and some hit GitHub's time limit (502). */
+const FORKS_PER_PAGE = 10;
 const REFS_PER_PAGE = 100;
 /** Own branches looked up per aliased PR query. */
 const BRANCHES_PER_QUERY = 20;
@@ -409,8 +415,8 @@ const OPEN_PR_REFS_PER_PAGE = 25;
 const OPEN_PR_REFS_QUERY = `query($owner: String!, $name: String!, $after: String) { repository(owner: $owner, name: $name) {
   refs(refPrefix: "refs/heads/", first: ${OPEN_PR_REFS_PER_PAGE}, after: $after) {
     pageInfo { hasNextPage endCursor } nodes { name associatedPullRequests(states: OPEN, first: 1) { totalCount } } } } }`;
-const REPO_FIELDS = `nameWithOwner isFork createdAt parent { nameWithOwner defaultBranchRef { target { oid } } }
-  pullRequests(states: OPEN) { totalCount } closedPullRequests: pullRequests(states: CLOSED) { totalCount } releases { totalCount }
+const REPO_FIELDS = `nameWithOwner isFork createdAt parent { nameWithOwner defaultBranchRef { target { oid } } parent { nameWithOwner } }
+  pullRequests(states: OPEN) { totalCount } finishedPullRequests: pullRequests(states: [CLOSED, MERGED]) { totalCount } releases { totalCount }
   refs(refPrefix: "refs/heads/", first: ${REFS_PER_PAGE}) { totalCount pageInfo { hasNextPage endCursor } nodes { ${REF_FIELDS} } }`;
 
 const FORKS_QUERY = `query($after: String) { viewer { login
@@ -503,13 +509,14 @@ async function toFacts(gql: CountingGraphQL, node: RepoNode): Promise<ForkFacts>
   return {
     repo: node.nameWithOwner,
     parent: node.parent?.nameWithOwner ?? null,
+    grandparent: node.parent?.parent?.nameWithOwner ?? null,
     parentDefaultOid: node.parent?.defaultBranchRef?.target?.oid ?? null,
     isFork: node.isFork,
     releaseCount: node.releases.totalCount,
     tagReasons: null,
     createdAt: node.createdAt,
     openPRsToFork: node.pullRequests.totalCount,
-    closedPRsToFork: node.closedPullRequests.totalCount,
+    finishedPRsToFork: node.finishedPullRequests.totalCount,
     branchCount: node.refs.totalCount,
     hasAllBranches: complete,
     branches,

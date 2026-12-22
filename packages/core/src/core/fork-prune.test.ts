@@ -34,13 +34,14 @@ function branch(name: string, overrides: Partial<ForkBranch> = {}): ForkBranch {
 const FORK: ForkFacts = {
   repo: 'me/proj',
   parent: 'up/proj',
+  grandparent: null,
   parentDefaultOid: 'main@parent',
   isFork: true,
   releaseCount: 0,
   tagReasons: [],
   createdAt: '2026-01-01T00:00:00Z',
   openPRsToFork: 0,
-  closedPRsToFork: 0,
+  finishedPRsToFork: 0,
   branchCount: 1,
   branches: [branch('main')],
   hasAllBranches: true,
@@ -100,14 +101,20 @@ describe('evaluateFork: the five keep conditions (#1912)', () => {
     expect(evaluateFork({ ...FORK, openPRsToFork: 2 }, CTX).reasons).toEqual(['2 open PR(s) target this fork']);
   });
 
-  it('2. keeps a fork with a closed, unmerged PR into it: its commits may live only in the pull refs', () => {
-    expect(evaluateFork({ ...FORK, closedPRsToFork: 1 }, CTX).reasons).toEqual([
-      '1 closed, unmerged PR(s) target this fork: their commits may exist only in its pull request refs',
+  it('2. keeps a fork with a closed or merged PR into it: its commits may live only in the pull refs', () => {
+    expect(evaluateFork({ ...FORK, finishedPRsToFork: 1 }, CTX).reasons).toEqual([
+      '1 closed or merged PR(s) target this fork: their commits may exist only in its pull request refs',
     ]);
   });
 
   it('3. keeps a branch of your commits that no PR finished', () => {
     expect(evaluateFork(withOwnBranch(), CTX).reasons).toEqual(['branch fix holds your commits that no PR finished']);
+  });
+
+  it('keeps a fork of a fork when the root repository is on keepForks or referenced', () => {
+    const fork = { ...FORK, grandparent: 'Root/proj' };
+    expect(evaluateFork(fork, { ...CTX, keepForks: new Set(['root/proj']) }).reasons).toEqual(['on keepForks']);
+    expect(evaluateFork(fork, { ...CTX, referencedRepos: new Set(['root/proj']) }).verdict).toBe('KEEP');
   });
 
   it('3. prunes when a merged or closed PR into the parent had exactly this tip', () => {
@@ -421,11 +428,13 @@ describe('the GraphQL reads', () => {
     }
   });
 
-  it('asks for closed PRs into the fork, the parent default commit, and what an annotated tag points at', async () => {
+  it('asks for closed and merged PRs into the fork, the parent default commit, and what an annotated tag points at', async () => {
     const { octokit } = await verdictOf(oneFork({ tags: [{ name: 'v1' }] }));
     const queries = octokit.graphql.mock.calls.map(([query]) => query);
-    expect(queries[0]).toContain('closedPullRequests: pullRequests(states: CLOSED) { totalCount }');
-    expect(queries[0]).toContain('parent { nameWithOwner defaultBranchRef { target { oid } } }');
+    expect(queries[0]).toContain('finishedPullRequests: pullRequests(states: [CLOSED, MERGED]) { totalCount }');
+    expect(queries[0]).toContain(
+      'parent { nameWithOwner defaultBranchRef { target { oid } } parent { nameWithOwner } }',
+    );
     const tagQueries = queries.filter((query) => query.includes('... on Tag { target { __typename oid } }'));
     expect(tagQueries).toHaveLength(2);
   });

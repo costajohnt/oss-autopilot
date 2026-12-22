@@ -209,13 +209,13 @@ describe('fork-prune dry run (#1912)', () => {
     ]);
   });
 
-  it('keeps a fork that a closed, unmerged PR targets, and says where closed-PR commits remain (review)', async () => {
+  it('keeps a fork that a closed or merged PR targets, and says where closed-PR commits remain (review)', async () => {
     const w = world();
-    w.forks[1].closedPRsToFork = 2;
+    w.forks[1].finishedPRsToFork = 2;
     use(w);
     const out = await runForkPrune();
     expect(out.forks.find((f) => f.repo === 'me/done')?.reasons).toEqual([
-      '2 closed, unmerged PR(s) target this fork: their commits may exist only in its pull request refs',
+      '2 closed or merged PR(s) target this fork: their commits may exist only in its pull request refs',
     ]);
     const log = vi.spyOn(console, 'log').mockImplementation(() => {});
     printForkPrune(out);
