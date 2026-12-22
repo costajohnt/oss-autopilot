@@ -16,7 +16,8 @@
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 import { errorMessage, ValidationError } from '../core/errors.js';
-import { ENTRY_LINE_RE, lineMentionsUrl } from './curated-list.js';
+import { canonicalGitHubUrl } from '../core/urls.js';
+import { ENTRY_LINE_RE, entryBlockEnd, fencedLines, findEntries, splitListLines } from './curated-list.js';
 import { configuredIssueListPath } from './locate-issue-list.js';
 
 export type Tier = 'pursue' | 'maybe' | 'skip';
@@ -40,7 +41,7 @@ export interface ListMoveTierOutput {
   moved: boolean;
   /** Fully-resolved file path that was inspected. */
   filePath: string;
-  /** The issue URL that was searched for. */
+  /** The issue URL that was searched for, without query or fragment. */
   url: string;
   /** The target tier (always normalized to one of pursue/maybe/skip). */
   toTier: Tier;
@@ -72,8 +73,9 @@ function parseLevel2Heading(line: string): string | undefined {
 }
 
 /** Identify which "## Pursue|Maybe|Skip" section a line index sits under, if any. */
-function tierForLine(lines: string[], lineIndex: number): string | undefined {
+function tierForLine(lines: string[], fenced: boolean[], lineIndex: number): string | undefined {
   for (let i = lineIndex - 1; i >= 0; i--) {
+    if (fenced[i]) continue;
     const heading = parseLevel2Heading(lines[i]);
     if (heading !== undefined) return heading;
     // A higher-level heading also resets — we don't reach back across `# Foo`.
@@ -82,30 +84,22 @@ function tierForLine(lines: string[], lineIndex: number): string | undefined {
   return undefined;
 }
 
-/** Locate every issue block (issue line + any sub-bullets) that mentions the URL. */
+/** Locate every issue block (issue line + any sub-bullets) of the URL. */
 function findIssueBlocks(lines: string[], issueUrl: string): IssueBlock[] {
-  const blocks: IssueBlock[] = [];
-  for (let i = 0; i < lines.length; i++) {
-    const line = lines[i];
-    // lineMentionsUrl (not a bare includes) so issues/1 can't match issues/10 (#1442).
-    if (!ENTRY_LINE_RE.test(line) || !lineMentionsUrl(line, issueUrl)) continue;
-
-    // Capture indented sub-bullets that follow this line.
-    let end = i + 1;
-    while (end < lines.length && /^\s{2,}/.test(lines[end])) {
-      end++;
-    }
-    blocks.push({ start: i, end, tier: tierForLine(lines, i) });
-    i = end - 1; // continue past the captured sub-bullets
-  }
-  return blocks;
+  const fenced = fencedLines(lines);
+  return findEntries(lines, fenced, issueUrl).map((start) => ({
+    start,
+    end: entryBlockEnd(lines, start),
+    tier: tierForLine(lines, fenced, start),
+  }));
 }
 
 /** Find the line index of the target tier's `## ...` header, or undefined if absent. */
 function findTierHeaderIndex(lines: string[], tier: Tier): number | undefined {
   const expected = TIER_HEADERS[tier].toLowerCase();
+  const fenced = fencedLines(lines);
   for (let i = 0; i < lines.length; i++) {
-    const heading = parseLevel2Heading(lines[i]);
+    const heading = fenced[i] ? undefined : parseLevel2Heading(lines[i]);
     if (heading !== undefined && `## ${heading}`.toLowerCase() === expected) {
       return i;
     }
@@ -144,9 +138,7 @@ export function moveIssueToTier(
   /** Set only when `moved` is false — why nothing changed. */
   reasonCode?: MoveNoOpReason;
 } {
-  // Preserve the trailing newline if present so we don't accidentally strip it.
-  const hadTrailingNewline = content.endsWith('\n');
-  const lines = (hadTrailingNewline ? content.slice(0, -1) : content).split('\n');
+  const { lines, join } = splitListLines(content);
 
   const blocks = findIssueBlocks(lines, issueUrl);
   if (blocks.length === 0) {
@@ -206,6 +198,9 @@ export function moveIssueToTier(
   if (insertAt < lines.length && lines[insertAt].trim() === '') {
     insertAt += 1;
   }
+  // Indented lines that open the section would become notes of an entry put
+  // above them. Headings are not indented, so this stays in the section.
+  insertAt = Math.max(insertAt, entryBlockEnd(lines, headerIndex));
   // Don't cross into a different section.
   const sectionBoundary = findTierInsertionIndex(lines, headerIndex);
   if (insertAt > sectionBoundary) insertAt = sectionBoundary;
@@ -214,16 +209,16 @@ export function moveIssueToTier(
   for (const e of extracted) {
     flattened.push(...e.lines);
   }
+  // Markdown would run a paragraph right below on from the entry's last line.
+  const below = lines.at(insertAt) ?? '';
+  if (below.trim() !== '' && !ENTRY_LINE_RE.test(below) && !below.startsWith('#')) flattened.push('');
   lines.splice(insertAt, 0, ...flattened);
-
-  let next = lines.join('\n');
-  if (hadTrailingNewline) next += '\n';
 
   // Report fromTier as the original tier of the first match. (Multi-match
   // moves across multiple source tiers are uncommon enough that one label is
   // fine; the count surfaces the multiplicity if needed.)
   return {
-    content: next,
+    content: join(lines),
     moved: true,
     fromTier: extracted[0].tier,
     count: extracted.length,
@@ -232,6 +227,9 @@ export function moveIssueToTier(
 
 // eslint-disable-next-line @typescript-eslint/require-await -- async keeps the Promise-returning contract callers rely on; the body has no await yet
 export async function runListMoveTier(options: ListMoveTierOptions): Promise<ListMoveTierOutput> {
+  // An empty or repo-only URL would match, and move, every entry it is part of.
+  const issueUrl = canonicalGitHubUrl(options.issueUrl);
+  if (!issueUrl) throw new ValidationError(`Invalid GitHub issue or PR URL: ${options.issueUrl}`);
   const filePath = path.resolve(options.listPath ?? configuredIssueListPath());
 
   if (!fs.existsSync(filePath)) {
@@ -245,13 +243,13 @@ export async function runListMoveTier(options: ListMoveTierOptions): Promise<Lis
     throw new Error(`Failed to read file: ${errorMessage(error)}`, { cause: error });
   }
 
-  const result = moveIssueToTier(content, options.issueUrl, options.tier);
+  const result = moveIssueToTier(content, issueUrl, options.tier);
 
   // #1355: a missing entry is a caller error, not a quiet success. Idempotent
   // re-runs (already-in-target) still resolve normally.
   if (result.reasonCode === 'not-found') {
     throw new ValidationError(
-      `Issue URL not found in the list: ${options.issueUrl} (${filePath}). ` +
+      `Issue URL not found in the list: ${issueUrl} (${filePath}). ` +
         'Add the entry to the list first, then re-run list-move-tier.',
     );
   }
@@ -276,7 +274,7 @@ export async function runListMoveTier(options: ListMoveTierOptions): Promise<Lis
   return {
     moved: result.moved,
     filePath,
-    url: options.issueUrl,
+    url: issueUrl,
     toTier: options.tier,
     fromTier: result.fromTier,
     count: result.count,

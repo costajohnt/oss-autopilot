@@ -113,15 +113,16 @@ not-a-valid-line
     expect(mockWarn).not.toHaveBeenCalled();
   });
 
-  it('should not let comment-stripping truncate a URL fragment', () => {
+  it('should accept a URL fragment and return the canonical URL (#2184)', () => {
     // A "#fragment" inside the URL has no preceding whitespace, so it is part
-    // of the URL token and must NOT be treated as a comment delimiter.
+    // of the URL token and must NOT be treated as a comment delimiter. Scout
+    // filters by exact URL, so the fragment must not reach it.
     const content = `2026-06-19 https://github.com/owner/repo/issues/42#issuecomment-99  # has both fragment and comment
 `;
     const result = parseSkippedIssuesContent(content);
 
     expect(result).toHaveLength(1);
-    expect(result[0].url).toBe('https://github.com/owner/repo/issues/42#issuecomment-99');
+    expect(result[0].url).toBe('https://github.com/owner/repo/issues/42');
     expect(result[0].repo).toBe('owner/repo');
     expect(result[0].number).toBe(42);
   });

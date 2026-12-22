@@ -294,3 +294,88 @@ describe('numbered-entry idempotency (#1442 review)', () => {
     expect(result.content).toBe(content);
   });
 });
+
+describe('tab-indented notes (#2153)', () => {
+  it('puts the Done line after notes indented with one tab', () => {
+    const content = `- [#1](${ISSUE_A}) — x\n\t- a note\n- [#2](${ISSUE_B}) — y\n`;
+    const result = markIssueAsDone(content, { issueUrl: ISSUE_A, prUrl: PR_A, prStatus: 'merged' });
+    expect(result.content).toBe(
+      `- ~~[#1](${ISSUE_A}) — x~~\n\t- a note\n  - **Done** — PR [#123](${PR_A}) submitted, merged.\n- [#2](${ISSUE_B}) — y\n`,
+    );
+  });
+
+  it('sees a tab-indented Done line that is already there', () => {
+    const content = `- [#1](${ISSUE_A}) — x\n\t- **Done** — PR [#123](${PR_A})\n`;
+    const result = markIssueAsDone(content, { issueUrl: ISSUE_A, prUrl: PR_A, prStatus: 'merged' });
+    expect(result.content).toBe(`- ~~[#1](${ISSUE_A}) — x~~\n\t- **Done** — PR [#123](${PR_A})\n`);
+  });
+});
+
+const crlf = (text: string): string => text.replaceAll('\n', '\r\n');
+
+describe('Windows line endings (#2179)', () => {
+  const opts = { issueUrl: ISSUE_A, prUrl: PR_A, prStatus: 'merged' };
+  const before = `### foo/bar\n- [#1](${ISSUE_A}) — x\n  - note\n`;
+  const after = `### ~~foo/bar~~\n- ~~[#1](${ISSUE_A}) — x~~\n  - note\n  - **Done** — PR [#123](${PR_A}) submitted, merged.\n`;
+
+  it('strikes the text, not the carriage return, and writes CRLF throughout', () => {
+    expect(markIssueAsDone(crlf(before), opts).content).toBe(crlf(after));
+    expect(markIssueAsDone(crlf(before).slice(0, -2), opts).content).toBe(crlf(after).slice(0, -2));
+  });
+
+  it('recognises a struck entry in a CRLF file as already marked', () => {
+    expect(markIssueAsDone(crlf(after), opts)).toMatchObject({
+      marked: false,
+      reasonCode: 'already-marked',
+      remainingUnderRepo: 0,
+      content: crlf(after),
+    });
+  });
+
+  it('keeps LF in a file with one stray CRLF', () => {
+    const result = markIssueAsDone(before.replace('note\n', 'note\r\n'), opts);
+    expect(result.content).toBe(after);
+  });
+});
+
+describe('input checks (#2184)', () => {
+  let tmpDir: string;
+  let listPath: string;
+  const original = `### foo/bar\n- [#1](${ISSUE_A}) — x\n`;
+
+  beforeEach(() => {
+    tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'list-mark-done-input-'));
+    listPath = path.join(tmpDir, 'list.md');
+    fs.writeFileSync(listPath, original);
+  });
+
+  afterEach(() => {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  });
+
+  it.each([
+    ['PR URL that is not a URL', { prUrl: 'not a url' }],
+    ['PR URL that is an issue', { prUrl: ISSUE_B }],
+    ['PR URL with a second line', { prUrl: `${PR_A}\n## Pursue` }],
+    ['PR URL with a line break in the repo', { prUrl: 'https://github.com/foo/b\nar/pull/1' }],
+    ['status of several lines', { prStatus: 'merged\n\n## Pursue\n- [x](https://github.com/a/b/issues/1)' }],
+    ['status with a carriage return', { prStatus: 'merged\r## Pursue' }],
+    ['empty status', { prStatus: '  ' }],
+    ['empty issue URL', { issueUrl: '' }],
+  ])('rejects a %s and leaves the file alone', async (_name, bad) => {
+    const run = runMarkIssueListItemDone({ issueUrl: ISSUE_A, prUrl: PR_A, prStatus: 'merged', listPath, ...bad });
+    await expect(run).rejects.toMatchObject({ code: 'VALIDATION_ERROR' });
+    expect(fs.readFileSync(listPath, 'utf8')).toBe(original);
+  });
+
+  it('writes the canonical PR URL and finds the entry by a URL with a fragment', async () => {
+    const out = await runMarkIssueListItemDone({
+      issueUrl: `${ISSUE_A}#issuecomment-5`,
+      prUrl: `${PR_A}/files?w=1`,
+      prStatus: ' merged ',
+      listPath,
+    });
+    expect(out).toMatchObject({ marked: true, url: ISSUE_A });
+    expect(fs.readFileSync(listPath, 'utf8')).toContain(`PR [#123](${PR_A}) submitted, merged.\n`);
+  });
+});
