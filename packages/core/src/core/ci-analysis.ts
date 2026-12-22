@@ -52,14 +52,60 @@ const FORK_LIMITATION_PATTERNS: RegExp[] = [
 const AUTH_GATE_PATTERNS: RegExp[] = [
   /authoriz/i,
   /approval/i,
-  /\bcla\b/i,
-  /license\/cla/i,
   // Anchored to gate wording so real checks like "label-studio / build" or
   // "e2e-label-tests" stay actionable.
   /\b(?:pr|type|require[sd]?|check|missing)[\s-]+(?:\w+[\s-]+)?labels?\b/i,
   /\blabeler\b/i,
   /\btriage\b/i,
 ];
+
+/**
+ * Checks that fail because the contributor has not signed something, and what
+ * to do about it (#2193). Letters and digits delimit the short names, not
+ * `\b`, so `cla_check` matches and `clang` does not. Nor does `cla` followed
+ * by `...` or `…`: GitHub truncates long job names there, so the word may go
+ * on (`docker-build (... py3.11-cla...`).
+ */
+const SIGNOFF_CHECKS: Array<{ pattern: RegExp; hint: string }> = [
+  {
+    pattern: /(?<![\da-z])dco(?![\da-z])|signed-off-by|developer certificate of origin/i,
+    hint: 'sign off every commit (git commit -s)',
+  },
+  {
+    pattern: /(?<![\da-z])(?:easy)?cla(?:a?ssistant)?(?![\da-z…])(?!\.{3})|contributor license agreement/i,
+    hint: 'sign the CLA',
+  },
+];
+
+/**
+ * A commit-status description saying the contributor has not signed yet
+ * (#2193): "Contributor License Agreement is not signed yet.", "Not all
+ * contributors have signed the CLA". Some CLA apps report that as `pending`
+ * rather than `failure`, which would wait for ever.
+ */
+const UNSIGNED_DESCRIPTION = /(?:\bnot\b|n['’]t\b)[^.!?]+\bsigned\b|\bunsigned\b/i;
+
+/**
+ * A pending status from a sign-off check ({@link SIGNOFF_CHECKS}) whose
+ * description says the signature is missing. It will not finish on its own,
+ * so it is a failure the contributor can act on, not a check still running.
+ */
+function isUnsignedPendingStatus(status: { state: string; context: string; description: string | null }): boolean {
+  return (
+    status.state === 'pending' && !!signoffHint(status.context) && UNSIGNED_DESCRIPTION.test(status.description ?? '')
+  );
+}
+
+/** The {@link SIGNOFF_CHECKS} hint for a check with this name, if it is one. */
+function signoffHint(name: string): string | undefined {
+  return SIGNOFF_CHECKS.find(({ pattern }) => pattern.test(name))?.hint;
+}
+
+/** The distinct hints of `checks` as a suffix for a one-line summary; empty when none has one. */
+export function signoffHints(checks: ClassifiedCheck[]): string {
+  const hints = new Set(checks.flatMap((c) => c.hint ?? []));
+  return [...hints].map((hint) => `; ${hint}`).join('');
+}
 
 /**
  * Known CI check name patterns that indicate infrastructure/transient failures (#145).
@@ -78,11 +124,14 @@ const INFRASTRUCTURE_PATTERNS: RegExp[] = [
  * Classify a failing CI check as actionable, fork_limitation, auth_gate, or infrastructure (#81, #145, #743).
  * Default is 'actionable' — only known patterns get reclassified.
  * Conclusion-based classification (cancelled, timed_out, action_required) takes precedence
- * over name-based pattern matching.
+ * over name-based pattern matching, except that a DCO or CLA check is actionable even when it reports
+ * action_required: the DCO app does so for a missing sign-off, which only the contributor can add (#2193).
  */
 export function classifyCICheck(name: string, description?: string, conclusion?: string): CIFailureCategory {
   // Infrastructure: cancelled or timed_out jobs are transient failures (#145)
   if (conclusion === 'cancelled' || conclusion === 'timed_out') return 'infrastructure';
+
+  if (signoffHint(name)) return 'actionable';
 
   // Auth gate: action_required means the workflow needs external approval (e.g., fork PR or first-time contributor)
   if (conclusion === 'action_required') return 'auth_gate';
@@ -110,11 +159,11 @@ export function classifyCICheck(name: string, description?: string, conclusion?:
  * Each check's own conclusion, when it has one, detects infrastructure failures and auth gates.
  */
 export function classifyFailingChecks(failingChecks: FailingCheck[]): ClassifiedCheck[] {
-  return failingChecks.map(({ name, conclusion }) => ({
-    name,
-    conclusion,
-    category: classifyCICheck(name, undefined, conclusion),
-  }));
+  return failingChecks.map(({ name, conclusion }) => {
+    const category = classifyCICheck(name, undefined, conclusion);
+    const hint = category === 'actionable' ? signoffHint(name) : undefined;
+    return { name, conclusion, category, ...(hint && { hint }) };
+  });
 }
 
 /**
@@ -173,7 +222,7 @@ export function categorizeCIStatus(input: {
       const more = actionable.length > 3 ? ` (+${actionable.length - 3} more)` : '';
       return {
         category: 'failing',
-        summary: `${actionable.length} actionable failure(s): ${preview}${more}`,
+        summary: `${actionable.length} actionable failure(s): ${preview}${more}${signoffHints(actionable)}`,
         action: 'investigate',
       };
     }
@@ -285,17 +334,22 @@ interface CombinedStatusAnalysis {
 /**
  * Analyze combined status API results (Travis, CircleCI, etc.).
  * Filters out authorization-gate statuses and determines the effective combined state.
+ * A sign-off status left `pending` because nothing is signed counts as a failure
+ * ({@link isUnsignedPendingStatus}).
  * Returns failing status context names in the result (does not mutate caller arrays).
  */
 export function analyzeCombinedStatus(combinedStatus: {
   state: string;
   statuses: Array<{ state: string; context: string; description: string | null }>;
 }): CombinedStatusAnalysis {
+  const statuses = combinedStatus.statuses.map((s) => (isUnsignedPendingStatus(s) ? { ...s, state: 'failure' } : s));
   // Filter out authorization-gate statuses (e.g., Vercel "Authorization required to deploy")
-  // These are permission gates, not real CI failures
-  const realStatuses = combinedStatus.statuses.filter((s) => {
+  // These are permission gates, not real CI failures. An unsigned CLA may be worded
+  // the same way ("not authorized under a signed CLA") and stays (#2193).
+  const realStatuses = statuses.filter((s) => {
     const desc = (s.description || '').toLowerCase();
-    return !(s.state === 'failure' && (desc.includes('authorization required') || desc.includes('authorize')));
+    const isAuthGate = desc.includes('authorization required') || desc.includes('authorize');
+    return !(isAuthGate && s.state === 'failure' && !signoffHint(s.context));
   });
 
   const hasRealFailure = realStatuses.some((s) => s.state === 'failure' || s.state === 'error');
@@ -396,22 +450,34 @@ function startedMs(run: RawCheckRun): number {
   return Number.isNaN(ms) ? 0 : ms;
 }
 
+/** Conclusions of a run that reached no verdict on the code. */
+const NO_VERDICT_CONCLUSIONS = new Set(['cancelled', 'skipped', 'neutral', 'stale']);
+
 /**
- * Which of a check's runs stands for it: the newest, except that a cancelled
- * run never stands in for a finished failing one (a failure, a timeout, a
- * startup failure or an approval gate). A re-run that was cancelled proves
- * nothing about the verdict it re-ran, so that verdict stays visible until a
+ * Which of a check's runs stands for it: the newest, with two exceptions.
+ *
+ * A skipped or neutral run never replaces a run with a verdict, or one still
+ * going: a job skipped by a later event says nothing about the failure before
+ * it (#2193). The runs do not say why one was skipped, so a gate that clears by
+ * being skipped (its label was removed) also reads as failing until it runs
+ * again or a commit is pushed.
+ *
+ * A cancelled run never stands in for a finished failing one (a failure, a
+ * timeout, a startup failure or an approval gate). A re-run that was cancelled
+ * proves nothing about the verdict it re-ran, so that verdict stays visible until a
  * run finishes (#2136). A newer success or failure still replaces the older
  * verdict, so a failure a success has already replaced does not come back
  * when a later run is cancelled. Decided over the whole group, not pairwise,
  * so the answer does not depend on the order GitHub lists the runs in.
  */
 function standingRun(runs: RawCheckRun[]): RawCheckRun {
-  const newest = newestOf(runs);
-  if (newest?.conclusion !== 'cancelled') return newest ?? runs[0];
-  const newestFinished = newestOf(runs.filter((run) => run.conclusion !== 'cancelled'));
-  const isFailing = newestFinished?.conclusion != null && FAILING_CONCLUSIONS.has(newestFinished.conclusion);
-  return isFailing ? newestFinished : newest;
+  const newest = newestOf(runs) ?? runs[0];
+  const isSkip = newest.conclusion === 'skipped' || newest.conclusion === 'neutral';
+  if (!isSkip && newest.conclusion !== 'cancelled') return newest;
+  const verdict = newestOf(runs.filter((run) => !NO_VERDICT_CONCLUSIONS.has(run.conclusion ?? '')));
+  if (!verdict) return newest;
+  const isFailing = verdict.conclusion !== null && FAILING_CONCLUSIONS.has(verdict.conclusion);
+  return isSkip || isFailing ? verdict : newest;
 }
 
 /** The run that started last; the first listed one wins a tie. */

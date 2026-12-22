@@ -594,3 +594,43 @@ describe('assembleFetchedPR: a rebase does not answer a comment, an amend does (
     expect(pr.actionReasons).toEqual(['needs_response', 'needs_changes']);
   });
 });
+
+describe('assembleFetchedPR: an approval from someone without write access (#2192)', () => {
+  const note = 'Tested this on my machine and it fixes the crash for me.';
+  const visitor = { ...approvalBy('visitor', 10, note), author_can_push: false };
+
+  it('leaves the PR waiting for a review, and its note needs no answer', async () => {
+    const pr = await assembleFetchedPR(signals({ reviews: [visitor] }), CONFIG, undefined);
+    expect(pr.reviewDecision).toBe('review_required');
+    expect(pr.waitReason).toBe('pending_review');
+    expect(pr.actionReasons).toBeUndefined();
+  });
+
+  it('counts once someone with write access approves too', async () => {
+    const reviews = [visitor, { ...approvalBy('maintainer', 9), author_can_push: true }];
+    const pr = await assembleFetchedPR(signals({ reviews }), CONFIG, undefined);
+    expect(pr.waitReason).toBe('pending_merge');
+  });
+});
+
+const failing = (name: string, conclusion: string) => ({
+  status: 'failing' as const,
+  failingCheckNames: [name],
+  failingChecks: [{ name, conclusion }],
+});
+
+describe('assembleFetchedPR: a missing DCO sign-off (#2193)', () => {
+  it('needs the contributor however long it has been failing', async () => {
+    const pr = await assembleFetchedPR(signals({ ciStatus: failing('DCO', 'action_required') }), CONFIG, undefined);
+    expect(pr.daysSinceActivity).toBeGreaterThan(5);
+    expect(pr.status).toBe('needs_addressing');
+    expect(pr.actionReason).toBe('failing_ci');
+    expect(pr.displayLabel).toBe('[CI Failing]');
+    expect(pr.displayDescription).toBe('1 check failed: DCO; sign off every commit (git commit -s)');
+  });
+
+  it('an ordinary old failure is still demoted', async () => {
+    const pr = await assembleFetchedPR(signals({ ciStatus: failing('build', 'failure') }), CONFIG, undefined);
+    expect(pr.waitReason).toBe('stale_ci_failure');
+  });
+});

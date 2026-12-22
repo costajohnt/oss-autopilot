@@ -3,37 +3,103 @@
  * Extracted to avoid circular dependencies between the two modules.
  */
 
-// Bot accounts that don't follow the [bot] suffix convention
+/**
+ * Bot accounts that follow neither the `[bot]` suffix nor the `-bot` /
+ * `-robot` naming convention. A user account whose login merely ends in "bot"
+ * is listed here one by one rather than matched by rule (#2192 review):
+ * `paleolimbot`, `psobot` and `fronzbot` are maintainers, and GitHub reports
+ * them exactly as it reports `gopherbot` (type User, COLLABORATOR), so no API
+ * field tells them apart. The `botAccounts` setting covers the rest.
+ */
 const KNOWN_BOT_USERNAMES = new Set([
   'allcontributors',
-  'changeset-bot',
+  'amplabjenkins',
+  'ansibot',
+  'ansibullbot',
+  'asfgit',
+  'azclibot',
+  'bors',
+  'carsonbot',
+  'brewtestbot',
   'claassistant',
+  'cncf-ci',
   'codecov-commenter',
+  'codecov-io',
   'copilot',
+  'coveralls',
+  'craterbot',
+  'denobot',
+  'elasticmachine',
+  'fluttergithubbot',
+  'fossabot',
+  'golangcibot',
+  'googlebot',
+  'gopherbot',
+  'grafanabot',
   'greenkeeper',
+  'hadoop-yetus',
+  'hashibot',
+  'hashicorp-cla',
+  'homu',
   'imgbot',
+  'jekyllbot',
+  'kibanamachine',
+  'lektribot',
+  'llvmbot',
+  'muibot',
   'netlify',
+  'opentelemetrybot',
+  'prombot',
+  'pytorchbot',
+  'pytorchmergebot',
+  'pytorchupdatebot',
   'renovate',
-  'snyk-bot',
+  'rust-highfive',
+  'rust-log-analyzer',
+  'rust-rfcbot',
+  'rust-timer',
+  'rustbot',
+  'scala-jenkins',
   'sonarcloud',
+  'sparkqa',
   'stale',
+  'stylecibot',
+  'tensorflow-jenkins',
+  'terraformbot',
   'vercel',
+  'vscodenpa',
   'web-flow',
+  'zulipbot',
 ]);
+
+/** See {@link setBotAccountSource}. */
+const configuredBotAccounts = { read: (): readonly string[] => [] };
+
+/**
+ * Where {@link isBotAuthor} reads the user's `botAccounts` setting (#2192).
+ * state.ts registers the loaded config, read on every call so a changed
+ * setting or a Gist refresh applies at once. Until then only the built-in
+ * rules apply.
+ */
+export function setBotAccountSource(source: () => readonly string[]): void {
+  configuredBotAccounts.read = source;
+}
 
 /**
  * Check if a comment author is a bot account.
  * Matches the [bot] suffix convention (GitHub Apps; the GraphQL path maps
  * `__typename: 'Bot'` to it), user-account bots named `*-bot` / `*-robot`
- * (e.g. `miq-bot`, `k8s-ci-robot`), known bot usernames (case-insensitive),
- * and REST `user.type === 'Bot'` when the caller has it (e.g. `Copilot`).
+ * (e.g. `miq-bot`, `k8s-ci-robot`; a surname such as `julien-lebot` ends in
+ * neither), known bot usernames (`KNOWN_BOT_USERNAMES`), the user's own
+ * `botAccounts` setting (all case-insensitive), and REST `user.type === 'Bot'`
+ * when the caller has it (e.g. `Copilot`).
  */
 export function isBotAuthor(author: string, userType?: string | null): boolean {
   if (userType === 'Bot') return true;
   const lower = author.toLowerCase();
-  return (
-    lower.includes('[bot]') || lower.endsWith('-bot') || lower.endsWith('-robot') || KNOWN_BOT_USERNAMES.has(lower)
-  );
+  if (lower.includes('[bot]') || lower.endsWith('-bot') || lower.endsWith('-robot')) return true;
+  if (KNOWN_BOT_USERNAMES.has(lower)) return true;
+  return configuredBotAccounts.read().some((name) => name.toLowerCase() === lower);
 }
 
 /** What a maintainer thanks for: a closed list, so "thanks for the tests that still fail" is no match. */
@@ -86,6 +152,82 @@ const ACKNOWLEDGMENT = new RegExp(
 export function isAcknowledgmentComment(body: string): boolean {
   if (!body || body.length > 100 || body.includes('?')) return false;
   return ACKNOWLEDGMENT.test(significantWords(body.replaceAll(/@[\w-]+/g, ' ')));
+}
+
+/**
+ * Slash commands to a bot that ask nothing of the contributor: they run or
+ * approve CI, assign people, add labels or record a verdict. Every other
+ * command is shown (#2195 review): `/hold`, `/wait` and `/needs-rebase` ask
+ * the contributor for something, `/close` and `/reject` settle the PR, and an
+ * unknown command may be either. `/remove-<label>` and `/hold cancel` lift a
+ * label and are harmless too, except that `/remove-lgtm` and `/remove-approve`
+ * withdraw a verdict; see {@link isHarmlessBotCommandLine}.
+ */
+const HARMLESS_BOT_COMMANDS: ReadonlySet<string> = new Set([
+  'ok-to-test',
+  'test',
+  'retest',
+  'retest-required',
+  'ci',
+  'rerun',
+  'workflow-approve',
+  'assign',
+  'assign-from',
+  'cc',
+  'lgtm',
+  'approve',
+  'triage',
+  'sig',
+  'kind',
+  'area',
+  'priority',
+  'label',
+  'milestone',
+  'easycla',
+]);
+
+/**
+ * Arguments that turn a harmless command into a request or a withdrawn
+ * verdict: `/label needs-rebase` and `/label do-not-merge/hold` do what
+ * `/needs-rebase` and `/hold` do, `/triage needs-information` asks the author
+ * for more, and `/lgtm cancel` takes an approval back. Not applied to
+ * `/remove-<label> needs-rebase`, which lifts such a label.
+ */
+const REQUEST_ARGUMENT = /^(?:needs-|do-not-merge|awaiting-|hold$|wip$|work-in-progress$|cancel$)/i;
+
+/** Whether the words after a command read as its arguments (`bug`, `@a @b`, `release-1.2`) rather than prose. */
+function areCommandArguments(args: string[]): boolean {
+  if (args.some((arg) => /[^\w#+\-./:=@]/.test(arg))) return false;
+  // Several plain words are a sentence ("/retest because the runner died"), not arguments.
+  return args.length <= 1 || args.every((arg) => /[\d#\-/:=@_]/.test(arg));
+}
+
+/** One line that is a harmless bot command: `/ok-to-test`, `/kind bug`, `/assign @a @b`, `/hold cancel`. */
+function isHarmlessBotCommandLine(line: string): boolean {
+  const [command, ...args] = line.split(/\s+/);
+  const name = /^\/([a-z][\w-]*)$/i.exec(command)?.[1].toLowerCase();
+  if (!name) return false;
+  if (name === 'hold') return args.length === 1 && args[0].toLowerCase() === 'cancel';
+  // `/remove-<label>` lifts a label, whatever it names; `/remove-lgtm` and `/remove-approve` withdraw a verdict.
+  const isLabelRemoval = /^remove-(?!lgtm$|approve$)/.test(name);
+  const isHarmless =
+    isLabelRemoval || (HARMLESS_BOT_COMMANDS.has(name) && args.every((arg) => !REQUEST_ARGUMENT.test(arg)));
+  return isHarmless && areCommandArguments(args);
+}
+
+/**
+ * Whether a comment is made only of harmless slash commands to a bot (#2195),
+ * such as `/ok-to-test`: it asks the bot, not the contributor. Any other line,
+ * a command outside {@link HARMLESS_BOT_COMMANDS}, or a command followed by
+ * prose makes it a comment that may need an answer: hiding a maintainer's
+ * `/hold` costs more than showing one `/retest` too many.
+ */
+export function isHarmlessBotCommandComment(body: string): boolean {
+  const lines = body
+    .split('\n')
+    .map((line) => line.trim())
+    .filter(Boolean);
+  return lines.length > 0 && lines.every((line) => isHarmlessBotCommandLine(line));
 }
 
 /**
