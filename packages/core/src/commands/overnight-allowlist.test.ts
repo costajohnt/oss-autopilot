@@ -142,6 +142,13 @@ const DENIED = [
   'gh pr create --fill',
   'gh pr comment 1 -b x',
   'gh pr merge 1',
+  'gh pr close 1',
+  'gh pr edit 1 --body x',
+  'gh pr ready 1',
+  'gh issue create -t x',
+  'gh issue comment 1 -b x',
+  'gh issue close 1',
+  'gh run rerun 1',
   'gh api -X POST repos/o/r/issues',
   'gh api user',
   'gh issue view 1',
@@ -152,6 +159,9 @@ const DENIED = [
   // Evaluation flags and package runners.
   'node -e "x"',
   'node --eval=x',
+  // `node *` and `pnpm *` are allowed, so only the deny rules stop these two.
+  'node --no-warnings --eval x',
+  'pnpm --dir /wt dlx cowsay',
   'node --no-warnings -p 1',
   'npm exec -- cowsay',
   'npm x cowsay',
@@ -199,7 +209,7 @@ const LEGITIMATE = [
 
 /** No allow rule matches these; nothing in the deny list is needed to refuse them. */
 const NOT_ALLOWED = [
-  'git config --global alias.p push',
+  'git config --global core.editor x',
   'git submodule update --init --recursive',
   'git remote-https origin https://github.com/o/r.git',
   'gh pr review 1 --approve',
@@ -226,6 +236,7 @@ const PROCEDURE = [
   `${CLI} overnight run --json`,
   `${CLI} overnight record --url "${PR}" --from-report "${REPORT}" --json`,
   `${CLI} overnight implement-blocked --url "https://github.com/o/r/issues/7" --from-report "${REPORT}" --json`,
+  `${CLI} overnight publish --report "/home/u/.oss-autopilot/reports/overnight-2026-01-05.md" --json`,
   `${CLI} local-repos --json`,
   `${CLI} issue-thread https://github.com/o/r/issues/7 --json`,
   `${CLI} guidelines mark-extracted --repo o/r`,
@@ -300,6 +311,8 @@ describe('overnight rule set (#1937)', () => {
 
   it.each(NOT_ALLOWED)('has no allow rule for: %s', (command) => {
     expect(isAdmitted(command)).toBe(false);
+    // A deny rule matching it would hide an allow rule that widened.
+    expect(isDenied(command)).toBe(false);
   });
 
   it.each(PROCEDURE)('still allows the documented procedure: %s', (command) => {
@@ -382,6 +395,7 @@ describe('overnight rule set (#1937)', () => {
       'Read(~/.npmrc)',
       'Read(~/.netrc)',
       'Read(~/.git-credentials)',
+      'Read(~/.oss-autopilot/mcp.token)',
     ]) {
       expect(rules).toContain(rule);
     }

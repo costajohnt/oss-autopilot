@@ -40,5 +40,13 @@
   "grade": {
     "score": 1,
     "reason": "unknown maintainer responsiveness, merge rate, activity"
+  },
+  "verification": {
+    "verdict": "available",
+    "verdictReason": "open, unassigned, no claiming PRs",
+    "state": "open",
+    "stateReason": null,
+    "assignees": [],
+    "linkedPRs": []
   }
 }

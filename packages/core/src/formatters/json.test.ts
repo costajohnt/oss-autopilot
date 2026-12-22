@@ -794,9 +794,11 @@ describe('Misc command schemas (#1155)', () => {
   });
 
   it('PRTemplateOutputSchema accepts null template/source', () => {
-    expect(formatJson(PRTemplateOutputSchema, { template: 'body', source: '.github/PR.md' }).success).toBe(true);
-    expect(formatJson(PRTemplateOutputSchema, { template: null, source: null }).success).toBe(true);
-    expect(formatJson(PRTemplateOutputSchema, { template: null, source: null, error: 'oops' }).success).toBe(true);
+    const templates = [{ template: 'body', source: 'PR.md' }];
+    const none = { template: null, source: null, templates: [] };
+    expect(formatJson(PRTemplateOutputSchema, { ...templates[0], templates }).success).toBe(true);
+    expect(formatJson(PRTemplateOutputSchema, none).success).toBe(true);
+    expect(formatJson(PRTemplateOutputSchema, { ...none, error: 'oops' }).success).toBe(true);
   });
 
   it('ParseIssueListOutputSchema round-trip with items', () => {

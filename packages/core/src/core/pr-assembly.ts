@@ -12,11 +12,13 @@
 
 import { daysBetween } from './dates.js';
 import { FetchedPR, CIStatusResult } from './types.js';
-import { determineStatus } from './status-determination.js';
+import { commitDateOf, type BranchCommit } from './commit-date.js';
+import { determineStatus, isContributorCommit, normalizeToEpochMs } from './status-determination.js';
 import {
   type ReviewComment,
   determineReviewDecision,
   getLatestChangesRequestedDate,
+  getReviewedCommitSha,
   getStandingApprovalDate,
   checkUnrespondedComments,
   getFirstMaintainerResponseAt,
@@ -78,6 +80,8 @@ export interface PRSignals {
    */
   activityEvents?: ActivityEvent[];
   ciStatus: CIStatusResult;
+  /** A status override exists for this PR; its auto-clear reads the HEAD commit date (#1713). */
+  hasStatusOverride?: boolean;
 }
 
 /** Config subset the assembly needs — the fields `determineStatus` and comment analysis consume. */
@@ -87,30 +91,132 @@ export interface AssemblyConfig {
   approachingDormantDays: number;
 }
 
-/** HEAD-commit metadata used to decide whether maintainer feedback has been addressed. */
-export interface CommitInfo {
-  date?: string;
-  /** GitHub login of the HEAD commit author. */
-  author?: string;
+/** The branch's commits, used to decide whether maintainer feedback has been addressed (#2135). */
+export interface BranchHistory {
+  /** Commits on the branch now, HEAD last. A long branch may be missing its oldest ones. */
+  commits: BranchCommit[];
+  /** First parent of commits feedback was given on, by SHA. Tells a rebase from an amend (#2042). */
+  reviewedParents?: ReadonlyMap<string, string>;
+  /**
+   * Force-pushes, oldest first, each with the HEAD it replaced. Gives a plain
+   * comment, which names no commit, the commit it was about. The REST timeline
+   * does not report the replaced HEAD, so that path leaves `beforeSha` out.
+   */
+  forcePushes?: Array<{ at: string; beforeSha?: string }>;
+  /**
+   * Force-pushes older than the listed ones happened but were not fetched (the
+   * GraphQL window was full). Feedback older than every listed one may have
+   * been followed by an unlisted force-push, so which HEAD it was about is
+   * unknown. REST lists them all.
+   */
+  hasOlderForcePushes?: boolean;
+}
+
+/** Fetches the history; `commentSha` is the commit the last unanswered comment was made on, if it was a review. */
+export type BranchHistoryFetcher = (commentSha: string | undefined) => Promise<BranchHistory | undefined>;
+
+/** The commit some feedback was about. */
+interface FeedbackCommit {
+  /** Undefined when nothing names it. */
+  sha?: string;
+  /** The branch was force-pushed after the feedback, and nothing says which HEAD that replaced. */
+  isUnknownRewrite?: boolean;
+}
+
+/** The commit the feedback given at `at` was about: the reviewed one, else the HEAD the next force-push replaced. */
+function feedbackCommit(reviews: AssemblyReview[], history: BranchHistory, at: string | undefined): FeedbackCommit {
+  const reviewed = getReviewedCommitSha(reviews, at);
+  if (reviewed || !at) return { sha: reviewed };
+  const atMs = normalizeToEpochMs(at);
+  const pushes = history.forcePushes ?? [];
+  // No listed force-push is as old as the feedback, and older ones went
+  // unfetched: the first one after the feedback, and the HEAD it replaced, may
+  // be among the missing. A listed one from before the feedback means every
+  // later one is listed (one with an unparseable date is not taken as before).
+  const isBeforeFeedback = (p: { at: string }) => normalizeToEpochMs(p.at) <= atMs;
+  if (history.hasOlderForcePushes && pushes.every((p) => !isBeforeFeedback(p))) return { isUnknownRewrite: true };
+  const push = pushes.find((p) => normalizeToEpochMs(p.at) > atMs);
+  return { sha: push?.beforeSha, isUnknownRewrite: push !== undefined && !push.beforeSha };
+}
+
+/** `commit`'s {@link commitDateOf}, given that the feedback it is compared with was about `feedback`. */
+function commitDateSince(history: BranchHistory, commit: BranchCommit, feedback: FeedbackCommit): string | undefined {
+  const { sha: reviewedSha, isUnknownRewrite } = feedback;
+  // A rebase or an amend, no telling which: the author date keeps the feedback open rather than hide it.
+  if (isUnknownRewrite) return commit.authorDate ?? commitDateOf(commit);
+  // The reviewed commit still being on the branch means nothing was rewritten since.
+  if (!reviewedSha || history.commits.some((c) => c.sha === reviewedSha)) return commitDateOf(commit);
+  return commitDateOf({ ...commit, reviewedSha, reviewedParentSha: history.reviewedParents?.get(reviewedSha) });
+}
+
+/**
+ * Whether each commit on the branch is the contributor's own (#547). A commit
+ * whose author email is linked to no GitHub account has no login, and could be
+ * anyone's: it counts as theirs only when its author email is one a commit
+ * with their login carries, or when no commit on the branch has a login at all
+ * (nothing tells the authors apart, so the unlinked author is taken to be the
+ * contributor, as before the whole branch was read). Merges do not count as
+ * commits with a login here: a maintainer's "Update branch" says nothing about
+ * who writes the branch's own commits, and must not hide an unlinked
+ * contributor's fix.
+ */
+function contributorCommitTest(history: BranchHistory, username: string): (commit: BranchCommit) => boolean {
+  const isOwnLogin = (commit: BranchCommit) => isContributorCommit(commit.authorLogin ?? undefined, username);
+  const ownEmails = new Set<string>();
+  for (const c of history.commits) {
+    if (isOwnLogin(c) && c.authorEmail) ownEmails.add(c.authorEmail.toLowerCase());
+  }
+  const hasAnyLogin = history.commits.some((c) => !c.isMerge && c.authorLogin);
+  return (commit) => {
+    if (commit.authorLogin) return isOwnLogin(commit);
+    return !hasAnyLogin || (!!commit.authorEmail && ownEmails.has(commit.authorEmail.toLowerCase()));
+  };
+}
+
+/**
+ * Date of the newest commit that can answer `feedback` (#2135): the
+ * contributor's own (see {@link contributorCommitTest}), and not a merge. So
+ * merging the base branch answers nothing, a bot's or a stranger's commit on
+ * top of that merge does not either, and a maintainer's "Update branch" or
+ * push on top of a fix does not hide it.
+ */
+function newestContributorCommitDate(
+  history: BranchHistory,
+  username: string,
+  feedback: FeedbackCommit,
+): string | undefined {
+  const isContributors = contributorCommitTest(history, username);
+  let newest: string | undefined;
+  let newestMs = -Infinity;
+  for (const commit of history.commits) {
+    if (commit.isMerge || !isContributors(commit)) continue;
+    const date = commitDateSince(history, commit, feedback);
+    const ms = normalizeToEpochMs(date);
+    if (ms > newestMs) {
+      newest = date;
+      newestMs = ms;
+    }
+  }
+  return newest;
 }
 
 /**
  * Assemble a {@link FetchedPR} from normalized signals.
  *
- * `commitInfo` is either the HEAD commit already in hand (the GraphQL batch
- * carries it) or a thunk the REST path uses to avoid an extra
- * `repos.getCommit` call. The thunk is invoked only when the status logic
- * needs the HEAD commit date (an unresponded maintainer comment or a
- * changes-requested review). `determineStatus` consults the date only in
- * those same branches, so status is identical either way; the difference is
- * that a known commit is always recorded on the PR, which keeps
- * `latestActivityAt` (override auto-clear, #1713) off `updatedAt` for PRs
- * with no human comments.
+ * `branchHistory` is either the history already in hand (the GraphQL batch
+ * carries it) or a thunk the REST path uses to avoid extra
+ * `repos.getCommit` calls. The thunk is invoked only when the status logic
+ * needs commit dates (an unresponded maintainer comment or a
+ * changes-requested review) or a status override does. `determineStatus`
+ * consults the dates only in those same branches, so status is identical
+ * either way; the difference is that a known HEAD commit is always recorded
+ * on the PR, which keeps `latestActivityAt` (override auto-clear, #1713) off
+ * `updatedAt` for PRs with no human comments.
  */
 export async function assembleFetchedPR(
   signals: PRSignals,
   config: AssemblyConfig,
-  commitInfo: CommitInfo | undefined | (() => Promise<CommitInfo | undefined>),
+  branchHistory: BranchHistory | undefined | BranchHistoryFetcher,
 ): Promise<FetchedPR> {
   const { comments, reviews, reviewComments } = signals;
 
@@ -126,16 +232,31 @@ export async function assembleFetchedPR(
   // Earliest maintainer response, computed from the comment/review timeline (#1461).
   const firstMaintainerResponseAt = getFirstMaintainerResponseAt(comments, reviews, config.githubUsername);
 
-  // We need the commit date when hasUnrespondedComment is true (to distinguish
+  // Find the date of the latest changes_requested review (delegated to review-analysis module)
+  const latestChangesRequestedDate = getLatestChangesRequestedDate(reviews);
+
+  // We need commit dates when hasUnrespondedComment is true (to distinguish
   // "needs_response" from "waiting_on_maintainer") OR when reviewDecision is
   // "changes_requested" (to detect needs_changes: review requested changes but
-  // no new commits pushed). Fetched lazily so the REST path skips the call when
-  // it isn't needed.
-  const needCommitDate = hasUnrespondedComment || reviewDecision === 'changes_requested';
-  let headCommit = typeof commitInfo === 'function' ? undefined : commitInfo;
-  if (typeof commitInfo === 'function' && needCommitDate) headCommit = await commitInfo();
-  const latestCommitDate = headCommit?.date;
-  const latestCommitAuthor = headCommit?.author;
+  // no new commits pushed). Fetched lazily so the REST path skips the calls when
+  // they aren't needed.
+  const needCommitDate =
+    hasUnrespondedComment || reviewDecision === 'changes_requested' || signals.hasStatusOverride === true;
+  let history = typeof branchHistory === 'function' ? undefined : branchHistory;
+  if (typeof branchHistory === 'function' && needCommitDate) {
+    history = await branchHistory(getReviewedCommitSha(reviews, lastMaintainerComment?.createdAt));
+  }
+  const headCommit = history?.commits.at(-1);
+  // Each piece of feedback is compared against the commit it was about.
+  const datesSince = (at: string | undefined) => {
+    if (!history || !headCommit) return {};
+    const feedback = feedbackCommit(reviews, history, at);
+    return {
+      head: commitDateSince(history, headCommit, feedback),
+      contributor: newestContributorCommitDate(history, config.githubUsername, feedback),
+    };
+  };
+  const sinceChangesRequested = datesSince(latestChangesRequestedDate);
 
   // Analyze PR body for incomplete checklists (delegated to checklist-analysis module)
   const { hasIncompleteChecklist, checklistStats } = analyzeChecklist(signals.body || '');
@@ -163,13 +284,10 @@ export async function assembleFetchedPR(
   );
   const daysSinceMaintainerActivity = daysBetween(new Date(lastMaintainerActivityAt), now);
 
-  // Find the date of the latest changes_requested review (delegated to review-analysis module)
-  const latestChangesRequestedDate = getLatestChangesRequestedDate(reviews);
-
-  const { status: ciStatus, failingCheckNames, failingCheckConclusions } = signals.ciStatus;
+  const { status: ciStatus, failingCheckNames, failingChecks } = signals.ciStatus;
 
   // Classify failing checks (delegated to ci-analysis module)
-  const classifiedChecks = classifyFailingChecks(failingCheckNames, failingCheckConclusions);
+  const classifiedChecks = classifyFailingChecks(failingChecks);
 
   // Aggregate 5-state CI categorization (#1272).
   const ciCategorization = categorizeCIStatus({ ciStatus, failingCheckNames, classifiedChecks });
@@ -186,9 +304,8 @@ export async function assembleFetchedPR(
     daysSinceMaintainerActivity,
     dormantThreshold: config.dormantThresholdDays,
     approachingThreshold: config.approachingDormantDays,
-    latestCommitDate,
-    latestCommitAuthor,
-    contributorUsername: config.githubUsername,
+    latestCommitDate: sinceChangesRequested.contributor,
+    latestCommitDateForComment: datesSince(lastMaintainerComment?.createdAt).contributor,
     lastMaintainerCommentDate: lastMaintainerComment?.createdAt,
     latestChangesRequestedDate,
     unansweredComments: unrespondedComments.map((c) => ({
@@ -226,7 +343,7 @@ export async function assembleFetchedPR(
     reviewDecision,
     hasUnrespondedComment,
     lastMaintainerComment,
-    latestCommitDate,
+    latestCommitDate: sinceChangesRequested.head,
     hasIncompleteChecklist,
     checklistStats,
     maintainerActionHints,

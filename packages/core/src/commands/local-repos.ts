@@ -10,6 +10,7 @@ import { execFileSync } from 'node:child_process';
 import { getStateManager, debug } from '../core/index.js';
 import { errorMessage } from '../core/errors.js';
 import { getMachineRepoCache, getMachineScanPaths, setMachineRepoCache } from '../core/local-config.js';
+import type { LocalRepoCache } from '../core/types.js';
 import type { LocalReposOutput, LocalRepoInfo } from '../formatters/json.js';
 
 interface LocalReposOptions {
@@ -32,6 +33,8 @@ const MAX_GIT_DIR_DEPTH = 4;
 // Wall-clock bound per scan root, matching the previous `execFileSync` timeout. A scan root like
 // `~` can hold millions of entries within four levels; a partial result beats a hung process.
 const SCAN_TIMEOUT_MS = 30_000;
+// A cached scan older than this is redone, so a clone made since then is found (#2181).
+const CACHE_MAX_AGE_MS = 24 * 60 * 60 * 1000;
 
 interface PendingDirectory {
   directory: string;
@@ -156,6 +159,13 @@ export function scanForRepos(scanPaths: string[]): Record<string, LocalRepoInfo>
   return repos;
 }
 
+/** True when a cached scan covered exactly these folders and is recent (#2181). */
+function isCacheCurrent(cache: LocalRepoCache, scanPaths: string[]): boolean {
+  // A date in the future (clock change) or one that does not parse is not recent.
+  const age = Date.now() - Date.parse(cache.cachedAt);
+  return age >= 0 && age < CACHE_MAX_AGE_MS && JSON.stringify(cache.scanPaths) === JSON.stringify(scanPaths);
+}
+
 // eslint-disable-next-line @typescript-eslint/require-await -- async keeps the Promise-returning contract callers rely on; the body has no await yet
 export async function runLocalRepos(options: LocalReposOptions): Promise<LocalReposOutput> {
   const stateManager = getStateManager();
@@ -165,10 +175,10 @@ export async function runLocalRepos(options: LocalReposOptions): Promise<LocalRe
     getMachineScanPaths(state.config.localRepoScanPaths)?.paths ??
     DEFAULT_SCAN_PATHS.filter((p) => fs.existsSync(p));
 
-  // Use cached data unless --scan is specified
+  // Use a current cache unless --scan is specified
   // (this machine's cache: paths from another machine are never returned, #1950)
   const cache = options.scan ? undefined : getMachineRepoCache(state.localRepoCache);
-  if (cache) {
+  if (cache && isCacheCurrent(cache, scanPaths)) {
     return {
       repos: cache.repos,
       scanPaths: cache.scanPaths,
@@ -178,10 +188,13 @@ export async function runLocalRepos(options: LocalReposOptions): Promise<LocalRe
   }
 
   const repos = scanForRepos(scanPaths);
+  const cachedAt = new Date().toISOString();
+
+  // A one-off --paths scan must not replace the scan of the usual folders (#2181).
+  if (options.paths) return { repos, scanPaths, cachedAt, fromCache: false };
 
   // Cache the results for this machine, and drop the synced copy an older
   // client left in state: it is a regenerable cache and only bloats the Gist.
-  const cachedAt = new Date().toISOString();
   try {
     setMachineRepoCache({ repos, scanPaths, cachedAt });
     stateManager.clearSyncedLocalRepoCache();

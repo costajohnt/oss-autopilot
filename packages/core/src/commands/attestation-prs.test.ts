@@ -195,7 +195,7 @@ describe('runAttestationPRs', () => {
   it('names the cause when GitHub flags the results incomplete, or a later page fails', async () => {
     searchReturns([pr('acme/ui', 9)], { incomplete_results: true });
     const flagged = await runAttestationPRs();
-    expect(flagged.warning).toContain('partial: GitHub flagged the results incomplete.');
+    expect(flagged.warning).toContain('partial: GitHub returned incomplete results.');
 
     const firstPage = Array.from({ length: 100 }, (_, i) => pr('acme/ui', i + 1));
     mockSearch

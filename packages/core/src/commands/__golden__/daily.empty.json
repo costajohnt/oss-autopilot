@@ -23,7 +23,7 @@
     "criticalIssueCount": 0,
     "reason": "You have capacity"
   },
-  "summary": "No open PRs.",
+  "summary": "<github-content label=\"daily-summary\" source=\"daily-summary\">No open PRs.</github-content>",
   "briefSummary": "No open PRs",
   "actionableIssues": [],
   "attention": {

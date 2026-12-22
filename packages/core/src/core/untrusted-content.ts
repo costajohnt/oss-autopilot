@@ -26,7 +26,8 @@
  *  - `fetchPRCommentBundle` (core/pr-comments-fetcher.ts): bundle bodies
  *    feeding `guidelines fetch-corpus` (agent-only consumer).
  *  - `toDailyOutput` (commands/daily.ts): `commentedIssues[].lastResponseBody`
- *    / `userLastCommentBody` in the daily/startup JSON. The producer
+ *    / `userLastCommentBody` in the daily/startup JSON, and the rendered
+ *    `summary` as one fence (#2173). The producer
  *    (`issue-conversation.ts`) stays raw because the dashboard SPA and the
  *    CLI text renderers consume the same objects.
  *  - MCP-only surfaces (#1455): PR titles and branch-ref names via

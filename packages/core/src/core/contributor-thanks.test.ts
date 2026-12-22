@@ -207,7 +207,7 @@ describe('fetchMergedContributions', () => {
     const result = await fetchMergedContributions(octokit, USER);
     expect(result.contributions).toHaveLength(1);
     expect(result.warning).toBe(
-      'Search for PRs merged into your repos is partial: GitHub flagged the results incomplete. Some merged contributions may be missing this run.',
+      'Search for PRs merged into your repos is partial: GitHub returned incomplete results. Some merged contributions may be missing this run.',
     );
   });
 });

@@ -1308,10 +1308,32 @@ describe('fetchDashboardData', () => {
         ...makePRCountsResult(),
         searchedPRs: [{ url: 'https://github.com/new/r/pull/3', title: 'moved' }],
       });
+      mockGetOctokit.mockReturnValueOnce({
+        repos: { get: vi.fn().mockResolvedValue({ data: { full_name: 'new/r' } }) },
+      });
 
       await fetchDashboardData('test-token');
 
       expect(mockRenameRepo).toHaveBeenCalledWith('old/r', 'new/r');
+    });
+
+    it('reports a rename it could not confirm, and aborts on a rate limit (#2141)', async () => {
+      mockGetMergedPRs.mockReturnValue([
+        { url: 'https://github.com/old/r/pull/3', title: 'moved', mergedAt: '2026-01-01T00:00:00Z' },
+      ]);
+      mockFetchUserMergedPRCounts.mockResolvedValue({
+        ...makePRCountsResult(),
+        searchedPRs: [{ url: 'https://github.com/new/r/pull/3', title: 'moved' }],
+      });
+      const get = vi.fn().mockRejectedValue(new Error('API rate limit exceeded'));
+      mockGetOctokit.mockReturnValueOnce({ repos: { get } }).mockReturnValueOnce({ repos: { get } });
+
+      const { partialFailures } = await fetchDashboardData('test-token');
+      expect(partialFailures).toEqual(['check renamed repos']);
+      expect(mockRenameRepo).not.toHaveBeenCalled();
+
+      mockIsRateLimitOrAuthError.mockReturnValueOnce(true);
+      await expect(fetchDashboardData('test-token')).rejects.toThrow('rate limit');
     });
 
     it('still stores and serves the digest when the eviction throws', async () => {
@@ -1854,6 +1876,13 @@ describe('fetchDashboardData', () => {
   it('returns empty partialFailures when all sub-fetches succeed', async () => {
     const result = await fetchDashboardData('test-token');
     expect(result.partialFailures).toEqual([]);
+  });
+
+  it('says which PR checks failed and why, so a shortened list does not look complete (#2180)', async () => {
+    const error = 'API rate limit exceeded (GitHub rate limit resets at 2026-01-01T00:00:00.000Z)';
+    mockFetchUserOpenPRs.mockResolvedValue({ prs: [], failures: [{ error, prUrl: 'https://github.com/o/r/pull/1' }] });
+    const result = await fetchDashboardData('token');
+    expect(result.partialFailures).toEqual([`1 open PR(s) could not be checked and are missing: ${error}`]);
   });
 
   it('records the failing label in partialFailures when a sub-fetch degrades', async () => {

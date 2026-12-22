@@ -234,6 +234,23 @@ export default tseslint.config(
     ...tseslint.configs.disableTypeChecked,
   },
   {
+    // GitHub's search can answer 200 with a partial list (`incomplete_results`),
+    // and only searchAllPages checks for it (#2137).
+    files: ['packages/*/src/**/*.ts'],
+    ignores: ['**/*.test.ts'],
+    rules: {
+      'no-restricted-syntax': [
+        'error',
+        {
+          selector:
+            'CallExpression[callee.property.name="issuesAndPullRequests"]:not(CallExpression[callee.name="searchAllPages"] CallExpression)',
+          message:
+            'Call search.issuesAndPullRequests through searchAllPages (core/pagination.ts), which reports partial results.',
+        },
+      ],
+    },
+  },
+  {
     // The domain layer is clean of no-unsafe-*; keep it that way (#1944).
     files: ['packages/core/src/core/**/*.ts'],
     ignores: ['**/*.test.ts'],

@@ -5,7 +5,7 @@ When OSS Autopilot vets an issue it reads the repository's `CONTRIBUTING.md`, it
 A ban read from the docs can be a misreading, so until you review it:
 
 - `search` still shows the repo, and lists it in `policyBannedRepos`.
-- `pr-preflight` warns, and `pr-create` goes on only with `--accept repo-policy:unreviewed-ban`. Accepting another policy warning (`repo-policy:warn`) does not cover it.
+- `pr-preflight` warns, and `pr-create` goes on only with `--accept repo-policy:unreviewed-ban`. Accepting another policy warning (such as `repo-policy:cla`) does not cover it.
 
 A ban you confirmed with `policy set`, or a repo in `aiPolicyBlocklist`, is final: `search` leaves the repo out and `pr-preflight` fails.
 

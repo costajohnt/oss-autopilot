@@ -759,6 +759,8 @@ export const OvernightRecordSchema = z
     prepareCount: z.number().int().nonnegative(),
     judgmentCount: z.number().int().nonnegative(),
     prepared: z.array(OvernightPreparedSchema).default([]),
+    /** Branches of an earlier run this one dropped or could not check (#2177); a same-date re-run repeats them. */
+    carryNotices: z.array(z.string()).optional(),
     /** The one curated-list issue picked for implementation this run, if any (#1715). */
     implementUrl: z.string().optional(),
     implementAttempts: z.array(OvernightImplementAttemptSchema).optional(),
@@ -1002,7 +1004,7 @@ export const AgentStateSchema = z
 
     /**
      * PRs the tool opened in the last 24 hours (#1911), recorded by
-     * `work release --pr <url>` right after `gh pr create`, so the pacing
+     * `pr-create` (and `work release --pr <url>`), so the pacing
      * caps count a PR before the next `daily` picks it up. Pruned to the
      * window on every write. Optional; the root schema is passthrough, so an
      * older client keeps the list when it saves.

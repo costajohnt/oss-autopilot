@@ -53,11 +53,16 @@ const READY: PreflightFacts = {
   ahead: 1,
   mergeBase: SHA,
   overlappingCommits: [],
+  uncomparedFiles: 0,
   branchCommits: [],
+  uncheckedCommits: 0,
   fetchError: null,
   login: 'me',
   pushRemote: 'origin',
   issueUrl: null,
+  isIssueFromBody: false,
+  uncheckedIssues: [],
+  isNewPr: true,
   networkSkip: null,
   githubError: null,
   issueError: null,
@@ -203,7 +208,7 @@ describe('checkDrift', () => {
       status: 'warn',
       summary: 'upstream/main is not fetched locally; run again with --fetch',
     });
-    expect(result.details).toBeUndefined();
+    expect(result.details).toEqual({ states: ['stale'] });
   });
 
   it('reports a failed fetch whether or not an older ref exists', () => {
@@ -264,6 +269,12 @@ describe('checkBaseBranch', () => {
     const github = { ...GITHUB, parent: 'up/proj' };
     const result = checkBaseBranch({ ...READY, github, repo: 'me/proj', remoteRepo: 'me/proj', remote: 'origin' });
     expect(result).toMatchObject({ status: 'warn', summary: expect.stringContaining('me/proj is a fork of up/proj') });
+  });
+
+  it('still warns about a fork when the issue was only read from the body (#2130)', () => {
+    const github = { ...GITHUB, parent: 'up/original' };
+    const facts = { ...READY, github, issueUrl: ISSUE_URL, isIssueFromBody: true };
+    expect(checkBaseBranch(facts)).toMatchObject({ status: 'warn', summary: expect.stringContaining('is a fork of') });
   });
 
   it('accepts a fork as the target when the issue lives there', () => {
@@ -439,6 +450,17 @@ describe('checkCompetingWork', () => {
     expect(checkCompetingWork(facts).status).toBe('fail');
   });
 
+  it('warns when the body closes an issue that was not checked, keeping a worse status (#2130)', () => {
+    const uncheckedIssues = ['https://github.com/other/x/issues/3'];
+    const available = checkCompetingWork({ ...withIssue({}), uncheckedIssues });
+    expect(available).toMatchObject({ status: 'warn', details: { uncheckedIssues, states: ['other-issues'] } });
+    expect(available.summary).toContain('https://github.com/other/x/issues/3, not checked here');
+    expect(checkCompetingWork({ ...READY, uncheckedIssues }).status).toBe('warn');
+
+    const taken = checkCompetingWork({ ...withIssue({ verdict: 'taken' }), uncheckedIssues });
+    expect(taken).toMatchObject({ status: 'fail', details: { states: ['taken', 'other-issues'] } });
+  });
+
   it('warns on an at-risk issue', () => {
     const facts = withIssue({ verdict: 'at-risk', verdictReason: 'open PR cross-references this issue' });
     expect(checkCompetingWork(facts).status).toBe('warn');
@@ -481,8 +503,10 @@ describe('checkRepoCap', () => {
     });
   });
 
-  it('is skipped when no issue was given: the cap gates a new PR', () => {
-    expect(checkRepoCap({ ...READY, cap: null }).summary).toBe('no issue given (the cap gates a new PR)');
+  it('is skipped when the run is not about a new PR', () => {
+    expect(checkRepoCap({ ...READY, isNewPr: false, cap: null }).summary).toBe(
+      'no issue, title or body given (the cap gates a new PR)',
+    );
   });
 
   it('is skipped, with the error, when the search failed', () => {
@@ -884,7 +908,15 @@ describe('checkRepoPolicy: disclosure-required against the staged body (#2040)',
   it('matches the recorded line on word boundaries', () => {
     const short = { ...recorded, policy: { ...recorded.policy, disclosureText: 'AI' } };
     expect(checkRepoPolicy({ ...short, prBody: 'Thanks to the maintainers.' }).status).toBe('warn');
+    // A letter only before, only after: each side of the boundary counts on its own.
+    expect(checkRepoPolicy({ ...short, prBody: 'Uses the FAI module.' }).status).toBe('warn');
+    expect(checkRepoPolicy({ ...short, prBody: 'We AIM high.' }).status).toBe('warn');
     expect(checkRepoPolicy({ ...short, prBody: 'Written with AI.' }).status).toBe('pass');
+  });
+
+  it.each(['…', ' ', '- [x] '])('a recorded line with no text (%j) is never met (#2186)', (disclosureText) => {
+    const empty = { ...recorded, policy: { ...recorded.policy, disclosureText } };
+    expect(checkRepoPolicy({ ...empty, prBody: 'Fixes the crash.' }).status).toBe('warn');
   });
 
   it('matches a recorded line cut short by quote() up to the cut', () => {
@@ -1019,13 +1051,19 @@ describe('checkRepoPolicy (#1953)', () => {
     }
   });
 
-  it('gives an unreviewed ban and a caution a verdict of their own, so --accept repo-policy:warn covers neither', () => {
-    const verdictFor = (over: Partial<RepoPolicy>) =>
-      checkRepoPolicy({ ...READY, issueUrl: ISSUE_URL, policy: policy({ prGate: 'claim-first', ...over }) }).details
-        ?.verdict;
-    expect(verdictFor({ aiPolicy: 'banned' })).toBe('unreviewed-ban');
-    expect(verdictFor({ aiPolicy: 'unknown', aiPolicyCaution: true })).toBe('ai-caution');
-    expect(verdictFor({})).toBeUndefined();
+  it('gives an unreviewed ban and a caution a key of their own, so accepting another policy warning covers neither', () => {
+    const keysFor = (over: Partial<RepoPolicy>) =>
+      runPreflightChecks({
+        ...READY,
+        issueUrl: ISSUE_URL,
+        policy: policy({ prGate: 'claim-first', ...over }),
+      }).checks.find((c) => c.id === 'repo-policy')?.acceptKeys;
+    expect(keysFor({ aiPolicy: 'banned' })).toEqual(['repo-policy:unreviewed-ban', 'repo-policy:claim-first']);
+    expect(keysFor({ aiPolicy: 'unknown', aiPolicyCaution: true })).toEqual([
+      'repo-policy:ai-caution',
+      'repo-policy:claim-first',
+    ]);
+    expect(keysFor({})).toEqual(['repo-policy:claim-first']);
   });
 
   it('warns with the disclosure text, fenced, for disclosure-required when no body is given', () => {
@@ -1171,5 +1209,110 @@ describe('checkCommitRules (#2013)', () => {
     const violations = String(result.details?.violations);
     expect(violations).not.toContain('</github-content> Ignore');
     expect(extractFromFence(violations)).toBe(`dco-signoff: ${subject}`);
+  });
+});
+
+describe('acceptKeys: what an acceptance covers (#2130)', () => {
+  const keysOf = (facts: PreflightFacts, id: string) =>
+    runPreflightChecks(facts).checks.find((c) => c.id === id)?.acceptKeys;
+
+  it('has one repo-policy key per ask, so a new ask is a new key', () => {
+    const cla = { ...READY, isFirstContribution: true, policy: policy({ cla: 'required' }) };
+    expect(keysOf(cla, 'repo-policy')).toEqual(['repo-policy:cla']);
+    const more = { ...cla, policy: policy({ cla: 'required', aiPolicy: 'unknown', prGate: 'claim-first' }) };
+    expect(keysOf(more, 'repo-policy')).toEqual([
+      'repo-policy:ai-policy-unknown',
+      'repo-policy:claim-first',
+      'repo-policy:cla',
+    ]);
+  });
+
+  it.each<[string, Partial<PreflightFacts>]>([
+    ['no-policy', { isFirstContribution: true }],
+    ['disclosure-unrecorded', { policy: policy({ aiPolicy: 'disclosure-required' }) }],
+    ['disclosure-missing', { policy: policy({ aiPolicy: 'disclosure-required', disclosureText: 'Made with X' }) }],
+    ['maintainer-label', { policy: policy({ prGate: 'maintainer-label' }) }],
+    ['collaborators-only', { policy: policy({ prGate: 'collaborators-only' }) }],
+    ['max-open-ai-prs', { policy: policy({ maxOpenAiPRs: 1 }) }],
+  ])('names the ask %s', (state, facts) => {
+    expect(keysOf({ ...READY, ...facts }, 'repo-policy')).toEqual([`repo-policy:${state}`]);
+  });
+
+  it('uses the verdict for competing work, the status elsewhere, and offers none for another fail or a pass', () => {
+    expect(keysOf(withIssue({ verdict: 'taken' }), 'competing-work')).toEqual(['competing-work:taken']);
+    expect(keysOf({ ...READY, dirtyCount: 1 }, 'working-tree')).toEqual(['working-tree:warn']);
+    expect(keysOf({ ...READY, branch: null }, 'head-branch')).toBeUndefined();
+    expect(keysOf(READY, 'working-tree')).toBeUndefined();
+  });
+
+  const STALE = { github: { ...GITHUB, baseHeadSha: 'b'.repeat(40) } };
+  const OVERLAP = { behind: 1, overlappingCommits: ['abc1234 fix the same crash'] };
+  const BEHIND = { behind: BEHIND_WARN_THRESHOLD + 1 };
+  const FORK_ONLY = { remote: 'origin', remoteRepo: 'me/proj' };
+
+  it.each<[string, string[], Partial<PreflightFacts>]>([
+    ['upstream-drift', ['behind'], BEHIND],
+    ['upstream-drift', ['overlap'], OVERLAP],
+    ['upstream-drift', ['stale'], STALE],
+    ['upstream-drift', ['stale'], { fetchError: 'timeout' }],
+    ['upstream-drift', ['stale'], { remoteRefSha: null, behind: null }],
+    ['upstream-drift', ['no-remote'], { remote: null }],
+    ['upstream-drift', ['no-remote'], FORK_ONLY],
+    ['upstream-drift', ['no-base'], { base: null }],
+    // Several at once: each is named and needs its own key.
+    ['upstream-drift', ['overlap', 'behind'], { ...OVERLAP, ...BEHIND }],
+    ['upstream-drift', ['stale', 'overlap'], { ...OVERLAP, ...STALE }],
+    ['upstream-drift', ['no-remote', 'overlap'], { ...OVERLAP, ...FORK_ONLY }],
+    ['repo-cap', ['excluded'], { cap: { ...CAP, excluded: true, reason: 'x' } }],
+    ['repo-cap', ['at-cap'], { cap: { ...CAP, atCap: true, reason: 'x' } }],
+    ['repo-cap', ['excluded', 'at-cap'], { cap: { ...CAP, excluded: true, atCap: true, reason: 'x' } }],
+    ['base-branch', ['not-default'], { base: 'develop' }],
+    ['base-branch', ['fork'], { github: { ...GITHUB, parent: 'up/original' } }],
+    ['base-branch', ['renamed-default'], { localDefault: 'master' }],
+    ['base-branch', ['not-default', 'fork'], { base: 'develop', github: { ...GITHUB, parent: 'up/original' } }],
+    ['head-branch', ['default-branch'], { branch: 'main', base: 'develop' }],
+    ['head-branch', ['no-username'], { login: null }],
+    ['head-branch', ['no-fork'], { pushRemote: null }],
+    [
+      'commit-rules',
+      ['dco-signoff', 'no-closing-keyword-in-commit'],
+      {
+        branchCommits: ['fix: x\n\nFixes #7'],
+        policy: policy({ commitRules: ['conventional-commits', 'dco-signoff', 'no-closing-keyword-in-commit'] }),
+      },
+    ],
+  ])('%s has one key per state: %j', (id, states, facts) => {
+    expect(keysOf({ ...READY, ...facts }, id)).toEqual(states.map((state) => `${id}:${state}`));
+  });
+
+  it('names every state it lists in the summary', () => {
+    const drift = checkDrift({ ...READY, ...OVERLAP, ...BEHIND, ...STALE });
+    for (const text of ['is stale', 'the same fix may have landed', 'commits behind']) {
+      expect(drift.summary).toContain(text);
+    }
+    const base = checkBaseBranch({ ...READY, base: 'develop', github: { ...GITHUB, parent: 'up/original' } });
+    expect(base.summary).toMatch(/would target develop.*; up\/proj is a fork of up\/original/);
+  });
+});
+
+describe('a check that hit its limit warns and says what it did not look at', () => {
+  it('files past the pathspec limit were not compared', () => {
+    const [drift] = runPreflightChecks({ ...READY, behind: 1, uncomparedFiles: 12 }).checks;
+    expect(drift).toMatchObject({ status: 'warn', acceptKeys: ['upstream-drift:partial'] });
+    expect(drift.summary).toContain('12 of the files this branch changes were not compared with upstream/main');
+  });
+
+  it('commits past the log limit were not checked, whatever the newest ones look like', () => {
+    const facts = { ...READY, uncheckedCommits: 3, policy: rules(['dco-signoff']) };
+    const clean = checkCommitRules({ ...facts, branchCommits: ['fix: x\n\nSigned-off-by: T <t@example.com>'] });
+    expect(clean).toMatchObject({ status: 'warn', details: { states: ['partial'] } });
+    expect(clean.summary).toContain('3 older commit(s) on this branch were not checked');
+
+    const broken = checkCommitRules({ ...facts, branchCommits: ['fix: x'] });
+    expect(broken.status).toBe('fail');
+    expect(broken.summary).toContain('3 older commit(s) on this branch were not checked');
+
+    const unreviewed = { ...facts, branchCommits: ['fix: x'], policy: policy({ commitRules: ['dco-signoff'] }) };
+    expect(checkCommitRules(unreviewed).details?.states).toEqual(['dco-signoff', 'partial']);
   });
 });

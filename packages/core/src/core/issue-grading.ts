@@ -7,15 +7,20 @@
  * The score is on a 1-10 scale. Each signal lands in one of four bands —
  * 10 / 7 / 4 / 1 (best→worst) — graded independently; the overall score is
  * the worst of the three, and drops one band if any signal is unknown
- * (missing data is treated as a risk, not ignored). This matches the policy
- * previously described as prose in agents/issue-scout.md.
+ * (missing data is treated as a risk, not ignored). Response time is the
+ * exception: oss-scout never measures it and our own history needs three PRs
+ * in the repo, so its absence says nothing about the repo and costs nothing
+ * (#2170).
  */
 
 import type { ProjectHealth } from '@oss-scout/core';
 
 export interface GradeSignals {
-  /** Average maintainer response time in days; null if unknown. */
-  avgResponseDays: number | null;
+  /**
+   * Average maintainer response time in days; null if unknown, undefined when
+   * no source measures it (then it is left out of the grade).
+   */
+  avgResponseDays: number | null | undefined;
   /** Fraction of recent PRs that merged (0–1); null if unknown. */
   mergeRate: number | null;
   /** Days since the most recent commit on the default branch; null if unknown. */
@@ -118,8 +123,10 @@ function gradeActivity(daysSinceLastCommit: number): SignalScore {
  *   is a hardcoded `0` placeholder (it doesn't yet make the additional API
  *   calls needed to compute a real value). We therefore prefer
  *   `repoScore.avgResponseDays`, which autopilot derives from its own PR
- *   tracking, and fall back to `null` (unknown) if neither source has a
- *   usable value.
+ *   tracking. Without one, the placeholder means "not measured" (`undefined`),
+ *   not "unknown": it is the same for every repo, so it must not lower the
+ *   grade (#2170). `null` (unknown) is left for a failed health check or a
+ *   garbage value.
  * - `mergeRate` — derived from repoScore counts. Requires a non-empty PR
  *   history; `0/0` is `null`, not `0`.
  * - `daysSinceLastCommit` — taken from scout's `projectHealth`, but only
@@ -149,9 +156,11 @@ export function deriveGradeSignals(params: {
   const { projectHealth, repoScore } = params;
   const healthTrusted = !projectHealth.checkFailed;
 
-  const avgResponseDays =
-    sanitize(repoScore?.avgResponseDays, 0, Number.MAX_SAFE_INTEGER) ??
-    (healthTrusted ? sanitize(projectHealth.avgIssueResponseDays, 0.001, Number.MAX_SAFE_INTEGER) : null);
+  let avgResponseDays: number | null | undefined = sanitize(repoScore?.avgResponseDays, 0, Number.MAX_SAFE_INTEGER);
+  if (avgResponseDays === null && healthTrusted) {
+    const fromScout = projectHealth.avgIssueResponseDays;
+    avgResponseDays = fromScout === 0 ? undefined : sanitize(fromScout, 0, Number.MAX_SAFE_INTEGER);
+  }
 
   const daysSinceLastCommit = healthTrusted
     ? sanitize(projectHealth.daysSinceLastCommit, 0, Number.MAX_SAFE_INTEGER)
@@ -233,9 +242,11 @@ export function computeSuccessGrade(signals: GradeSignals): GradeResult {
   const graded: SignalScore[] = [];
   const unknowns: string[] = [];
 
-  const resp = sanitize(signals.avgResponseDays, 0, Number.MAX_SAFE_INTEGER);
-  if (resp === null) unknowns.push('maintainer responsiveness');
-  else graded.push(gradeResponsiveness(resp));
+  if (signals.avgResponseDays !== undefined) {
+    const resp = sanitize(signals.avgResponseDays, 0, Number.MAX_SAFE_INTEGER);
+    if (resp === null) unknowns.push('maintainer responsiveness');
+    else graded.push(gradeResponsiveness(resp));
+  }
 
   const mr = sanitize(signals.mergeRate, 0, 1);
   if (mr === null) unknowns.push('merge rate');
@@ -256,6 +267,7 @@ export function computeSuccessGrade(signals: GradeSignals): GradeResult {
 
   const reasonParts = [worstKnown.detail];
   if (unknowns.length > 0) reasonParts.push(`unknown ${unknowns.join(', ')}`);
+  if (signals.avgResponseDays === undefined) reasonParts.push('response time not measured');
 
   return { score: finalScore, reason: reasonParts.join(', ') };
 }
