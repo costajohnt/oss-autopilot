@@ -30,6 +30,8 @@ export interface DashboardData {
   monthlyClosed: Record<string, number>;
   activePRs: FetchedPR[];
   shelvedPRUrls: string[];
+  /** The shelved PRs the dormant rule shelves on its own; clearing a manual shelve leaves them shelved (#2151). */
+  dormantShelvedPRUrls?: string[];
   recentlyMergedPRs: MergedPR[];
   recentlyClosedPRs: ClosedPR[];
   autoUnshelvedPRs: ShelvedPRRef[];
@@ -41,6 +43,8 @@ export interface DashboardData {
   // DashboardJsonData in @oss-autopilot/core/commands. Closes #1208 M6.
   repoMetadata: Record<string, RepoMetadataEntry>;
   vettedIssues?: ParseIssueListOutput | null;
+  /** ISO timestamp of the digest behind this payload: the age of the data, not of the response (#2150). */
+  lastUpdated?: string;
   /**
    * Labels of non-critical sub-fetches that degraded to empty fallbacks
    * on the last refresh. Non-empty → UI should warn the user that slices

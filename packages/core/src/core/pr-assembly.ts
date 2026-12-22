@@ -49,6 +49,8 @@ export interface AssemblyReview {
   id?: number;
   /** The head commit the review was submitted against. */
   commit_id?: string | null;
+  /** GraphQL `authorCanPushToRepository`; unset when it could not be read (#2192). */
+  author_can_push?: boolean | null;
 }
 
 /**
@@ -313,6 +315,7 @@ export async function assembleFetchedPR(
       authorApprovalDate: getStandingApprovalDate(reviews, c.author),
     })),
     hasActionableCIFailure,
+    hasSignoffFailure: classifiedChecks.some((c) => c.hint !== undefined),
   });
 
   const pr: FetchedPR = {

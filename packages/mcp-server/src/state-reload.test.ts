@@ -64,6 +64,8 @@ const {
     mockStateManager: {
       getState: vi.fn(),
       isGistMode: vi.fn(),
+      isGistDegraded: vi.fn(),
+      needsGistBootstrap: vi.fn(),
       reloadIfChanged: vi.fn(),
       refreshFromGist: vi.fn(),
       runMutation: (fn: () => Promise<unknown>) => fn(),
@@ -124,6 +126,9 @@ vi.mock('@oss-autopilot/core', () => ({
   getGitHubTokenAsync: mockGetGitHubTokenAsync,
   ensureGistPersistence: mockEnsureGistPersistence,
   unknownPersistenceModeWarning: () => null,
+  renderGistWarning: (cause: unknown) => `Gist warning: ${String(cause)}`,
+  peekStateNotices: () => [],
+  takeStateNotices: () => [],
   getSetupKeys: () => ['username'],
   getConfigKeys: () => ['username'],
   getKeyTrust: () => 'preference',
@@ -162,6 +167,8 @@ describe('per-tool-call state reload + concurrency retry (#1439)', () => {
     mockRunMove.mockReset();
     mockStateManager.getState.mockReset().mockReturnValue({ lastDigest: { openPRs: [], shelvedPRs: [] } });
     mockStateManager.isGistMode.mockReset().mockReturnValue(false);
+    mockStateManager.isGistDegraded.mockReset().mockReturnValue(false);
+    mockStateManager.needsGistBootstrap.mockReset().mockReturnValue(false);
     mockStateManager.reloadIfChanged.mockReset().mockReturnValue(false);
     mockStateManager.refreshFromGist.mockReset().mockResolvedValue(false);
     client = await freshClient();
@@ -339,6 +346,70 @@ describe('per-tool-call state reload + concurrency retry (#1439)', () => {
     expect(result.isError).toBe(true);
     expect((result.content as Array<{ text: string }>)[0].text).toContain('update this client');
     expect(mockRunStatus).not.toHaveBeenCalled();
+  });
+
+  describe('when the reload finds that Gist init no longer holds', () => {
+    const move = () => client.callTool({ name: 'move', arguments: { prUrl: PR_URL, target: 'shelved' } });
+    const payloadOf = (result: Awaited<ReturnType<typeof move>>) =>
+      JSON.parse((result.content as Array<{ text: string }>)[0].text) as Record<string, unknown>;
+    /** How many inits had run when each body started. */
+    let initsAtBody: number[];
+
+    beforeEach(async () => {
+      initsAtBody = [];
+      mockRunMove.mockImplementation(async () => {
+        initsAtBody.push(mockEnsureGistPersistence.mock.calls.length);
+        return { url: PR_URL };
+      });
+      await move();
+    });
+
+    /** Another process moved state.json away: the reload lands on the offline copy. */
+    function joinedElsewhere(): void {
+      mockStateManager.reloadIfChanged.mockReturnValueOnce(true);
+      mockStateManager.isGistDegraded.mockReturnValueOnce(true);
+    }
+
+    it('connects to a Gist another process joined before the body runs, not on the next call', async () => {
+      joinedElsewhere();
+      mockEnsureGistPersistence.mockResolvedValue('gist');
+      expect(payloadOf(await move())).toEqual({ url: PR_URL });
+      expect(initsAtBody).toEqual([1, 2]);
+    });
+
+    it('warns in that very response when it cannot connect', async () => {
+      joinedElsewhere();
+      mockEnsureGistPersistence.mockResolvedValue('no-token');
+      expect(payloadOf(await move()).gistInitWarning).toMatch(/no-token/);
+    });
+
+    it('does the same for the reload after a conflict', async () => {
+      mockStateManager.reloadIfChanged.mockReturnValueOnce(false).mockReturnValueOnce(true);
+      mockStateManager.isGistDegraded.mockReturnValueOnce(true);
+      mockRunMove.mockRejectedValueOnce(new MockConcurrencyError('switched to Gist sync'));
+      mockEnsureGistPersistence.mockResolvedValue('gist');
+      expect(payloadOf(await move())).toEqual({ url: PR_URL });
+      expect(initsAtBody).toEqual([1, 2]);
+    });
+
+    it('bootstraps again when the Gist was deleted', async () => {
+      mockStateManager.isGistMode.mockReturnValue(true);
+      mockStateManager.needsGistBootstrap.mockReturnValueOnce(true);
+      mockEnsureGistPersistence.mockResolvedValue('gist');
+      expect(payloadOf(await move())).toEqual({ url: PR_URL });
+      expect(initsAtBody).toEqual([1, 2]);
+    });
+
+    it('does not try twice in one call when init itself was degraded', async () => {
+      joinedElsewhere();
+      mockEnsureGistPersistence.mockResolvedValue('degraded');
+      await move();
+      expect(mockEnsureGistPersistence).toHaveBeenCalledTimes(2);
+      mockStateManager.isGistMode.mockReturnValue(true);
+      mockStateManager.needsGistBootstrap.mockReturnValue(true);
+      await move();
+      expect(mockEnsureGistPersistence).toHaveBeenCalledTimes(3);
+    });
   });
 
   it('a state lock timeout is not retried: a reload cannot free the lock', async () => {

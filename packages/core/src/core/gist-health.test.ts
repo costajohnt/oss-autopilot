@@ -72,6 +72,7 @@ describe('StateManager.getGistHealth() truth table (#1444)', () => {
       {
         refreshFromGist: async () => ({ status: 'error' as const, error: new Error('boom') }),
         lastRefreshError: new Error('boom'),
+        getGistId: () => 'g1',
       },
       true,
     );

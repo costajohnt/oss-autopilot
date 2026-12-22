@@ -98,6 +98,7 @@ vi.mock('../core/index.js', async (importOriginal) => {
   return {
     getStateManager: vi.fn(() => mockStateManager),
     getGitHubToken: vi.fn(() => null),
+    refetchGitHubToken: vi.fn(async () => null),
     getDataDir: vi.fn(() => pidTestDir),
     getCLIVersion: vi.fn(() => '0.44.6'),
     applyStatusOverrides: vi.fn((prs: unknown[]) => prs),
@@ -139,6 +140,7 @@ vi.mock('./dashboard-data.js', async (importActual) => {
     storedToMergedPRs: vi.fn(() => []),
     storedToClosedPRs: vi.fn(() => []),
     reconcileShelvePartition: actual.reconcileShelvePartition,
+    isDormantShelved: actual.isDormantShelved,
   };
 });
 
@@ -212,6 +214,16 @@ function makeDigest(overrides: Partial<DailyDigest> = {}): DailyDigest {
     },
     ...overrides,
   };
+}
+
+/** An Octokit-shaped error, as fetchDashboardData rethrows it. */
+function httpError(status: number, message: string): Error {
+  return Object.assign(new Error(message), { status });
+}
+
+/** An issue list with a passing score on every item: the count covers vetted items only (#2151). */
+function scored(content: string): string {
+  return content.replaceAll(/^- \[#.*$/gm, '$&\n  - Score 8/10');
 }
 
 // ── Mock IncomingMessage and ServerResponse ──────────────────────────
@@ -404,6 +416,20 @@ describe('dashboard-server', () => {
     const { res, result } = createMockRes();
     capturedHandler!(req, res);
     return result;
+  }
+
+  /** A refresh that works, which also clears a failure an earlier one left. */
+  async function refreshSuccessfully(): Promise<void> {
+    vi.mocked(getGitHubToken).mockReturnValue('test-token');
+    vi.mocked(fetchDashboardData).mockResolvedValue({
+      digest: makeDigest(),
+      commentedIssues: [],
+      allMergedPRs: [],
+      allClosedPRs: [],
+      partialFailures: [],
+    });
+    const result = await sendRequest('POST', '/api/refresh');
+    expect(result.statusCode).toBe(200);
   }
 
   // Shared monotonic clock for the gist-recovery tests (#1433 / #1443 / #1446).
@@ -733,6 +759,19 @@ describe('dashboard-server', () => {
       const data = buildDashboardJson(digest, state, []);
 
       expect(data.shelvedPRUrls).not.toContain(pr.url);
+    });
+
+    it('names the shelved PRs that clearing a manual shelve would leave shelved (#2151)', () => {
+      const manual = makeFetchedPR({ number: 1, repo: 'o/r', stalenessTier: 'active' });
+      const dormant = makeFetchedPR({ number: 2, repo: 'o/r', stalenessTier: 'dormant' });
+      const both = makeFetchedPR({ number: 3, repo: 'o/r', stalenessTier: 'dormant' });
+      const digest = makeDigest({ openPRs: [manual, dormant, both] });
+      const state = makeState({ config: { shelvedPRUrls: [manual.url, both.url] }, lastDigest: digest });
+
+      const data = buildDashboardJson(digest, state, []);
+
+      expect(data.shelvedPRUrls).toEqual([manual.url, dormant.url, both.url]);
+      expect(data.dormantShelvedPRUrls).toEqual([dormant.url, both.url]);
     });
 
     it('never display-shelves a critical PR, even when explicitly shelved (#1352)', () => {
@@ -1539,13 +1578,13 @@ describe('dashboard-server', () => {
           const result = await sendRequest('POST', '/api/refresh');
           expect(result.statusCode).toBe(200);
           const body = JSON.parse(result.body);
-          expect(body.partialFailures?.some((m: string) => m.includes('NOT merged'))).toBe(true);
+          expect(body.partialFailures?.some((m: string) => m.includes('other changes are not'))).toBe(true);
 
           // The next successful refresh retires the notice — it has now been
           // visible across the window.
           const second = await sendRequest('POST', '/api/refresh');
           const secondBody = JSON.parse(second.body);
-          expect(secondBody.partialFailures?.some((m: string) => m.includes('NOT merged'))).toBeFalsy();
+          expect(secondBody.partialFailures?.some((m: string) => m.includes('other changes are not'))).toBeFalsy();
         } finally {
           nowSpy.mockRestore();
           vi.mocked(getGitHubToken).mockReturnValue(null as never);
@@ -1762,6 +1801,22 @@ describe('dashboard-server', () => {
         // Restore the default cachedDigest for the rest of the file.
         await seedCachedDigest(makeDigest());
         mockStateManager.isGistMode.mockReturnValue(false);
+      }
+    });
+
+    it('adopts a newer digest a local daily run saved, and reports its age (#2149, #2150)', async () => {
+      await seedCachedDigest(makeDigest({ generatedAt: '2026-01-01T00:00:00Z' }));
+      try {
+        mockStateManager.getState.mockReturnValue(makeState({ lastDigest: otherMachineDigest() }));
+        mockStateManager.reloadIfChanged.mockReturnValueOnce(true);
+
+        const result = await sendRequest('GET', '/api/data');
+        const body = JSON.parse(result.body);
+
+        expect(body.recentlyMergedPRs.map((pr: { number: number }) => pr.number)).toEqual([777]);
+        expect(body.lastUpdated).toBe('2026-02-01T00:00:00Z');
+      } finally {
+        await seedCachedDigest(makeDigest());
       }
     });
 
@@ -2083,6 +2138,23 @@ describe('dashboard-server', () => {
       expect(result.headers['content-security-policy']).toContain("worker-src 'self' blob:");
     });
 
+    it('allows no external host in Content-Security-Policy (#2176)', async () => {
+      const result = await sendRequest('GET', '/api/data');
+      expect(result.headers['content-security-policy']).not.toMatch(/https?:/);
+    });
+
+    it.each(['/', '/assets/index-abc123.js'])('sends the security headers with static file %s (#2187)', async (url) => {
+      const result = await sendRequest('GET', url);
+      expect(result.statusCode).toBe(200);
+      expect(result.headers['content-security-policy']).toContain("default-src 'self'");
+      expect(result.headers['x-frame-options']).toBe('DENY');
+    });
+
+    it('marks API responses no-store (#2187)', async () => {
+      const result = await sendRequest('GET', '/api/data');
+      expect(result.headers['cache-control']).toBe('no-store');
+    });
+
     it('should set Referrer-Policy to strict-origin-when-cross-origin', async () => {
       const result = await sendRequest('GET', '/api/data');
       expect(result.headers['referrer-policy']).toBe('strict-origin-when-cross-origin');
@@ -2328,6 +2400,44 @@ describe('dashboard-server', () => {
       expect(typeof data.error).toBe('string');
     });
 
+    it.each([
+      ['a rejected token', httpError(401, 'Bad credentials'), 401, 'AUTH_REQUIRED', /rejected the token/],
+      ['a rate limit', httpError(403, 'API rate limit exceeded'), 503, 'RATE_LIMITED', /rate limit/],
+    ])(
+      'names %s to the page and remembers it for the next load (#2150)',
+      async (_label, error, status, code, message) => {
+        vi.mocked(getGitHubToken).mockReturnValue('test-token');
+        vi.mocked(fetchDashboardData).mockRejectedValueOnce(error);
+
+        const failed = await sendRequest('POST', '/api/refresh');
+        expect(failed.statusCode).toBe(status);
+        expect(JSON.parse(failed.body)).toEqual({ code, error: expect.stringMatching(message) });
+
+        // Reloading the tab must not clear the warning.
+        const reloaded = await sendRequest('GET', '/api/data');
+        expect(reloaded.headers['x-dashboard-stale']).toBe('1');
+        expect(reloaded.headers['x-dashboard-stale-reason']).toMatch(message);
+
+        await refreshSuccessfully();
+        const recovered = await sendRequest('GET', '/api/data');
+        expect(recovered.headers['x-dashboard-stale']).toBeUndefined();
+      },
+    );
+
+    it('keeps the stale-reason header valid when the error text is not ASCII (#2150)', async () => {
+      // Node throws on a header character above U+00FF, which would turn every
+      // later GET /api/data into a 500. ConcurrencyError has a dash there.
+      vi.mocked(getGitHubToken).mockReturnValue('test-token');
+      vi.mocked(fetchDashboardData).mockRejectedValueOnce(new ConcurrencyError(1000, 2000));
+      const failed = await sendRequest('POST', '/api/refresh');
+      expect(failed.statusCode).toBe(409);
+
+      const reloaded = await sendRequest('GET', '/api/data');
+      expect(reloaded.headers['x-dashboard-stale-reason']).toMatch(/^refresh-failed: [\u{20}-\u{7E}]+$/u);
+
+      await refreshSuccessfully();
+    });
+
     it('answers 202 and refreshes in the background for Prefer: respond-async (#1927)', async () => {
       vi.mocked(getGitHubToken).mockReturnValue('test-token');
       vi.mocked(fetchDashboardData).mockRejectedValueOnce(new Error('GitHub API error'));
@@ -2344,7 +2454,7 @@ describe('dashboard-server', () => {
       await vi.waitFor(
         async () => {
           const data = await sendRequest('GET', '/api/data');
-          expect(data.headers['x-dashboard-stale-reason']).toContain('background-refresh-failed: GitHub API error');
+          expect(data.headers['x-dashboard-stale-reason']).toContain('refresh-failed: GitHub API error');
         },
         { timeout: 5000 },
       );
@@ -2591,7 +2701,7 @@ describe('dashboard-server', () => {
      * mtimes, which defeats the invalidation we are testing.
      */
     function writeIssueList(content: string, mtimeMs: number): void {
-      fs.writeFileSync(issueListPath, content);
+      fs.writeFileSync(issueListPath, scored(content));
       const seconds = mtimeMs / 1000;
       fs.utimesSync(issueListPath, seconds, seconds);
     }
@@ -2647,6 +2757,22 @@ describe('dashboard-server', () => {
       expect(JSON.parse(second.body).stats.availableIssues).toBe(1);
     });
 
+    it('counts only the items the Vetted Issues page shows: scored 6 or more (#2151)', async () => {
+      fs.writeFileSync(
+        issueListPath,
+        '## Pursue\n' +
+          '- [#1](https://github.com/o/r/issues/1) — Good\n  - Score 6/10\n' +
+          '- [#2](https://github.com/o/r/issues/2) — Weak\n  - Score 5/10\n' +
+          '- [#3](https://github.com/o/r/issues/3) — Not vetted yet\n',
+      );
+
+      const result = await sendRequest('GET', '/api/data');
+      const data = JSON.parse(result.body);
+
+      expect(data.vettedIssues.availableCount).toBe(3);
+      expect(data.stats.availableIssues).toBe(1);
+    });
+
     it('serves cached payload (same response shape) when the file is untouched', async () => {
       writeIssueList('## Pursue\n- [#1](https://github.com/o/r/issues/1) — Only issue\n', Date.now());
 
@@ -2687,7 +2813,9 @@ describe('dashboard-server', () => {
       const otherPath = path.join(otherDir, 'potential-issue-list.md');
       fs.writeFileSync(
         otherPath,
-        '## Pursue\n- [#3](https://github.com/o/r/issues/3) — A\n- [#4](https://github.com/o/r/issues/4) — B\n- [#5](https://github.com/o/r/issues/5) — C\n',
+        scored(
+          '## Pursue\n- [#3](https://github.com/o/r/issues/3) — A\n- [#4](https://github.com/o/r/issues/4) — B\n- [#5](https://github.com/o/r/issues/5) — C\n',
+        ),
       );
       mockStateManager.getState.mockReturnValue(
         makeState({

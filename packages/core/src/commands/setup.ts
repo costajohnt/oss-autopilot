@@ -13,15 +13,9 @@ import {
 } from '../core/index.js';
 import { ValidationError, assertAttended } from '../core/errors.js';
 import { MACHINE_PATH_KEYS, assertSafeMachinePath, setMachinePath, setMachineScanPaths } from '../core/local-config.js';
+import { runStateUnlink } from './state-cmd.js';
 import { validateGitHubUsername } from './validation.js';
-import {
-  PROJECT_CATEGORIES,
-  type AgentConfig,
-  type ProjectCategory,
-  ISSUE_SCOPES,
-  type IssueScope,
-  DIFF_TOOLS,
-} from '../core/types.js';
+import { PROJECT_CATEGORIES, type AgentConfig, ISSUE_SCOPES, DIFF_TOOLS } from '../core/types.js';
 
 const MODULE = 'setup';
 
@@ -36,10 +30,179 @@ function parsePositiveInt(value: string, settingName: string): number {
 
 function parseNonNegativeInt(value: string, settingName: string): number {
   const parsed = Number(value);
-  if (!Number.isInteger(parsed) || parsed < 0) {
+  // Number('') is 0, so an empty value would be stored as a real setting.
+  if (value.trim() === '' || !Number.isInteger(parsed) || parsed < 0) {
     throw new ValidationError(`Invalid value for ${settingName}: "${value}". Must be a non-negative integer.`);
   }
   return parsed;
+}
+
+/** The one parser for true/false settings (#2154): any other word is refused, never read as one of the two. */
+function parseBoolean(value: string, settingName: string): boolean {
+  if (value !== 'true' && value !== 'false') {
+    throw new ValidationError(`Invalid value for ${settingName}: "${value}". Must be "true" or "false".`);
+  }
+  return value === 'true';
+}
+
+function parseSquashByDefault(value: string): boolean | 'ask' {
+  if (value === 'ask') return 'ask';
+  if (value !== 'true' && value !== 'false') {
+    throw new ValidationError(`Invalid value for squashByDefault: "${value}". Must be "true", "false" or "ask".`);
+  }
+  return value === 'true';
+}
+
+/** Highest repo score (docs/repo-scores.md); a threshold above it would hide every repo. */
+const MAX_REPO_SCORE = 10;
+
+function parseRepoScoreThreshold(value: string): number {
+  const threshold = Number(value);
+  if (value.trim() === '' || !Number.isInteger(threshold) || threshold < 0 || threshold > MAX_REPO_SCORE) {
+    throw new ValidationError(
+      `Invalid value for minRepoScoreThreshold: "${value}". Must be an integer from 0 to ${MAX_REPO_SCORE}.`,
+    );
+  }
+  return threshold;
+}
+
+function parseDiffTool(value: string): string {
+  if (!(DIFF_TOOLS as readonly string[]).includes(value)) {
+    throw new ValidationError(`Invalid diffTool "${value}". Valid: ${DIFF_TOOLS.join(', ')}`);
+  }
+  return value;
+}
+
+/** Split a comma-separated value, without empty or repeated entries. An empty value is an empty list. */
+function parseList(value: string): string[] {
+  const entries = value.split(',').map((entry) => entry.trim());
+  return [...new Set(entries.filter(Boolean))];
+}
+
+function listForOutput(entries: readonly string[]): string {
+  return entries.length > 0 ? entries.join(', ') : '(empty)';
+}
+
+/** A list value with its invalid entries left out; `warnings` names them. */
+interface ParsedList {
+  valid: string[];
+  warnings: string[];
+}
+
+/** Refuse a value whose every entry is invalid: storing what is left would empty the list over a typo (#2182). */
+function requireValidEntry(key: string, parsed: ParsedList): ParsedList {
+  if (parsed.valid.length === 0 && parsed.warnings.length > 0) {
+    throw new ValidationError(`${key} was not changed: no valid entry. ${parsed.warnings.join(' ')}`);
+  }
+  return parsed;
+}
+
+/** Parse `projectCategories` or `scope`, whose entries come from a fixed set. */
+function parseChoices(key: 'projectCategories' | 'scope', value: string): ParsedList {
+  const choices: readonly string[] = key === 'scope' ? ISSUE_SCOPES : PROJECT_CATEGORIES;
+  const label = key === 'scope' ? 'issue scopes' : 'project categories';
+  const entries = parseList(value);
+  const invalid = entries.filter((entry) => !choices.includes(entry));
+  return requireValidEntry(key, {
+    valid: entries.filter((entry) => choices.includes(entry)),
+    warnings: invalid.length > 0 ? [`Unknown ${label}: ${invalid.join(', ')}. Valid: ${choices.join(', ')}`] : [],
+  });
+}
+
+/** Parse `preferredOrgs` or `untrackedOrgs` into lowercase org names. */
+function parseOrgs(key: string, value: string): ParsedList {
+  const valid = new Set<string>();
+  const warnings: string[] = [];
+  for (const org of parseList(value)) {
+    if (org.includes('/')) {
+      warnings.push(`"${org}" looks like a repo path. Use org name only (e.g., "vercel" not "vercel/next.js").`);
+    } else if (/^[\da-z](?:[\da-z-]*[\da-z])?$/i.test(org)) {
+      valid.add(org.toLowerCase());
+    } else {
+      warnings.push(`"${org}" is not a valid GitHub organization name. Skipping.`);
+    }
+  }
+  return requireValidEntry(key, { valid: [...valid], warnings });
+}
+
+/** `complete` only ever marks setup finished; anything else used to be ignored with a success. */
+function assertCompleteTrue(value: string): void {
+  if (value !== 'true') {
+    throw new ValidationError(`complete was not changed: "${value}" is not a value it accepts (expected true).`);
+  }
+}
+
+function parsePersistence(value: string): 'local' | 'gist' {
+  if (value !== 'local' && value !== 'gist') {
+    throw new ValidationError(`Invalid value for persistence: "${value}". Must be "local" or "gist".`);
+  }
+  return value;
+}
+
+/**
+ * Value checks run before any pair is applied. A key whose value can be
+ * refused belongs here, in {@link MACHINE_LOCAL_KEYS}, or in the safeguard
+ * and pacing checks of {@link prevalidateSettings}.
+ */
+const VALUE_CHECKS: Readonly<Record<string, (value: string, key: string) => unknown>> = {
+  username: (value) => validateGitHubUsername(value),
+  maxActivePRs: parseNonNegativeInt,
+  maxOpenPRsPerRepo: parseNonNegativeInt,
+  maxOpenPRsColdRepo: parseNonNegativeInt,
+  maxConcurrentImplementations: parseNonNegativeInt,
+  minStars: parseNonNegativeInt,
+  skipBroadWhenSufficientResults: parseNonNegativeInt,
+  dormantDays: parsePositiveInt,
+  approachingDays: parsePositiveInt,
+  maxIssueAgeDays: parsePositiveInt,
+  healthCheckFreshnessMinutes: parsePositiveInt,
+  reviewMaxPasses: parsePositiveInt,
+  persistence: parsePersistence,
+  complexIssues: parseComplexIssues,
+  autoExtractLearnings: parseBoolean,
+  autoFormatBeforePush: parseBoolean,
+  trustOwnRepoWrites: parseBoolean,
+  includeDocIssues: parseBoolean,
+  squashByDefault: parseSquashByDefault,
+  minRepoScoreThreshold: parseRepoScoreThreshold,
+  diffTool: parseDiffTool,
+  projectCategories: (value) => parseChoices('projectCategories', value),
+  scope: (value) => parseChoices('scope', value),
+  preferredOrgs: (value, key) => parseOrgs(key, value),
+  untrackedOrgs: (value, key) => parseOrgs(key, value),
+  complete: assertCompleteTrue,
+};
+
+/**
+ * Compare the two dormancy thresholds as they will be once `settings` are
+ * applied, whatever order the pairs come in. Both count days of silence, so
+ * an `approachingDays` at or above `dormantDays` never takes effect (#2182).
+ * Refused when `settings` sets it. When only `dormantDays` was lowered past
+ * the stored value the result is a warning, because the setup wizard sets the
+ * two one after the other.
+ */
+function checkDormancy(settings: readonly string[], config: Readonly<AgentConfig>): string | undefined {
+  const given = new Map(settings.map((setting) => [setting.split('=', 1)[0], setting.slice(setting.indexOf('=') + 1)]));
+  const dormantValue = given.get('dormantDays');
+  const approachingValue = given.get('approachingDays');
+  if (dormantValue === undefined && approachingValue === undefined) return undefined;
+
+  const dormant =
+    dormantValue === undefined ? config.dormantThresholdDays : parsePositiveInt(dormantValue, 'dormantDays');
+  const approaching =
+    approachingValue === undefined
+      ? config.approachingDormantDays
+      : parsePositiveInt(approachingValue, 'approachingDays');
+  if (approaching < dormant) return undefined;
+  if (approachingValue !== undefined) {
+    throw new ValidationError(
+      `Invalid value for approachingDays: "${approachingValue}". It counts days of inactivity, so it must be below dormantDays (${dormant}).`,
+    );
+  }
+  return (
+    `approachingDays (${approaching}) is not below dormantDays (${dormant}), so no PR will be flagged as ` +
+    'approaching dormant. Set approachingDays to a lower number.'
+  );
 }
 
 interface SetupOptions {
@@ -104,9 +267,9 @@ function parseComplexIssues(value: string): 'off' | 'warm' {
 const MACHINE_LOCAL_KEYS: ReadonlySet<string> = new Set([...MACHINE_PATH_KEYS, 'localRepoScanPaths']);
 
 /**
- * Refuse unknown keys, path values with a shell metacharacter (#1934), and
- * an unattended run shrinking aiPolicyBlocklist (#2036), before any pair is
- * applied.
+ * Refuse unknown keys, values a setting cannot store (#2154, #2182), path
+ * values with a shell metacharacter (#1934), and an unattended run shrinking
+ * aiPolicyBlocklist (#2036), before any pair is applied.
  */
 function prevalidateSettings(settings: string[], config: Readonly<AgentConfig>): void {
   const knownKeys = new Set(getSetupKeys());
@@ -121,6 +284,11 @@ function prevalidateSettings(settings: string[], config: Readonly<AgentConfig>):
     if (!knownKeys.has(key)) {
       throw new ValidationError(formatUnknownKeyError(key, 'setup'));
     }
+    // Without this, `--set languages` would read as `languages=` and clear the list.
+    if (!setting.includes('=')) {
+      throw new ValidationError(`Invalid setting "${setting}". Expected ${key}=<value>.`);
+    }
+    VALUE_CHECKS[key]?.(setting.slice(key.length + 1), key);
     if (MACHINE_LOCAL_KEYS.has(key)) {
       assertSafeMachinePath(key, setting.slice(key.length + 1));
     }
@@ -217,6 +385,38 @@ function applySafeguardList(
   results[key] = parsed.valid.length > 0 ? parsed.valid.join(', ') : '(empty)';
 }
 
+/** Whether `name` is a well-formed GitHub login, lower-case. */
+function isLogin(name: string): boolean {
+  return /^[\da-z](?:[\da-z-]*[\da-z])?$/.test(name);
+}
+
+/**
+ * Store the `botAccounts` logins (#2192), lower-case and without a leading
+ * `@`. Invalid ones are skipped with a warning; when every one is invalid the
+ * list is left as is (#1887).
+ */
+function applyBotAccounts(
+  stateManager: StateManager,
+  value: string,
+  results: Record<string, string>,
+  warnings: string[],
+): void {
+  const entries = value
+    .split(',')
+    .map((name) => name.trim().replace(/^@/, '').toLowerCase())
+    .filter(Boolean);
+  const accounts = [...new Set(entries.filter((name) => isLogin(name)))];
+  const invalid = entries.filter((name) => !isLogin(name));
+  if (invalid.length > 0) warnings.push(`Warning: Skipping invalid GitHub logins: ${invalid.join(', ')}`);
+  if (accounts.length === 0 && invalid.length > 0) {
+    warnings.push('Warning: All entries were invalid. botAccounts not updated.');
+    // No results entry: nothing was stored (#1887).
+    return;
+  }
+  stateManager.updateConfig({ botAccounts: accounts });
+  results.botAccounts = accounts.length > 0 ? accounts.join(', ') : '(empty)';
+}
+
 const PACING_KEYS = ['maxNewPrsPerDay', 'maxNewForksPerDay'] as const;
 type PacingKey = (typeof PACING_KEYS)[number];
 
@@ -282,18 +482,26 @@ export async function runSetup(options: SetupOptions): Promise<SetupOutput> {
     const results: Record<string, string> = {};
     const warnings: string[] = [];
 
-    // Pre-validate every key before mutating state. `stateManager.batch()` only
-    // defers the disk write — it does not snapshot in-memory state, so throwing
-    // mid-loop would leave earlier successful updates applied in memory (a real
-    // issue for long-running consumers like the MCP server and dashboard that
-    // share the StateManager singleton across requests).
+    // Pre-validate before mutating anything. `stateManager.batch()` undoes state
+    // changes when a later pair is refused (#2159), but not a path already
+    // written to this machine's local file.
     prevalidateSettings(options.set, config);
+    const isOnGist = config.persistence !== 'local' || stateManager.isGistMode();
+    let isUnlinking = false;
+    // Only the last pair of a repeated key: maybeCheckpoint runs the set again,
+    // and `cap=4 cap=2` would then refuse 4 against the 2 it stored itself.
+    const settings = [...new Map(options.set.map((setting) => [setting.split('=', 1)[0], setting])).values()];
 
     // Named so the Gist conflict path can re-apply the same settings on a
     // refreshed baseline (maybeCheckpoint below).
     const applySettings = (): void => {
       warnings.length = 0;
-      for (const setting of options.set!) {
+      // First, so a refusal applies nothing, also on a refreshed baseline.
+      const current = stateManager.getState().config;
+      prevalidateSettings(settings, current);
+      const dormancyWarning = checkDormancy(settings, current);
+      if (dormancyWarning) warnings.push(dormancyWarning);
+      for (const setting of settings) {
         const [key, ...valueParts] = setting.split('=');
         const value = valueParts.join('=');
 
@@ -303,6 +511,10 @@ export async function runSetup(options: SetupOptions): Promise<SetupOutput> {
         }
         if (isPacingKey(key)) {
           results[key] = applyPacingCap(stateManager, key, value);
+          continue;
+        }
+        if (key === 'botAccounts') {
+          applyBotAccounts(stateManager, value, results, warnings);
           continue;
         }
         switch (key) {
@@ -333,31 +545,23 @@ export async function runSetup(options: SetupOptions): Promise<SetupOutput> {
             results[key] = String(approaching);
             break;
           }
-          case 'languages': {
-            stateManager.updateConfig({ languages: value.split(',').map((l) => l.trim()) });
-            results[key] = value;
-            break;
-          }
-          case 'labels': {
-            stateManager.updateConfig({ labels: value.split(',').map((l) => l.trim()) });
-            results[key] = value;
+          case 'languages':
+          case 'labels':
+          case 'boostIssueTypes': {
+            // Free-form entries; an empty value clears the list.
+            const entries = parseList(value);
+            stateManager.updateConfig({ [key]: entries });
+            results[key] = listForOutput(entries);
             break;
           }
           case 'squashByDefault': {
-            if (value === 'ask') {
-              stateManager.updateConfig({ squashByDefault: 'ask' });
-              results[key] = 'ask';
-            } else {
-              stateManager.updateConfig({ squashByDefault: value !== 'false' });
-              results[key] = value === 'false' ? 'false' : 'true';
-            }
+            const squash = parseSquashByDefault(value);
+            stateManager.updateConfig({ squashByDefault: squash });
+            results[key] = String(squash);
             break;
           }
           case 'minStars': {
-            const stars = Number(value);
-            if (!Number.isInteger(stars) || stars < 0) {
-              throw new ValidationError(`Invalid value for minStars: "${value}". Must be a non-negative integer.`);
-            }
+            const stars = parseNonNegativeInt(value, key);
             stateManager.updateConfig({ minStars: stars });
             results[key] = String(stars);
             break;
@@ -369,52 +573,24 @@ export async function runSetup(options: SetupOptions): Promise<SetupOutput> {
             break;
           }
           case 'minRepoScoreThreshold': {
-            const threshold = Number(value);
-            if (!Number.isInteger(threshold) || threshold < 0) {
-              throw new ValidationError(
-                `Invalid value for minRepoScoreThreshold: "${value}". Must be a non-negative integer.`,
-              );
-            }
+            const threshold = parseRepoScoreThreshold(value);
             stateManager.updateConfig({ minRepoScoreThreshold: threshold });
             results[key] = String(threshold);
             break;
           }
-          case 'autoExtractLearnings': {
-            if (value !== 'true' && value !== 'false') {
-              throw new ValidationError(
-                `Invalid value for autoExtractLearnings: "${value}". Must be "true" or "false".`,
-              );
-            }
-            const enabled = value === 'true';
-            stateManager.updateConfig({ autoExtractLearnings: enabled });
-            results[key] = String(enabled);
-            break;
-          }
-          case 'autoFormatBeforePush': {
-            if (value !== 'true' && value !== 'false') {
-              throw new ValidationError(
-                `Invalid value for autoFormatBeforePush: "${value}". Must be "true" or "false".`,
-              );
-            }
-            const enabled = value === 'true';
-            stateManager.updateConfig({ autoFormatBeforePush: enabled });
-            results[key] = String(enabled);
-            warnings.push(retiredKeyWarning(key));
-            break;
-          }
-          case 'trustOwnRepoWrites': {
-            if (value !== 'true' && value !== 'false') {
-              throw new ValidationError(`Invalid value for trustOwnRepoWrites: "${value}". Must be "true" or "false".`);
-            }
-            const trusted = value === 'true';
-            stateManager.updateConfig({ trustOwnRepoWrites: trusted });
-            results[key] = String(trusted);
-            warnings.push(retiredKeyWarning(key));
-            break;
-          }
+          case 'autoExtractLearnings':
           case 'includeDocIssues': {
-            stateManager.updateConfig({ includeDocIssues: value === 'true' });
-            results[key] = value === 'true' ? 'true' : 'false';
+            const enabled = parseBoolean(value, key);
+            stateManager.updateConfig({ [key]: enabled });
+            results[key] = String(enabled);
+            break;
+          }
+          case 'autoFormatBeforePush':
+          case 'trustOwnRepoWrites': {
+            const enabled = parseBoolean(value, key);
+            stateManager.updateConfig({ [key]: enabled });
+            results[key] = String(enabled);
+            warnings.push(retiredKeyWarning(key));
             break;
           }
           case 'avoidRepos': {
@@ -447,96 +623,29 @@ export async function runSetup(options: SetupOptions): Promise<SetupOutput> {
             results[key] = dedupedRepos.length > 0 ? dedupedRepos.join(', ') : '(empty)';
             break;
           }
-          case 'boostIssueTypes': {
-            // Free-form issue labels (scout matches them case-insensitively);
-            // an empty value clears the list.
-            const types = [
-              ...new Set(
-                value
-                  .split(',')
-                  .map((t) => t.trim())
-                  .filter(Boolean),
-              ),
-            ];
-            stateManager.updateConfig({ boostIssueTypes: types });
-            results[key] = types.length > 0 ? types.join(', ') : '(empty)';
-            break;
-          }
-          case 'projectCategories': {
-            const categories = value
-              .split(',')
-              .map((c) => c.trim())
-              .filter(Boolean);
-            const validCategories: ProjectCategory[] = [];
-            const invalidCategories: string[] = [];
-            for (const cat of categories) {
-              if ((PROJECT_CATEGORIES as readonly string[]).includes(cat)) {
-                validCategories.push(cat as ProjectCategory);
-              } else {
-                invalidCategories.push(cat);
-              }
-            }
-            if (invalidCategories.length > 0) {
-              warnings.push(
-                `Unknown project categories: ${invalidCategories.join(', ')}. Valid: ${PROJECT_CATEGORIES.join(', ')}`,
-              );
-            }
-            const dedupedCategories = [...new Set(validCategories)];
-            stateManager.updateConfig({ projectCategories: dedupedCategories });
-            results[key] = dedupedCategories.length > 0 ? dedupedCategories.join(', ') : '(empty)';
-            break;
-          }
+          case 'projectCategories':
           case 'preferredOrgs':
           case 'untrackedOrgs': {
-            const orgs = value
-              .split(',')
-              .map((o) => o.trim())
-              .filter(Boolean);
-            const validOrgs: string[] = [];
-            for (const org of orgs) {
-              if (org.includes('/')) {
-                warnings.push(
-                  `"${org}" looks like a repo path. Use org name only (e.g., "vercel" not "vercel/next.js").`,
-                );
-              } else if (/^[\da-z](?:[\da-z-]*[\da-z])?$/i.test(org)) {
-                validOrgs.push(org.toLowerCase());
-              } else {
-                warnings.push(`"${org}" is not a valid GitHub organization name. Skipping.`);
-              }
-            }
-            const dedupedOrgs = [...new Set(validOrgs)];
-            stateManager.updateConfig({ [key]: dedupedOrgs });
-            results[key] = dedupedOrgs.length > 0 ? dedupedOrgs.join(', ') : '(empty)';
+            const parsed = key === 'projectCategories' ? parseChoices(key, value) : parseOrgs(key, value);
+            warnings.push(...parsed.warnings);
+            stateManager.updateConfig({ [key]: parsed.valid });
+            results[key] = listForOutput(parsed.valid);
             break;
           }
           case 'scope': {
-            const scopeValues = value
-              .split(',')
-              .map((s) => s.trim())
-              .filter(Boolean);
-            const validScopes: IssueScope[] = [];
-            const invalidScopes: string[] = [];
-            for (const s of scopeValues) {
-              if ((ISSUE_SCOPES as readonly string[]).includes(s)) {
-                validScopes.push(s as IssueScope);
-              } else {
-                invalidScopes.push(s);
-              }
-            }
-            if (invalidScopes.length > 0) {
-              warnings.push(`Unknown issue scopes: ${invalidScopes.join(', ')}. Valid: ${ISSUE_SCOPES.join(', ')}`);
-            }
-            const dedupedScopes = [...new Set(validScopes)];
-            stateManager.updateConfig({ scope: dedupedScopes.length > 0 ? dedupedScopes : undefined });
-            results[key] = dedupedScopes.length > 0 ? dedupedScopes.join(', ') : '(empty — using labels only)';
+            const parsed = parseChoices(key, value);
+            warnings.push(...parsed.warnings);
+            stateManager.updateConfig({ scope: parsed.valid.length > 0 ? parsed.valid : undefined });
+            results[key] = parsed.valid.length > 0 ? parsed.valid.join(', ') : '(empty — using labels only)';
             break;
           }
           case 'persistence': {
-            if (value !== 'local' && value !== 'gist') {
-              throw new ValidationError(`Invalid value for persistence: "${value}". Must be "local" or "gist".`);
-            }
-            stateManager.updateConfig({ persistence: value });
-            results[key] = value;
+            const persistence = parsePersistence(value);
+            results[key] = persistence;
+            isUnlinking = persistence === 'local' && isOnGist;
+            // Leaving the Gist is runStateUnlink's job, below: the setting alone
+            // would be synced to other machines and not switch this one (#2157).
+            if (!isUnlinking) stateManager.updateConfig({ persistence });
             break;
           }
           case 'issueListPath':
@@ -549,12 +658,9 @@ export async function runSetup(options: SetupOptions): Promise<SetupOutput> {
             break;
           }
           case 'diffTool': {
-            if (!(DIFF_TOOLS as readonly string[]).includes(value)) {
-              warnings.push(`Invalid diffTool "${value}". Valid: ${DIFF_TOOLS.join(', ')}`);
-              break;
-            }
-            stateManager.updateConfig({ diffTool: value });
-            results[key] = value;
+            const tool = parseDiffTool(value);
+            stateManager.updateConfig({ diffTool: tool });
+            results[key] = tool;
             break;
           }
           case 'diffToolCustomCommand': {
@@ -590,10 +696,9 @@ export async function runSetup(options: SetupOptions): Promise<SetupOutput> {
             break;
           }
           case 'complete': {
-            if (value === 'true') {
-              stateManager.markSetupComplete();
-              results[key] = 'true';
-            }
+            assertCompleteTrue(value);
+            stateManager.markSetupComplete();
+            results[key] = 'true';
             break;
           }
           default: {
@@ -608,10 +713,20 @@ export async function runSetup(options: SetupOptions): Promise<SetupOutput> {
     // Without this the change only hits the local cache and the next
     // bootstrap reverts it from the Gist (#1440).
     // Path settings are written to this machine's local file only (#1950), so
-    // a call that sets nothing else has nothing to push.
-    const gistSyncWarning = isMachineLocalOnly(options.set)
-      ? null
-      : await maybeCheckpoint(stateManager, MODULE, () => stateManager.batch(applySettings));
+    // a call that sets nothing else has nothing to push. Nor does one that only leaves the Gist.
+    const isOnlyUnlinking = isUnlinking && options.set.every((setting) => setting.startsWith('persistence='));
+    const gistSyncWarning =
+      isOnlyUnlinking || isMachineLocalOnly(options.set)
+        ? null
+        : await maybeCheckpoint(stateManager, MODULE, () => stateManager.batch(applySettings));
+    if (isUnlinking) {
+      const { localStatePath, warning } = await runStateUnlink();
+      if (warning) warnings.push(warning);
+      warnings.push(
+        `Gist sync is off on this machine; its state is now in ${localStatePath}. The Gist was not deleted, and other ` +
+          'machines keep using it. A running dashboard or MCP server switches with its next request.',
+      );
+    }
     return {
       success: true,
       settings: results,
@@ -666,7 +781,8 @@ export async function runSetup(options: SetupOptions): Promise<SetupOutput> {
       },
       {
         setting: 'approachingDays',
-        prompt: 'At how many days should we warn about approaching dormancy?',
+        prompt:
+          'After how many days of inactivity should we warn that a PR is approaching dormancy? (must be below dormantDays)',
         current: config.approachingDormantDays,
         default: 25,
         type: 'number',

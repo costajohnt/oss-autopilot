@@ -27,6 +27,7 @@
   "files": [
     "dist/",
     "!dist/**/*.map",
+    "!dist/**/__fixtures__/**",
     "!dist/core/test-utils.*"
   ],
   "scripts": {

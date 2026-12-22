@@ -13,6 +13,7 @@ import { Command } from 'commander';
 import { getCLIVersion, stateFileExists } from './core/index.js';
 import { commands, handleCommandError } from './cli-registry.js';
 import { installPreAction } from './cli-pre-action.js';
+import { installArgumentErrors } from './cli-argument-errors.js';
 
 const VERSION = getCLIVersion();
 
@@ -27,6 +28,9 @@ program
 // Build the local-only set from registry metadata (replaces hardcoded LOCAL_ONLY_COMMANDS).
 const localOnlySet = new Set(commands.filter((c) => c.localOnly).map((c) => c.name));
 
+// Before the commands: each one copies the program's error handling when it is created.
+installArgumentErrors(program, process.argv);
+
 // Register all commands from the registry.
 for (const cmd of commands) {
   cmd.register(program);
@@ -37,11 +41,10 @@ installPreAction(program, localOnlySet);
 
 // First-run detection: if no subcommand was provided and no state file exists,
 // show a quick-start guide and exit before Commander displays generic help.
-const userArgs = process.argv.slice(2);
-const hasSubcommand = userArgs.some((a) => !a.startsWith('-'));
-const hasHelpOrVersion = userArgs.some((a) => a === '--help' || a === '-h' || a === '--version' || a === '-V');
+// Any other flag goes to commander, so a wrong one is reported (#2184).
+const isBareInvocation = process.argv.slice(2).every((a) => a === '--debug');
 
-if (!hasSubcommand && !hasHelpOrVersion && !stateFileExists()) {
+if (isBareInvocation && !stateFileExists()) {
   console.log(`
 OSS Autopilot — AI copilot for open source contributions
 

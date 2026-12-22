@@ -165,6 +165,8 @@ function changes(options: PolicySetOptions): Partial<RepoPolicy> {
 function applySet(current: RepoPolicy, options: PolicySetOptions, now: string): RepoPolicy {
   const merged: RepoPolicy = { ...current, ...changes(options) };
   const source = options.source === undefined ? [] : [{ file: 'user', quotedLine: quote(options.source) }];
+  // `set` applies itself again before a Gist push; the line it added must not pile up.
+  const kept = current.source.filter((s) => !source.some((n) => n.file === s.file && n.quotedLine === s.quotedLine));
   const { maxOpenAiPRs, disclosureText, gateLabel, ...rest } = merged;
   return {
     ...rest,
@@ -172,7 +174,7 @@ function applySet(current: RepoPolicy, options: PolicySetOptions, now: string): 
     ...(maxOpenAiPRs !== undefined && maxOpenAiPRs > 0 && { maxOpenAiPRs }),
     ...(disclosureText && { disclosureText }),
     ...(gateLabel && { gateLabel }),
-    source: [...source, ...current.source].slice(0, 10),
+    source: [...source, ...kept].slice(0, 10),
     reviewedByUser: true,
     updatedAt: now,
   };
@@ -234,30 +236,38 @@ export async function runPolicySet(options: PolicySetOptions): Promise<PolicyWri
   validateRepoIdentifier(options.repo);
   assertAttended('set a repo contribution policy');
   const sm = getStateManager();
-  const stored = storedRecordToEdit(sm.getState(), options);
   const date = new Date();
   const now = date.toISOString();
-  const current = (stored && withoutUnseenFields(stored, options)) ?? {
-    aiPolicy: 'unknown',
-    cla: 'unknown',
-    commitRules: [],
-    prGate: 'unknown',
-    source: [],
-    reviewedByUser: true,
-    updatedAt: now,
-  };
-  // Keep fields a newer release added; the known ones come from the merge.
-  const next = { ...unknownFields(sm.getState(), options.repo), ...applySet(current, options, now) };
-  const blocklist = blocklistUpdate(sm.getState().config.aiPolicyBlocklist ?? [], options);
+  const applied: Pick<PolicyWriteOutput, 'blocklistChange'> = {};
+  // Everything is computed from the live state: a Gist conflict runs this
+  // again on a refreshed copy, and a list or record computed before it would
+  // undo what another machine changed (#2178).
   const persist = (): void => {
-    sm.setRepoPolicy(options.repo, next);
-    if (blocklist) sm.updateConfig({ aiPolicyBlocklist: blocklist.list });
+    const stored = storedRecordToEdit(sm.getState(), options);
+    const current = (stored && withoutUnseenFields(stored, options)) ?? {
+      aiPolicy: 'unknown',
+      cla: 'unknown',
+      commitRules: [],
+      prGate: 'unknown',
+      source: [],
+      reviewedByUser: true,
+      updatedAt: now,
+    };
+    // Keep fields a newer release added; the known ones come from the merge.
+    sm.setRepoPolicy(options.repo, {
+      ...unknownFields(sm.getState(), options.repo),
+      ...applySet(current, options, now),
+    });
+    const blocklist = blocklistUpdate(sm.getState().config.aiPolicyBlocklist ?? [], options);
+    if (!blocklist) return;
+    sm.updateConfig({ aiPolicyBlocklist: blocklist.list });
+    applied.blocklistChange = blocklist.change;
   };
   persist();
   const gistSyncWarning = await maybeCheckpoint(sm, MODULE, persist);
   return {
     ...getOutput(options.repo),
-    ...(blocklist && { blocklistChange: blocklist.change }),
+    ...applied,
     ...(gistSyncWarning && { gistSyncWarning }),
   };
 }

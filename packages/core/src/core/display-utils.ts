@@ -8,6 +8,7 @@
  */
 
 import { FetchedPR, ActionReason, WaitReason } from './types.js';
+import { signoffHints } from './ci-analysis.js';
 import { warn } from './logger.js';
 
 const ACTION_DISPLAY: Record<ActionReason, { label: string; description: (pr: FetchedPR) => string }> = {
@@ -26,7 +27,7 @@ const ACTION_DISPLAY: Record<ActionReason, { label: string; description: (pr: Fe
       const checks = pr.classifiedChecks || [];
       const actionable = checks.filter((c) => c.category === 'actionable');
       if (actionable.length > 0)
-        return `${actionable.length} check${actionable.length === 1 ? '' : 's'} failed: ${actionable.map((c) => c.name).join(', ')}`;
+        return `${actionable.length} check${actionable.length === 1 ? '' : 's'} failed: ${actionable.map((c) => c.name).join(', ')}${signoffHints(actionable)}`;
       const infrastructure = checks.filter((c) => c.category === 'infrastructure');
       if (infrastructure.length > 0)
         return `${infrastructure.length} check${infrastructure.length === 1 ? '' : 's'} cancelled/timed out (infrastructure)`;

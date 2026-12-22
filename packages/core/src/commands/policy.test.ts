@@ -306,6 +306,8 @@ describe('recordVetPolicy', () => {
     const checkpoint = vi.fn().mockRejectedValueOnce(new GistConcurrencyError('a', 'b')).mockResolvedValueOnce(true);
     const gist = {
       checkpoint,
+      checkpointNow: checkpoint,
+      queuePush: (task: () => Promise<unknown>) => task(),
       isGistMode: () => true,
       runMutation: (mutation: () => Promise<unknown>) => mutation(),
       // Another machine recorded a ban meanwhile.

@@ -22,6 +22,15 @@ export interface DashboardServerInfo {
   lastBrowserOpenedAt?: string;
 }
 
+/**
+ * The URL to open. It names the exact address the server binds: a hostname
+ * such as `oss.localhost` can resolve to `::1`, where another program may
+ * hold the same port (#2152).
+ */
+export function dashboardUrl(port: number): string {
+  return `http://127.0.0.1:${port}`;
+}
+
 // ── PID File Management ────────────────────────────────────────────────────────
 
 export function getDashboardPidPath(): string {
@@ -174,7 +183,7 @@ export async function probeDashboardServer(): Promise<DashboardServerProbe> {
 
   // Process exists — verify it's actually our server via HTTP probe
   if (await isDashboardServerRunning(info.port, info.pid)) {
-    return { info, status: 'running', port: info.port, url: `http://oss.localhost:${info.port}` };
+    return { info, status: 'running', port: info.port, url: dashboardUrl(info.port) };
   }
   return { status: 'unverified', info };
 }

@@ -1798,9 +1798,9 @@ describe('classifyCICheck (#81)', () => {
     expect(classifyCICheck('percy/finalize')).toBe('fork_limitation');
   });
 
-  it('should classify CLA checks as auth_gate', () => {
-    expect(classifyCICheck('license/cla')).toBe('auth_gate');
-    expect(classifyCICheck('CLA Check')).toBe('auth_gate');
+  it('should classify CLA checks as actionable (#2193)', () => {
+    expect(classifyCICheck('license/cla')).toBe('actionable');
+    expect(classifyCICheck('CLA Check')).toBe('actionable');
   });
 
   it('should classify authorization checks as auth_gate', () => {
@@ -1814,8 +1814,8 @@ describe('classifyCICheck (#81)', () => {
   });
 
   it('should prioritize auth_gate over fork_limitation when both match', () => {
-    // "Vercel" matches fork_limitation, "CLA" matches auth_gate — auth_gate wins
-    expect(classifyCICheck('Vercel CLA check')).toBe('auth_gate');
+    // "Vercel" matches fork_limitation, "approval" matches auth_gate — auth_gate wins
+    expect(classifyCICheck('Vercel approval check')).toBe('auth_gate');
   });
 
   it('should classify cancelled jobs as infrastructure (#145)', () => {
@@ -1878,7 +1878,7 @@ describe('classifyFailingChecks (#81, #145)', () => {
     expect(result).toEqual([
       { name: 'Build', category: 'actionable', conclusion: undefined },
       { name: 'Vercel Deploy', category: 'fork_limitation', conclusion: undefined },
-      { name: 'license/cla', category: 'auth_gate', conclusion: undefined },
+      { name: 'license/cla', category: 'actionable', conclusion: undefined, hint: 'sign the CLA' },
       { name: 'Tests', category: 'actionable', conclusion: undefined },
     ]);
   });

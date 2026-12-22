@@ -10,6 +10,7 @@
 
 import * as fs from 'node:fs';
 import { getStateManager, applyStatusOverrides, classifyAttentionBucket, isCoveredByDismiss } from '../core/index.js';
+import { isVettedIssue } from '../core/dashboard-data-schema.js';
 import { errorMessage } from '../core/errors.js';
 import { warn } from '../core/logger.js';
 import { findRefKey } from '../core/urls.js';
@@ -18,6 +19,7 @@ import {
   computeTopRepos,
   getMonthlyData,
   buildDashboardStats,
+  isDormantShelved,
   reconcileShelvePartition,
   storedToMergedPRs,
   storedToClosedPRs,
@@ -121,6 +123,9 @@ export function buildDashboardJson(
   // status-override application failure) reach the SPA's partialFailures
   // banner instead of living only in stderr.
   const buildFailures: string[] = [...(partialFailures ?? [])];
+  // Read off the digest, so rows a `daily` run carried over are named too.
+  const carriedCount = Object.keys(digest.carriedPRs ?? {}).length;
+  if (carriedCount > 0) buildFailures.push(`${carriedCount} open PR(s) shown from an earlier refresh`);
   // Apply status overrides ONCE, before the shelve partition is derived, so
   // the dashboard partitions on the same post-override status the CLI
   // partitions on (#1416). This also covers overrides set AFTER the digest
@@ -172,8 +177,18 @@ export function buildDashboardJson(
   // instead of leaving the panel silently empty (#1448).
   const vettedIssues = readVettedIssues(buildFailures);
   if (vettedIssues) {
-    stats.availableIssues = vettedIssues.availableCount;
+    // The filter the Vetted Issues page applies, so the card matches it (#2151).
+    stats.availableIssues = vettedIssues.available.filter(isVettedIssue).length;
   }
+
+  // Source of truth is digest.shelvedPRs (union of explicitly-shelved URLs
+  // and dormant-non-addressing PRs auto-shelved for display). Returning
+  // only state.config.shelvedPRUrls would under-count and desync from
+  // stats.shelvedPRs, which is already derived from digest.shelvedPRs. (#981)
+  const shelvedPRUrls = (overriddenDigest.shelvedPRs || []).map((ref) => ref.url);
+  // On the RAW statuses: Unshelve clears the override too, so a dormant PR
+  // that only an override made shelvable does leave the shelf (#2151).
+  const dormantUrls = new Set((digest.openPRs || []).filter(isDormantShelved).map((pr) => pr.url));
 
   return {
     stats,
@@ -191,11 +206,9 @@ export function buildDashboardJson(
       ...pr,
       attentionBucket: classifyAttentionBucket(pr),
     })),
-    // Source of truth is digest.shelvedPRs (union of explicitly-shelved URLs
-    // and dormant-non-addressing PRs auto-shelved for display). Returning
-    // only state.config.shelvedPRUrls would under-count and desync from
-    // stats.shelvedPRs, which is already derived from digest.shelvedPRs. (#981)
-    shelvedPRUrls: (overriddenDigest.shelvedPRs || []).map((ref) => ref.url),
+    shelvedPRUrls,
+    dormantShelvedPRUrls: shelvedPRUrls.filter((url) => dormantUrls.has(url)),
+    lastUpdated: overriddenDigest.generatedAt,
     recentlyMergedPRs: overriddenDigest.recentlyMergedPRs || [],
     recentlyClosedPRs: overriddenDigest.recentlyClosedPRs || [],
     autoUnshelvedPRs: overriddenDigest.autoUnshelvedPRs || [],
@@ -233,11 +246,16 @@ export class DashboardCache {
   private cachedPartialFailures: string[] | undefined = undefined;
   private cachedJsonData!: DashboardJsonData;
   private cachedIssueListMtimeMs: number | null;
-  // Tracks the last background-refresh failure so /api/data can surface
-  // staleness to the SPA via the X-Dashboard-Stale header (#1205). Cleared
-  // when a refresh succeeds. Without this, token expiry / GitHub outage
-  // produces silent stale data hours old with no client-visible signal.
-  lastBackgroundRefreshError: string | null = null;
+  // Tracks the last refresh failure, background or manual (#2150), so
+  // /api/data can surface staleness to the SPA via the X-Dashboard-Stale
+  // header (#1205). Cleared when a refresh succeeds or a newer digest is
+  // adopted. Without this, token expiry / GitHub outage produces silent stale
+  // data hours old with no client-visible signal, or one that a page reload
+  // clears.
+  lastRefreshError: string | null = null;
+  /** State was reloaded and the payload does not show it yet. A reload is
+   * seen once, so this outlives a request that fails before its rebuild. */
+  needsRebuild = false;
 
   constructor(
     initialDigest: DailyDigest,
@@ -272,16 +290,19 @@ export class DashboardCache {
     this.cachedPartialFailures = result.partialFailures.length > 0 ? result.partialFailures : undefined;
   }
 
-  /** A gist pull wholesale-replaces state, and the pulled state.lastDigest
-   * may be NEWER than this server's long-lived cachedDigest (another machine
-   * ran its daily check). Adopt it when its generatedAt is strictly newer so
-   * cross-machine results appear without a manual full refresh (#1446
-   * item 6). Unparsable timestamps compare as NaN and never adopt —
-   * conservative: keep what we have. */
-  adoptNewerPulledDigest(pulled: DailyDigest | undefined): void {
-    if (!pulled) return;
-    if (Date.parse(pulled.generatedAt) > Date.parse(this.cachedDigest.generatedAt)) {
-      this.cachedDigest = pulled;
+  /** A gist pull or a state.json reload replaces state wholesale, and its
+   * lastDigest may be NEWER than this server's long-lived cachedDigest (a
+   * daily check ran on another machine, #1446 item 6, or on this one, #2149).
+   * Adopt it when its generatedAt is strictly newer so those results appear
+   * without a manual full refresh. Unparsable timestamps compare as NaN and
+   * never adopt — conservative: keep what we have. What the last refresh
+   * reported was about the digest this replaces, so it goes too. */
+  adoptNewerDigest(digest: DailyDigest | undefined): void {
+    if (!digest) return;
+    if (Date.parse(digest.generatedAt) > Date.parse(this.cachedDigest.generatedAt)) {
+      this.cachedDigest = digest;
+      this.cachedPartialFailures = undefined;
+      this.lastRefreshError = null;
     }
   }
 
@@ -306,5 +327,6 @@ export class DashboardCache {
       this.mergeWarnings(this.cachedPartialFailures),
     );
     this.cachedIssueListMtimeMs = issueListMtimeMs === undefined ? getIssueListMtimeMs() : issueListMtimeMs;
+    this.needsRebuild = false;
   }
 }
