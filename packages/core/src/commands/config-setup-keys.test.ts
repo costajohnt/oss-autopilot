@@ -9,9 +9,11 @@ import * as fs from 'node:fs';
 import * as os from 'node:os';
 import path from 'node:path';
 
+import { isBotAuthor } from '../core/comment-utils.js';
 import { resetStateManager } from '../core/state.js';
 import { CONFIG_KEY_REGISTRY } from '../core/config-registry.js';
 import { runConfig } from './config.js';
+import { runSetup } from './setup.js';
 
 const home = os.homedir();
 const dataDir = path.join(home, '.oss-autopilot');
@@ -42,6 +44,7 @@ const SAMPLE: Record<string, string> = {
   projectCategories: 'devtools',
   preferredOrgs: 'a,b',
   untrackedOrgs: 'acme',
+  botAccounts: 'acme-builds',
   aiPolicyBlocklist: 'matplotlib/matplotlib,o/r',
   keepForks: 'me/vendored-grammar',
   avoidRepos: 'o/r',
@@ -184,6 +187,25 @@ describe('config with every listed key (#1887)', () => {
     expect(result).toEqual({ success: true, key: 'maxIssueAgeDays', value: '180' });
     resetStateManager();
     expect(await runConfig({})).toMatchObject({ config: { maxIssueAgeDays: 180 } });
+  });
+
+  it('botAccounts takes effect at once and after a reload, and skips invalid logins (#2192)', async () => {
+    expect(isBotAuthor('acme-builds')).toBe(false);
+
+    const result = await runConfig({ key: 'botAccounts', value: '@Acme-Builds, not/a/login, acme-builds' });
+
+    expect(result).toMatchObject({ value: 'acme-builds', warnings: [expect.stringContaining('not/a/login')] });
+    expect(isBotAuthor('acme-builds')).toBe(true);
+    resetStateManager();
+    expect(await runConfig({})).toMatchObject({ config: { botAccounts: ['acme-builds'] } });
+    expect(isBotAuthor('Acme-Builds')).toBe(true);
+
+    await expect(runConfig({ key: 'botAccounts', value: 'not/a/login' })).rejects.toThrow(
+      'botAccounts was not changed',
+    );
+    expect(isBotAuthor('acme-builds')).toBe(true);
+    await runSetup({ set: ['botAccounts='] });
+    expect(isBotAuthor('acme-builds')).toBe(false);
   });
 
   it('persists preferredOrgs as a list (#1913)', async () => {

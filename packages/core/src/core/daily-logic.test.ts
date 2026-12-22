@@ -24,6 +24,7 @@ import {
 } from './daily-logic.js';
 import { formatActionHint, formatBriefSummary, formatSummary } from '../commands/daily-render.js';
 import { summarizeAttentionBuckets } from './pr-attention.js';
+import { MAINTAINER_RESPONSE_RULE } from './review-analysis.js';
 import type { FetchedPR, MaintainerActionHint, AgentState, CommentedIssue } from './types.js';
 import {
   makeFetchedPR,
@@ -1164,7 +1165,7 @@ describe('computeLedgerRepoSignals', () => {
 
   it('does not grade fast when most PRs closed unanswered (censored, not dropped)', () => {
     const stale = Array.from({ length: 5 }, () =>
-      pr({ openedAt: isoDay(0), closedAt: isoDay(60), responseRule: 2, closeReason: 'stale' }),
+      pr({ openedAt: isoDay(0), closedAt: isoDay(60), responseRule: MAINTAINER_RESPONSE_RULE, closeReason: 'stale' }),
     );
     const avg = signals([...stale, answered(1)])?.avgResponseDays;
     expect(avg).toBe(60);
@@ -1181,8 +1182,18 @@ describe('computeLedgerRepoSignals', () => {
   });
 
   it('ignores quick unanswered closes and self-closes as lower bounds', () => {
-    const quick = pr({ openedAt: isoDay(0), closedAt: isoDay(2), responseRule: 2, closeReason: 'rejected' });
-    const self = pr({ openedAt: isoDay(0), closedAt: isoDay(60), responseRule: 2, closeReason: 'self-closed' });
+    const quick = pr({
+      openedAt: isoDay(0),
+      closedAt: isoDay(2),
+      responseRule: MAINTAINER_RESPONSE_RULE,
+      closeReason: 'rejected',
+    });
+    const self = pr({
+      openedAt: isoDay(0),
+      closedAt: isoDay(60),
+      responseRule: MAINTAINER_RESPONSE_RULE,
+      closeReason: 'self-closed',
+    });
     expect(signals([quick, self, answered(20), answered(20)])?.avgResponseDays).toBeNull();
   });
 

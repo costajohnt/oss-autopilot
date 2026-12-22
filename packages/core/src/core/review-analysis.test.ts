@@ -904,3 +904,68 @@ describe('getStandingApprovalDate (#1920)', () => {
     expect(getStandingApprovalDate(reviews, 'review-bot[bot]')).toBeUndefined();
   });
 });
+
+const verdict = (login: string, state: string, canPush: boolean | null | undefined, day = 2) => ({
+  ...review(login, state, `2026-02-0${day}T00:00:00Z`),
+  author_can_push: canPush,
+});
+
+describe('reviewers without write access (#2192)', () => {
+  it('neither approve nor block', () => {
+    expect(determineReviewDecision([verdict('visitor', 'APPROVED', false)])).toBe('review_required');
+    expect(determineReviewDecision([verdict('visitor', 'CHANGES_REQUESTED', false)])).toBe('review_required');
+    const mixed = [verdict('owner', 'APPROVED', true), verdict('visitor', 'CHANGES_REQUESTED', false)];
+    expect(determineReviewDecision(mixed)).toBe('approved');
+  });
+
+  it.each([true, undefined, null])('a verdict counts when write access reads %s', (canPush) => {
+    expect(determineReviewDecision([verdict('owner', 'APPROVED', canPush)])).toBe('approved');
+    expect(determineReviewDecision([verdict('owner', 'CHANGES_REQUESTED', canPush)])).toBe('changes_requested');
+  });
+
+  it('do not move the date changes were last requested', () => {
+    const reviews = [verdict('owner', 'CHANGES_REQUESTED', true), verdict('visitor', 'CHANGES_REQUESTED', false, 5)];
+    expect(getLatestChangesRequestedDate(reviews)).toBe('2026-02-02T00:00:00Z');
+  });
+
+  it('still settle their own comments by approving', () => {
+    expect(getStandingApprovalDate([verdict('visitor', 'APPROVED', false)], 'visitor')).toBe('2026-02-02T00:00:00Z');
+  });
+});
+
+const maintainerSays = (body: string, day: number) => ({
+  body,
+  user: { login: 'maintainer' },
+  author_association: 'MEMBER',
+  created_at: `2026-02-0${day}T00:00:00Z`,
+});
+
+describe('checkUnrespondedComments with bot commands (#2195)', () => {
+  it('a comment made only of commands needs no answer', () => {
+    expect(checkUnrespondedComments([maintainerSays('/ok-to-test', 2)], [], [], 'me').hasUnrespondedComment).toBe(
+      false,
+    );
+  });
+
+  it('a later command does not hide an earlier request', () => {
+    const result = checkUnrespondedComments(
+      [maintainerSays('Please rebase', 2), maintainerSays('/retest', 3)],
+      [],
+      [],
+      'me',
+    );
+    expect(result.lastMaintainerComment?.body).toBe('Please rebase');
+  });
+
+  it('a command review that carries inline comments still needs an answer', () => {
+    const at = '2026-02-02T00:00:00Z';
+    const user = { login: 'maintainer' };
+    const result = checkUnrespondedComments(
+      [],
+      [{ user, body: '/hold', state: 'COMMENTED', submitted_at: at, id: 5 }],
+      [{ user, id: 1, body: 'Rename this', created_at: at, pull_request_review_id: 5 }],
+      'me',
+    );
+    expect(result.hasUnrespondedComment).toBe(true);
+  });
+});

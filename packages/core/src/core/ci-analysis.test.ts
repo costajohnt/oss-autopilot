@@ -37,8 +37,7 @@ describe('classifyCICheck', () => {
 
   it('should classify authorization-gate patterns as auth_gate', () => {
     expect(classifyCICheck('Authorization Check')).toBe('auth_gate');
-    expect(classifyCICheck('CLA check')).toBe('auth_gate');
-    expect(classifyCICheck('license/cla')).toBe('auth_gate');
+    expect(classifyCICheck('Maintainer approval')).toBe('auth_gate');
   });
 
   it('should classify infrastructure patterns by name', () => {
@@ -87,17 +86,17 @@ describe('classifyCICheck', () => {
   });
 
   it('should prefer name classification over description', () => {
-    expect(classifyCICheck('CLA check', 'Vercel deploy')).toBe('auth_gate');
+    expect(classifyCICheck('Authorization Check', 'Vercel deploy')).toBe('auth_gate');
   });
 });
 
 describe('classifyFailingChecks', () => {
   it('should classify each failing check by name', () => {
-    const result = classifyFailingChecks([{ name: 'unit-tests' }, { name: 'Vercel' }, { name: 'CLA check' }]);
+    const result = classifyFailingChecks([{ name: 'unit-tests' }, { name: 'Vercel' }, { name: 'Authorization' }]);
     expect(result).toHaveLength(3);
     expect(result[0]).toEqual({ name: 'unit-tests', category: 'actionable', conclusion: undefined });
     expect(result[1]).toEqual({ name: 'Vercel', category: 'fork_limitation', conclusion: undefined });
-    expect(result[2]).toEqual({ name: 'CLA check', category: 'auth_gate', conclusion: undefined });
+    expect(result[2]).toEqual({ name: 'Authorization', category: 'auth_gate', conclusion: undefined });
   });
 
   it("should use each check's conclusion when it has one", () => {
@@ -763,5 +762,92 @@ describe('computeCIStatus edge conclusions (#1918)', () => {
     );
 
     expect(result.status).toBe('pending');
+  });
+});
+
+describe("sign-off checks are the contributor's to fix (#2193)", () => {
+  const DCO_HINT = 'sign off every commit (git commit -s)';
+  const CLA_HINT = 'sign the CLA';
+
+  it.each([
+    ['DCO', 'action_required', DCO_HINT],
+    ['DCO', 'failure', DCO_HINT],
+    ['dco-check', 'failure', DCO_HINT],
+    ['license/cla', undefined, CLA_HINT],
+    ['EasyCLA', undefined, CLA_HINT],
+    ['cla/google', 'action_required', CLA_HINT],
+    ['cla_check', 'failure', CLA_HINT],
+    ['CLAAssistant', 'failure', CLA_HINT],
+    ['CLA approval', 'failure', CLA_HINT],
+  ])('%s (%s) is actionable, with a hint', (name, conclusion, hint) => {
+    expect(classifyFailingChecks([{ name, conclusion }])).toEqual([{ name, conclusion, hint, category: 'actionable' }]);
+  });
+
+  it.each(['clang-tidy', 'class-names', 'declarations', 'dcode'])('%s is no sign-off check', (name) => {
+    expect(classifyFailingChecks([{ name, conclusion: 'failure' }])[0]).not.toHaveProperty('hint');
+    expect(classifyCICheck(name, undefined, 'action_required')).toBe('auth_gate');
+  });
+
+  it.each(['cancelled', 'timed_out'])('a %s sign-off run proves nothing about the sign-off', (conclusion) => {
+    expect(classifyFailingChecks([{ name: 'DCO', conclusion }])).toEqual([
+      { conclusion, name: 'DCO', category: 'infrastructure' },
+    ]);
+  });
+
+  it('an unsigned CLA described as "not authorized" is not dropped as a deploy gate', () => {
+    const description = 'Not authorized under a signed CLA';
+    const status = (context: string) =>
+      computeCIStatus([], { state: 'failure', statuses: [{ context, description, state: 'failure' }] });
+    expect(status('EasyCLA').failingCheckNames).toEqual(['EasyCLA']);
+    expect(status('deploy').failingCheckNames).toEqual([]);
+  });
+
+  it('puts each distinct hint once in the CI summary', () => {
+    const failingChecks = [
+      { name: 'DCO', conclusion: 'action_required' },
+      { name: 'EasyCLA' },
+      { name: 'license/cla' },
+    ];
+    const result = categorizeCIStatus({
+      ciStatus: 'failing',
+      failingCheckNames: failingChecks.map((c) => c.name),
+      classifiedChecks: classifyFailingChecks(failingChecks),
+    });
+    expect(result.category).toBe('failing');
+    expect(result.summary).toBe(`3 actionable failure(s): DCO, EasyCLA, license/cla; ${DCO_HINT}; ${CLA_HINT}`);
+  });
+});
+
+/** Status of one job whose runs ended this way, oldest first; null is still running. Same for either listing order. */
+const statusOf = (...conclusions: Array<string | null>) => {
+  const runs = conclusions.map((conclusion, minute) => ({
+    conclusion,
+    name: 'build',
+    status: conclusion === null ? 'in_progress' : 'completed',
+    workflowId: 1,
+    started_at: `2026-02-05T00:0${minute}:00Z`,
+  }));
+  const listed = computeCIStatus(runs, { state: 'success', statuses: [] });
+  expect(computeCIStatus(runs.toReversed(), { state: 'success', statuses: [] })).toEqual(listed);
+  return [listed.status, ...listed.failingChecks.map((c) => c.conclusion)];
+};
+
+describe('a skipped or neutral run does not replace a result (#2193)', () => {
+  it.each(['skipped', 'neutral'])('a later %s run leaves the earlier result standing', (skip) => {
+    expect(statusOf('failure', skip)).toEqual(['failing', 'failure']);
+    expect(statusOf('failure', skip, skip)).toEqual(['failing', 'failure']);
+    expect(statusOf('failure', 'cancelled', skip)).toEqual(['failing', 'failure']);
+    expect(statusOf('failure', skip, 'cancelled')).toEqual(['failing', 'failure']);
+    expect(statusOf('failure', 'success', skip)).toEqual(['passing']);
+    expect(statusOf(null, skip)).toEqual(['pending']);
+  });
+
+  it('a result after the skipped run still wins', () => {
+    expect(statusOf('failure', 'skipped', 'success')).toEqual(['passing']);
+    expect(statusOf('success', 'skipped', 'failure')).toEqual(['failing', 'failure']);
+  });
+
+  it('a skipped run still replaces a cancelled one, which has no result to keep', () => {
+    expect(statusOf('cancelled', 'skipped')).toEqual(['passing']);
   });
 });

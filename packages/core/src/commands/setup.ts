@@ -217,6 +217,38 @@ function applySafeguardList(
   results[key] = parsed.valid.length > 0 ? parsed.valid.join(', ') : '(empty)';
 }
 
+/** Whether `name` is a well-formed GitHub login, lower-case. */
+function isLogin(name: string): boolean {
+  return /^[\da-z](?:[\da-z-]*[\da-z])?$/.test(name);
+}
+
+/**
+ * Store the `botAccounts` logins (#2192), lower-case and without a leading
+ * `@`. Invalid ones are skipped with a warning; when every one is invalid the
+ * list is left as is (#1887).
+ */
+function applyBotAccounts(
+  stateManager: StateManager,
+  value: string,
+  results: Record<string, string>,
+  warnings: string[],
+): void {
+  const entries = value
+    .split(',')
+    .map((name) => name.trim().replace(/^@/, '').toLowerCase())
+    .filter(Boolean);
+  const accounts = [...new Set(entries.filter((name) => isLogin(name)))];
+  const invalid = entries.filter((name) => !isLogin(name));
+  if (invalid.length > 0) warnings.push(`Warning: Skipping invalid GitHub logins: ${invalid.join(', ')}`);
+  if (accounts.length === 0 && invalid.length > 0) {
+    warnings.push('Warning: All entries were invalid. botAccounts not updated.');
+    // No results entry: nothing was stored (#1887).
+    return;
+  }
+  stateManager.updateConfig({ botAccounts: accounts });
+  results.botAccounts = accounts.length > 0 ? accounts.join(', ') : '(empty)';
+}
+
 const PACING_KEYS = ['maxNewPrsPerDay', 'maxNewForksPerDay'] as const;
 type PacingKey = (typeof PACING_KEYS)[number];
 
@@ -303,6 +335,10 @@ export async function runSetup(options: SetupOptions): Promise<SetupOutput> {
         }
         if (isPacingKey(key)) {
           results[key] = applyPacingCap(stateManager, key, value);
+          continue;
+        }
+        if (key === 'botAccounts') {
+          applyBotAccounts(stateManager, value, results, warnings);
           continue;
         }
         switch (key) {

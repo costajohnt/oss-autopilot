@@ -6,34 +6,67 @@
 // Bot accounts that don't follow the [bot] suffix convention
 const KNOWN_BOT_USERNAMES = new Set([
   'allcontributors',
-  'changeset-bot',
+  'amplabjenkins',
+  'asfgit',
+  'bors',
   'claassistant',
+  'cncf-ci',
   'codecov-commenter',
+  'codecov-io',
   'copilot',
+  'coveralls',
+  'elasticmachine',
   'greenkeeper',
-  'imgbot',
+  'hadoop-yetus',
+  'hashicorp-cla',
+  'homu',
+  'kibanamachine',
   'netlify',
   'renovate',
-  'snyk-bot',
+  'rust-highfive',
+  'rust-log-analyzer',
+  'rust-timer',
+  'scala-jenkins',
   'sonarcloud',
+  'sparkqa',
   'stale',
+  'tensorflow-jenkins',
   'vercel',
+  'vscodenpa',
   'web-flow',
 ]);
+
+/** Surnames that end in "bot": `jtalbot` is a person, not automation. */
+const HUMAN_BOT_ENDING = /(?:abbot|barbot|cabot|chabot|ribot|talbot|thibot)$/;
+
+/** See {@link setBotAccountSource}. */
+const configuredBotAccounts = { read: (): readonly string[] => [] };
+
+/**
+ * Where {@link isBotAuthor} reads the user's `botAccounts` setting (#2192).
+ * state.ts registers the loaded config, read on every call so a changed
+ * setting or a Gist refresh applies at once. Until then only the built-in
+ * rules apply.
+ */
+export function setBotAccountSource(source: () => readonly string[]): void {
+  configuredBotAccounts.read = source;
+}
 
 /**
  * Check if a comment author is a bot account.
  * Matches the [bot] suffix convention (GitHub Apps; the GraphQL path maps
- * `__typename: 'Bot'` to it), user-account bots named `*-bot` / `*-robot`
- * (e.g. `miq-bot`, `k8s-ci-robot`), known bot usernames (case-insensitive),
- * and REST `user.type === 'Bot'` when the caller has it (e.g. `Copilot`).
+ * `__typename: 'Bot'` to it), user accounts whose name ends in `bot` (e.g.
+ * `miq-bot`, `k8s-ci-robot`, `gopherbot`) unless it ends in a surname such as
+ * Talbot, known bot usernames, the user's own `botAccounts` setting (all
+ * case-insensitive), and REST `user.type === 'Bot'` when the caller has it
+ * (e.g. `Copilot`).
  */
 export function isBotAuthor(author: string, userType?: string | null): boolean {
   if (userType === 'Bot') return true;
   const lower = author.toLowerCase();
-  return (
-    lower.includes('[bot]') || lower.endsWith('-bot') || lower.endsWith('-robot') || KNOWN_BOT_USERNAMES.has(lower)
-  );
+  if (lower.includes('[bot]') || KNOWN_BOT_USERNAMES.has(lower)) return true;
+  if (configuredBotAccounts.read().some((name) => name.toLowerCase() === lower)) return true;
+  return lower.endsWith('bot') && !HUMAN_BOT_ENDING.test(lower);
 }
 
 /** What a maintainer thanks for: a closed list, so "thanks for the tests that still fail" is no match. */
@@ -86,6 +119,28 @@ const ACKNOWLEDGMENT = new RegExp(
 export function isAcknowledgmentComment(body: string): boolean {
   if (!body || body.length > 100 || body.includes('?')) return false;
   return ACKNOWLEDGMENT.test(significantWords(body.replaceAll(/@[\w-]+/g, ' ')));
+}
+
+/** One line that is a bot command: `/ok-to-test`, `/kind bug`, `/assign @a @b`. */
+function isBotCommandLine(line: string): boolean {
+  const [command, ...args] = line.split(/\s+/);
+  if (!/^\/[a-z][\w-]*$/i.test(command)) return false;
+  if (args.some((arg) => /[^\w#+\-./:=@]/.test(arg))) return false;
+  // Several plain words are a sentence ("/hold until you add tests"), not arguments.
+  return args.length <= 1 || args.every((arg) => /[\d#\-/:=@_]/.test(arg));
+}
+
+/**
+ * Whether a comment is made only of slash commands to a bot (#2195), such as
+ * `/ok-to-test`: it asks the bot, not the contributor. Any other line, or a
+ * command followed by prose, makes it a comment that may need an answer.
+ */
+export function isBotCommandComment(body: string): boolean {
+  const lines = body
+    .split('\n')
+    .map((line) => line.trim())
+    .filter(Boolean);
+  return lines.length > 0 && lines.every((line) => isBotCommandLine(line));
 }
 
 /**

@@ -344,6 +344,12 @@ export const AgentConfigSchema = z
     untrackedOrgs: z.array(z.string()).default([]),
 
     /**
+     * Automation accounts the built-in bot rules miss (#2192), as lower-case
+     * logins. Their comments and reviews never count as a maintainer's.
+     */
+    botAccounts: z.array(z.string()).default([]),
+
+    /**
      * Repos (owner/repo) to softly downrank in discovery results (#1464).
      * Milder than `excludeRepos`' hard filter: scout pushes matches below
      * equally-recommended candidates but does not remove them, and a strong

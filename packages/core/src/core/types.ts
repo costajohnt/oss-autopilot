@@ -75,6 +75,8 @@ export interface ClassifiedCheck {
   name: string;
   category: CIFailureCategory;
   conclusion?: string;
+  /** What the contributor has to do, for a missing sign-off or an unsigned CLA (#2193). */
+  hint?: string;
 }
 
 /**
@@ -188,6 +190,11 @@ export interface DetermineStatusInput {
   unansweredComments?: Array<{ createdAt: string; authorApprovalDate?: string }>;
   /** True if at least one failing CI check is classified as 'actionable'. */
   hasActionableCIFailure?: boolean;
+  /**
+   * True when a DCO sign-off or CLA check is failing (#2193). Only the
+   * contributor can fix it, so it is never demoted as a stale CI failure.
+   */
+  hasSignoffFailure?: boolean;
 }
 
 /** Result of `determineStatus()` — the PR's computed status classification. */

@@ -2,14 +2,16 @@
  * Tests for comment-utils
  */
 
-import { describe, it, expect } from 'vitest';
+import { afterEach, describe, it, expect } from 'vitest';
 import {
   isBotAuthor,
   isAcknowledgmentComment,
+  isBotCommandComment,
   isReactionOnlyComment,
   isQuoteReplyTo,
   isStatusNudge,
   proseWithoutCode,
+  setBotAccountSource,
 } from './comment-utils.js';
 
 describe('proseWithoutCode (#1857)', () => {
@@ -311,5 +313,59 @@ describe('isQuoteReplyTo (#1862)', () => {
     expect(
       isQuoteReplyTo('> We should migrate the cache key format.\n\nok', '> We should migrate the cache key format.'),
     ).toBe(false);
+  });
+});
+
+describe('isBotAuthor: automation accounts without "-bot" (#2192)', () => {
+  afterEach(() => {
+    setBotAccountSource(() => []);
+  });
+
+  it.each(['examplebot', 'gopherbot', 'PyTorchMergeBot', 'rust-log-analyzer', 'ElasticMachine', 'SparkQA', 'bors'])(
+    '%s is a bot',
+    (login) => {
+      expect(isBotAuthor(login)).toBe(true);
+    },
+  );
+
+  it.each(['jtalbot', 'Sam-Abbot', 'cabot', 'jchabot', 'pbarbot', 'botond', 'elastic'])('%s is a person', (login) => {
+    expect(isBotAuthor(login)).toBe(false);
+  });
+
+  it('adds the configured accounts, read on every call, whatever their case', () => {
+    let accounts = ['Acme-Builds', 'acmetalbot'];
+    setBotAccountSource(() => accounts);
+    expect(isBotAuthor('acme-builds')).toBe(true);
+    expect(isBotAuthor('ACMETALBOT')).toBe(true);
+    expect(isBotAuthor('acme')).toBe(false);
+    accounts = [];
+    expect(isBotAuthor('acme-builds')).toBe(false);
+  });
+});
+
+describe('isBotCommandComment (#2195)', () => {
+  it.each([
+    '/ok-to-test',
+    '  /retest  ',
+    '/ok-to-test\r\n\r\n/kind bug',
+    '/assign @alice @bob-smith',
+    '/test pull-e2e-gce unit_2',
+    '/cherry-pick release-1.2',
+  ])('%j is only commands', (body) => {
+    expect(isBotCommandComment(body)).toBe(true);
+  });
+
+  it.each([
+    '',
+    'Please rebase',
+    '/ok-to-test\nPlease add a test',
+    '/hold until you add tests',
+    "/hold don't merge-yet",
+    '/assign me?',
+    '/src/index.ts is missing a test',
+    '/usr/bin/env',
+    '> /ok-to-test',
+  ])('%j may need an answer', (body) => {
+    expect(isBotCommandComment(body)).toBe(false);
   });
 });
