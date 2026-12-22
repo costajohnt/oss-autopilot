@@ -1651,6 +1651,7 @@ const makeCheckpointStub = (overrides: { isGistMode?: () => boolean; checkpoint?
   return {
     checkpoint,
     isGistMode: overrides.isGistMode ?? (() => true),
+    isChangeKept: () => true,
     checkpointNow: checkpoint,
     queuePush: (task: () => Promise<unknown>) => task(),
   } as unknown as StateManager;
@@ -1670,7 +1671,7 @@ describe('maybeCheckpoint (#1370)', () => {
 
     const warning = await maybeCheckpoint(stub, 'test');
     expect(warning).toMatch(/push failed after retry/);
-    expect(warning).toMatch(/local mutation is saved/);
+    expect(warning).toMatch(/kept in state-unsynced\.json/);
     expect(warning).toMatch(/NOT synced/);
     expect(warning).not.toMatch(/will sync on the next/);
   });
@@ -1696,6 +1697,8 @@ const makeStub = (checkpoint: ReturnType<typeof vi.fn>, refreshFromGist: ReturnT
     checkpoint,
     refreshFromGist,
     isGistMode: () => true,
+    isChangeKept: () => false,
+    hasOlderUnsyncedChange: () => false,
     checkpointNow: checkpoint,
     runMutation: (fn: () => Promise<unknown>) => fn(),
     queuePush: (task: () => Promise<unknown>) => task(),
@@ -1726,8 +1729,7 @@ describe('maybeCheckpoint Gist conflict recovery (audit 2026-10-30 H1)', () => {
 
     expect(checkpoint).toHaveBeenCalledTimes(2);
     expect(warning).toMatch(/Gist checkpoint failed/);
-    expect(warning).toMatch(/NOT synced/);
-    expect(warning).toMatch(/re-run the command/);
+    expect(warning).toMatch(/NOT saved or synced: run the command again/);
     expect(warning).not.toMatch(/will retry/);
   });
 
@@ -1739,7 +1741,7 @@ describe('maybeCheckpoint Gist conflict recovery (audit 2026-10-30 H1)', () => {
 
     expect(refreshFromGist).not.toHaveBeenCalled();
     expect(checkpoint).toHaveBeenCalledTimes(1);
-    expect(warning).toMatch(/NOT synced/);
+    expect(warning).toMatch(/NOT saved or synced/);
   });
 
   it('skips the re-apply and reports not synced when the forced refresh fails', async () => {
@@ -1751,7 +1753,7 @@ describe('maybeCheckpoint Gist conflict recovery (audit 2026-10-30 H1)', () => {
 
     expect(reapply).toHaveBeenCalledTimes(1); // only the pre-push guard
     expect(checkpoint).toHaveBeenCalledTimes(1);
-    expect(warning).toMatch(/NOT synced/);
+    expect(warning).toMatch(/NOT saved or synced/);
   });
 
   it('says the mutation was LOST (not saved) when reapply throws after the refresh', async () => {

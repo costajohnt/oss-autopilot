@@ -309,6 +309,7 @@ describe('recordVetPolicy', () => {
       checkpointNow: checkpoint,
       queuePush: (task: () => Promise<unknown>) => task(),
       isGistMode: () => true,
+      hasOlderUnsyncedChange: () => false,
       runMutation: (mutation: () => Promise<unknown>) => mutation(),
       // Another machine recorded a ban meanwhile.
       refreshFromGist: () => {

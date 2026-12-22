@@ -129,7 +129,8 @@ export class DashboardRefresher {
       warn(MODULE, 'GitHub rejected the token; asking the gh CLI for its current one');
       const renewed = await token.renew();
       if (!renewed || renewed === current) throw error;
-      gistSync.noteTokenRenewed();
+      // Before the fetch: what it finds is saved on top of the state the Gist holds now.
+      await gistSync.adoptRenewedToken(renewed);
       return fetchDashboardData(renewed);
     }
   }

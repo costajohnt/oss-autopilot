@@ -51,7 +51,6 @@ import {
   fetchMergedLedgerGap,
   storeClosedLedger,
   storeMergedLedger,
-  syncLedgersWithGitHub,
 } from './daily-ledger.js';
 
 const MODULE = 'dashboard-data';
@@ -434,6 +433,20 @@ export function openPRRefs({ prs, failures }: FetchPRsResult): Array<{ url: stri
   return [...prs, ...failures.map((failure) => ({ url: failure.prUrl }))];
 }
 
+/** Rename every repo in `transfers` in the state; returns the label of a failure, which must not stop the save. */
+function renameMovedRepos(
+  stateManager: Pick<ReturnType<typeof getStateManager>, 'renameRepo'>,
+  transfers: ReadonlyMap<string, string>,
+): string[] {
+  try {
+    for (const [from, to] of transfers) stateManager.renameRepo(from, to);
+    return [];
+  } catch (error) {
+    warn(MODULE, `Failed to rename moved repos: ${errorMessage(error)}`);
+    return ['rename moved repos'];
+  }
+}
+
 /** Run `persist`, and once more when another process wrote state first (#2149). */
 function retryOnceOnConflict(persist: () => void): void {
   try {
@@ -585,7 +598,7 @@ export async function fetchDashboardData(token: string): Promise<DashboardFetchR
 
   const searchedPRs = [...mergedResult.searchedPRs, ...closedResult.searchedPRs];
   const renameWarnings: DailyWarning[] = [];
-  const transfers = await confirmRepoTransfers(octokit, stateManager, searchedPRs, renameWarnings, gapOptions);
+  const transfers = await confirmRepoTransfers(octokit, stateManager, searchedPRs, prs, renameWarnings, gapOptions);
   if (renameWarnings.length > 0) partialFailures.push('check renamed repos');
 
   const openRefs = openPRRefs(openFetch);
@@ -601,6 +614,8 @@ export async function fetchDashboardData(token: string): Promise<DashboardFetchR
     batchFailures = [];
     storeWarnings = [];
     batchOnFreshBaseline(stateManager, () => {
+      // First (#2198): the rows, overrides and digest entries below are found by URL.
+      batchFailures.push(...renameMovedRepos(stateManager, transfers));
       // Previous run's digest — read BEFORE setLastDigest below replaces it.
       // Supplies the rows of open PRs that failed to load (#2148) and
       // best-effort firstMaintainerResponseAt for PRs that were enriched
@@ -622,14 +637,13 @@ export async function fetchDashboardData(token: string): Promise<DashboardFetchR
       // banner flags PRs silently showing their un-overridden status.
       const overriddenPRs = isSuperseded ? [] : applyStatusOverrides(openPRs, stateManager.getState(), batchFailures);
 
-      // Re-key transferred repos, drop closed-ledger rows that were reopened
-      // or merged (#1923) and rows in untracked organisations (#1924), as the
-      // daily run does before it stores. Private repositories are evicted by
-      // the daily run only: it is the one that reads repository visibility.
-      // Separate guards, so one failing does not skip the other.
+      // Drop closed-ledger rows that were reopened or merged (#1923) and rows
+      // in untracked organisations (#1924), as the daily run does before it
+      // stores. Private repositories are evicted by the daily run only: it is
+      // the one that reads repository visibility. Separate guards, so one failing does not skip the other.
       if (!isSuperseded) {
         try {
-          syncLedgersWithGitHub(stateManager, transfers, openRefs);
+          stateManager.evictClosedPRs(openRefs.map((ref) => ref.url));
         } catch (error) {
           batchFailures.push('clean up PR ledgers');
           warn(MODULE, `Failed to clean up PR ledgers: ${errorMessage(error)}`);

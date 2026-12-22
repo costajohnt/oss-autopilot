@@ -529,39 +529,6 @@ export function findRepoTransfers(
 }
 
 /**
- * Move a transferred repo's history to its new name: rewrite stored PR URLs
- * and drop (or re-key) the old repoScores entry so it stops double counting.
- * When both names hold the same PR, the rewritten entry wins because it
- * carries the older ledger stamps.
- */
-export function renameRepo(state: AgentState, from: string, to: string): void {
-  const fromPrefix = `https://github.com/${from}/`;
-  const toPrefix = `https://github.com/${to}/`;
-
-  const rewrite = <T extends { url: string }>(prs: T[] | undefined): T[] | undefined => {
-    if (!prs?.some((pr) => pr.url.startsWith(fromPrefix))) return prs;
-    const moved = new Set<string>();
-    const out = prs.map((pr) => {
-      if (!pr.url.startsWith(fromPrefix)) return pr;
-      const url = toPrefix + pr.url.slice(fromPrefix.length);
-      moved.add(url);
-      return { ...pr, url };
-    });
-    return out.filter((pr, i) => !moved.has(pr.url) || prs[i].url.startsWith(fromPrefix));
-  };
-  state.mergedPRs = rewrite(state.mergedPRs);
-  state.closedPRs = rewrite(state.closedPRs);
-
-  const oldScore = state.repoScores[from];
-  if (oldScore) {
-    if (!Object.hasOwn(state.repoScores, to)) state.repoScores[to] = { ...oldScore, repo: to };
-    delete state.repoScores[from];
-  }
-
-  debug(MODULE, `Renamed transferred repo ${from} → ${to}`);
-}
-
-/**
  * Compute aggregate statistics from the current state.
  */
 export function getStats(state: Readonly<AgentState>): Stats {

@@ -177,10 +177,10 @@ export class NewerStateVersionError extends ConfigurationError {
 
 /**
  * Thrown when a Gist push collides with a concurrent write from another
- * machine and the in-flight merge attempt also lost the race (#1115).
+ * machine or process (#1115, #2197). The Gist holds the other write.
  *
  * Carries the ETag we tried to write against (`expectedEtag`) and the
- * ETag we observed during the merge refetch (`remoteEtag`) so callers /
+ * ETag we observed when re-reading (`remoteEtag`) so callers /
  * tests can assert on the precise mismatch. The message is phrased for
  * end-users; `state-sync` retries from a fresh fetch.
  */
@@ -190,11 +190,29 @@ export class GistConcurrencyError extends OssAutopilotError {
     public readonly remoteEtag: string | null,
   ) {
     super(
-      'Another machine pushed to the state Gist while this push was in flight, and the merge attempt also collided. ' +
-        'Your local mutations are still in memory, but `state --sync` cannot merge them: re-run the command that made the change.',
+      'Another machine or process wrote the state Gist at the same time. ' +
+        '`state --sync` cannot merge the two: re-run the command that made the change.',
       'CONCURRENCY_ERROR',
     );
     this.name = 'GistConcurrencyError';
+  }
+}
+
+/**
+ * Thrown when a push replaced a version of the state Gist it had never read
+ * and that version could not be put back (#2197). Not a
+ * {@link GistConcurrencyError}: a refresh and retry cannot bring it back. The
+ * push records a notice that names what is missing before it throws this.
+ */
+export class GistOverwriteError extends OssAutopilotError {
+  constructor(version: string) {
+    super(
+      'This change replaced one that another machine wrote to the state Gist at the same time, and the other one ' +
+        `(Gist revision ${version}) could not be put back. Do not rely on a work claim made just now; the state ` +
+        'notice says what is missing.',
+      'CONCURRENCY_ERROR',
+    );
+    this.name = 'GistOverwriteError';
   }
 }
 
@@ -446,7 +464,7 @@ export function resolveErrorCode(err: unknown): import('../formatters/json.js').
   if (err instanceof ConfigurationError) return 'CONFIGURATION';
   if (err instanceof ValidationError) return 'VALIDATION';
   if (err instanceof ConcurrencyError) return 'CONCURRENCY';
-  if (err instanceof GistConcurrencyError) return 'CONCURRENCY';
+  if (err instanceof GistConcurrencyError || err instanceof GistOverwriteError) return 'CONCURRENCY';
 
   // Check HTTP status codes (Octokit errors)
   const status = getHttpStatusCode(err);
@@ -454,7 +472,8 @@ export function resolveErrorCode(err: unknown): import('../formatters/json.js').
   if (status === 403) {
     const msg = errorMessage(err).toLowerCase();
     if (msg.includes('rate limit') || msg.includes('abuse detection')) return 'RATE_LIMITED';
-    return 'AUTH_REQUIRED';
+    // The login is valid (a bad one is a 401), so signing in again does not help: a locked thread, say (#2199).
+    return 'FORBIDDEN';
   }
   if (status === 404) return 'NOT_FOUND';
   if (status === 429) return 'RATE_LIMITED';

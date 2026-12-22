@@ -113,6 +113,12 @@ function forkAt(path: string): { owner: string; repo: string } | undefined {
 /** Carry a write out and return the reply GitHub would send. */
 async function write(method: string, path: string, body: Record<string, unknown>): Promise<Reply> {
   if (method === 'POST') return path === '/gists' ? createGist(body) : createComment(body);
+  const gist = fake.gists.find((g) => path === `/gists/${g.id}`);
+  if (method === 'PATCH' && gist) {
+    const files = Object.entries(body.files as Record<string, { content: string }>);
+    for (const [filename, { content }] of files) gist.files[filename] = { filename, content };
+    return { status: 200, data: gist };
+  }
   const fork = forkAt(path);
   if (method !== 'DELETE' || !fork) return NOT_FOUND;
   await fakeOctokit(fake.world).repos.delete(fork);
@@ -317,6 +323,23 @@ describe('creating the state Gist when the reply is lost (#2196)', () => {
   );
 });
 
+describe('pushing to the state Gist when the reply is lost (#2197)', () => {
+  it.each<Outcome>(['502', 'drop', 'cut'])(
+    'counts the push as done, without sending it again, after: %s',
+    async (outcome) => {
+      const store = gistStore();
+      const { state } = await store.bootstrap();
+      const { id } = fake.gists[0];
+      fake.outcomes = ['ok', outcome];
+      store.setState(JSON.stringify({ ...state, config: { ...state.config, githubUsername: 'pushed' } }));
+      expect(await store.push()).toBe(true);
+      expect(fake.gists[0].files[STATE_FILE_NAME].content).toContain('"pushed"');
+      expect(countOf(`PATCH /gists/${id}`)).toBe(1);
+    },
+    TIMEOUT_MS,
+  );
+});
+
 describe('fork-prune --apply when the reply to a delete is lost (#2196)', () => {
   it.each<Outcome>(['502', 'drop'])(
     'counts the fork as deleted and goes on after: %s',
@@ -366,12 +389,12 @@ describe('which requests the shared client repeats (#2196)', () => {
   );
 
   it(
-    'repeats a failed Gist update, which sets whole file contents',
+    'sends a failed Gist update once: another machine may have written since (#2197)',
     async () => {
-      fake.outcomes = ['502', '502'];
-      const update = getOctokit(TOKEN).gists.update({ gist_id: 'gone', files: { a: { content: 'a' } } });
-      await expect(update).rejects.toThrow('Not Found');
-      expect(countOf('PATCH /gists/gone')).toBe(3);
+      fake.outcomes = ['502'];
+      const update = getOctokit(TOKEN).gists.update({ gist_id: 'g', files: { a: { content: 'a' } } });
+      await expect(update).rejects.toThrow('Server Error');
+      expect(countOf('PATCH /gists/g')).toBe(1);
     },
     TIMEOUT_MS,
   );
