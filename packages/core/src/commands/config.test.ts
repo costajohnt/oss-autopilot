@@ -370,6 +370,35 @@ describe('runConfig', () => {
       expect(result).toEqual({ success: true, key: 'username', value: 'newuser' });
     });
 
+    // maybeCheckpoint runs the mutation again before every Gist push; a throw
+    // there kept the removal from ever reaching the Gist (#2182).
+    it.each([
+      [
+        'remove-exclude-repo',
+        'owner/repo',
+        { excludeRepos: ['Owner/Repo', 'kept/one'] },
+        { excludeRepos: ['kept/one'] },
+      ],
+      ['remove-exclude-org', 'acme', { excludeOrgs: ['Acme', 'kept'] }, { excludeOrgs: ['kept'] }],
+      ['remove-avoid-repo', 'owner/repo', { avoidRepos: ['Owner/Repo'] }, { avoidRepos: [] }],
+      ['remove-boost-issue-type', 'bug', { boostIssueTypes: ['Bug'] }, { boostIssueTypes: [] }],
+      ['remove-label', 'bug', { labels: ['bug', 'help wanted'] }, { labels: ['help wanted'] }],
+      ['remove-scope', 'beginner', { scope: ['beginner', 'advanced'] }, { scope: ['advanced'] }],
+    ])('%s can be re-applied before the Gist push', async (key, value, stored, expected) => {
+      const state = { config: { ...DEFAULT_CONFIG, ...stored } };
+      mockGetStateManager.mockReturnValue({
+        getState: () => state,
+        updateConfig: (change: object) => Object.assign(state.config, change),
+      } as any);
+      mockMaybeCheckpoint.mockImplementationOnce((_sm, _module, reapply) => {
+        reapply?.();
+        return Promise.resolve(null);
+      });
+
+      await expect(runConfig({ key, value })).resolves.toMatchObject({ success: true });
+      expect(state.config).toMatchObject(expected);
+    });
+
     it('does not checkpoint when showing the current config', async () => {
       await runConfig({});
 

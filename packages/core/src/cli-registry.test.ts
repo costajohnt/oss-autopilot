@@ -17,10 +17,7 @@ import { Command } from 'commander';
 
 // ─── Mock static imports used by cli-registry.ts ────────────────────────────
 
-vi.mock('./core/errors.js', () => ({
-  errorMessage: vi.fn((err: unknown) => (err instanceof Error ? err.message : String(err))),
-  resolveErrorCode: vi.fn(() => 'UNKNOWN'),
-}));
+// core/errors.js stays real: the error code is part of the --json contract (#2184).
 
 // `manifest` reads getCLIVersion from the barrel export. Stub it so the test
 // doesn't pull in the full core/ side effects (state/gist/path modules) that
@@ -440,6 +437,22 @@ describe('handleCommandError', () => {
     expect(consoleErrorSpy).toHaveBeenCalledWith('Error: string error');
     expect(processExitSpy).toHaveBeenCalledWith(1);
   });
+
+  it('prints the JSON envelope when a variadic option took --json as its value', async () => {
+    mockRunSetup.mockRejectedValue(new Error('Unknown setting "--json"'));
+    const argv = ['node', 'cli', 'setup', '--set', '--json'];
+    const originalArgv = process.argv;
+    process.argv = argv;
+    try {
+      await expect(buildProgram('setup').parseAsync(argv)).rejects.toThrow('process.exit called');
+    } finally {
+      process.argv = originalArgv;
+    }
+
+    expect(mockRunSetup).toHaveBeenCalledWith(expect.objectContaining({ set: ['--json'] }));
+    expect(mockOutputJsonError).toHaveBeenCalledWith('Unknown setting "--json"', 'UNKNOWN');
+    expect(processExitSpy).toHaveBeenCalledWith(1);
+  });
 });
 
 // ─── Search count validation ────────────────────────────────────────────────
@@ -519,7 +532,7 @@ describe('search count validation', () => {
 
     expect(mockOutputJsonError).toHaveBeenCalledWith(
       `Invalid count "${count}". Must be a positive integer.`,
-      'UNKNOWN',
+      'VALIDATION',
     );
     expect(mockRunSearch).not.toHaveBeenCalled();
   });
@@ -735,7 +748,7 @@ describe('dashboard port validation', () => {
     expect(mockServeDashboard).toHaveBeenCalledWith({ port: 8080, open: true });
   });
 
-  it.each(['abc', '0', '70000'])('should reject invalid port "%s"', async (port) => {
+  it.each(['abc', '0', '70000', '80abc', '80.5'])('should reject invalid port "%s"', async (port) => {
     const program = buildProgram('serve');
 
     await expect(program.parseAsync(['node', 'cli', 'dashboard', 'serve', '--port', port])).rejects.toThrow(
@@ -743,7 +756,7 @@ describe('dashboard port validation', () => {
     );
 
     expect(consoleErrorSpy).toHaveBeenCalledWith(
-      `Invalid port number: "${port}". Must be an integer between 1 and 65535.`,
+      `Error: Invalid port number: "${port}". Must be an integer between 1 and 65535.`,
     );
     expect(mockServeDashboard).not.toHaveBeenCalled();
   });
@@ -801,7 +814,7 @@ describe('dashboard launch (#2039)', () => {
 
     expect(mockOutputJsonError).toHaveBeenCalledWith(
       'Invalid port number: "abc". Must be an integer between 1 and 65535.',
-      'UNKNOWN',
+      'VALIDATION',
     );
     expect(mockRunDashboardLaunch).not.toHaveBeenCalled();
   });
@@ -1787,7 +1800,7 @@ describe('state command', () => {
     expect(out).toContain('Persistence: gist');
     expect(out).toContain('Gist ID: abc123');
     expect(out).toContain('Status: DEGRADED (using local cache)');
-    expect(out).toContain('Last run: Never');
+    expect(out).toContain('Last saved: Never');
     expect(out).toContain('Validation: 1 stored PR(s) with invalid URLs:');
     expect(out).toContain(`[pr] ${PR_URL}  bad`);
   });
@@ -1901,7 +1914,7 @@ describe('features command', () => {
       'process.exit called',
     );
 
-    expect(mockOutputJsonError).toHaveBeenCalledWith(message, 'UNKNOWN');
+    expect(mockOutputJsonError).toHaveBeenCalledWith(message, 'VALIDATION');
     expect(mockRunFeatures).not.toHaveBeenCalled();
   });
 
@@ -2043,14 +2056,14 @@ describe('vet-list command', () => {
     expect(out).toContain('Pruned 2 items from issue list.');
   });
 
-  it('rejects a non-positive --concurrency', async () => {
+  it.each(['0', '5abc', ''])('rejects --concurrency "%s"', async (value) => {
     const program = buildProgram('vet-list');
 
-    await expect(program.parseAsync(['node', 'cli', 'vet-list', '--concurrency', '0'])).rejects.toThrow(
+    await expect(program.parseAsync(['node', 'cli', 'vet-list', '--concurrency', value])).rejects.toThrow(
       'process.exit called',
     );
 
-    expect(consoleErrorSpy).toHaveBeenCalledWith('Error: Invalid concurrency "0". Must be a positive integer.');
+    expect(consoleErrorSpy).toHaveBeenCalledWith(`Error: Invalid concurrency "${value}". Must be a positive integer.`);
     expect(mockRunVetList).not.toHaveBeenCalled();
   });
 
@@ -2124,7 +2137,7 @@ describe('list-move-tier command', () => {
 
     expect(mockOutputJsonError).toHaveBeenCalledWith(
       'Invalid --tier "later". Must be one of: pursue, maybe, skip.',
-      'UNKNOWN',
+      'VALIDATION',
     );
     expect(mockRunListMoveTier).not.toHaveBeenCalled();
   });
@@ -3196,7 +3209,7 @@ describe('guidelines subcommands', () => {
 
     expect(mockOutputJsonError).toHaveBeenCalledWith(
       'No --content provided and stdin is a TTY. Pipe content or pass --content "...".',
-      'UNKNOWN',
+      'VALIDATION',
     );
     expect(mockGuidelinesStore).not.toHaveBeenCalled();
   });
@@ -3230,6 +3243,21 @@ describe('guidelines subcommands', () => {
     expect(mockFetchCorpus).toHaveBeenCalledWith({ repo: REPO, limit: 7, forceRefetch: true });
     expect(consoleLogSpy).toHaveBeenCalledWith(`Fetched 3 PR comment bundle(s) for ${REPO}.`);
     expect(consoleLogSpy).toHaveBeenCalledWith('  Skipped 2 PR(s) already processed (use --force to re-fetch).');
+  });
+
+  it.each(['abc', '3x', '0'])('fetch-corpus rejects --limit "%s" instead of using the default', async (limit) => {
+    await expect(
+      buildProgram('guidelines').parseAsync(
+        ['guidelines', 'fetch-corpus', '--repo', REPO, '--limit', limit, '--json'],
+        { from: 'user' },
+      ),
+    ).rejects.toThrow('process.exit called');
+
+    expect(mockOutputJsonError).toHaveBeenCalledWith(
+      `Invalid limit "${limit}". Must be a positive integer.`,
+      'VALIDATION',
+    );
+    expect(mockFetchCorpus).not.toHaveBeenCalled();
   });
 
   it('mark-proposed passes the repo and prints the count and path (#2041)', async () => {
