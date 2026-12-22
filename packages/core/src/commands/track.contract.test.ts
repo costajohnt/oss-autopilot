@@ -11,7 +11,9 @@
 
 import { describe, it, vi, beforeEach, expect } from 'vitest';
 
-const mockPullsGet = vi.fn();
+// vi.hoisted: the ci-analysis mock factory runs while `../core/index.js` is
+// still loading, before a plain top-level `const` would be initialized.
+const { mockPullsGet, mockGetCIStatus } = vi.hoisted(() => ({ mockPullsGet: vi.fn(), mockGetCIStatus: vi.fn() }));
 
 vi.mock('../core/index.js', async () => {
   const actual = await vi.importActual<typeof import('../core/index.js')>('../core/index.js');
@@ -20,6 +22,13 @@ vi.mock('../core/index.js', async () => {
     getOctokit: vi.fn(() => ({ pulls: { get: mockPullsGet } })),
     requireGitHubToken: vi.fn(() => 'ghp_fake_token'),
   };
+});
+
+// Only the network lookup is mocked; the categorization that fills
+// `ciCategorization` is the real one (#2164).
+vi.mock('../core/ci-analysis.js', async () => {
+  const actual = await vi.importActual<typeof import('../core/ci-analysis.js')>('../core/ci-analysis.js');
+  return { ...actual, getCIStatus: mockGetCIStatus };
 });
 
 import { runTrack } from './track.js';
@@ -33,7 +42,12 @@ describe('track --json contract', () => {
 
   it('output matches the golden shape', async () => {
     mockPullsGet.mockResolvedValue({
-      data: { title: 'Improve error handling in foo()' },
+      data: { title: 'Improve error handling in foo()', head: { sha: 'f'.repeat(40) } },
+    });
+    mockGetCIStatus.mockResolvedValue({
+      status: 'failing',
+      failingCheckNames: ['test (ubuntu)'],
+      failingChecks: [{ name: 'test (ubuntu)', conclusion: 'failure' }],
     });
 
     const result = await runTrack({ prUrl: TEST_PR_URL });
