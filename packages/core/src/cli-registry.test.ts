@@ -2161,16 +2161,17 @@ describe('vet-list command', () => {
     errors: 1,
   };
   const issue = { repo: 'octo/alpha', number: 1, title: 'T' };
+  const approved = { issue, recommendation: 'approve', reasonsToSkip: [] };
 
   it('parses --concurrency and --prune and renders per-status annotations', async () => {
     mockRunVetList.mockResolvedValue({
       summary,
       results: [
-        { listStatus: 'still_available', issue },
-        { listStatus: 'at_risk', issue },
-        { listStatus: 'error', issue, errorMessage: 'boom' },
-        { listStatus: 'has_stalled_pr', issue },
-        { listStatus: 'own_open_pr', issue },
+        { ...approved, listStatus: 'still_available' },
+        { ...approved, listStatus: 'at_risk' },
+        { issue, recommendation: 'skip', reasonsToSkip: ['Error: boom'], listStatus: 'error', errorMessage: 'boom' },
+        { ...approved, listStatus: 'has_stalled_pr' },
+        { ...approved, listStatus: 'own_open_pr' },
       ],
       pruneResult: { removedCount: 2 },
     });
@@ -2182,13 +2183,33 @@ describe('vet-list command', () => {
     const out = consoleLogSpy.mock.calls.map((c: unknown[]) => c.join(' ')).join('\n');
     expect(out).toContain('Re-vetted 3 issues:');
     expect(out).toContain('Still available: 1');
-    expect(out).toContain('✅ [still_available] octo/alpha#1: T');
-    expect(out).toContain('[at_risk] octo/alpha#1: T (at risk, mention only)');
-    expect(out).toContain('❌ [error] octo/alpha#1: T');
+    expect(out).toContain('✅ [still_available] [approve] octo/alpha#1: T');
+    expect(out).toContain('[at_risk] [approve] octo/alpha#1: T (at risk, mention only)');
+    expect(out).toContain('❌ [error] [skip] octo/alpha#1: T');
     expect(out).toContain('Error: boom');
     expect(out).toContain('(stalled PR, revive opportunity)');
     expect(out).toContain('(you already have an open PR)');
     expect(out).toContain('Pruned 2 items from issue list.');
+  });
+
+  it.each([
+    [
+      { recommendation: 'skip', reasonsToSkip: ['the repo bans AI-assisted contributions'] },
+      '⚠️ [still_available] [skip] octo/alpha#1: T',
+      '   Skip: the repo bans AI-assisted contributions',
+    ],
+    [
+      { recommendation: 'needs_review', reasonsToSkip: [], verifyError: 'rate limited' },
+      '⚠️ [still_available] [needs_review] octo/alpha#1: T',
+      '   Not verified (rate limited); check before starting',
+    ],
+  ])('gives no green check to an available issue with %j (#2227)', async (fields, line, detail) => {
+    mockRunVetList.mockResolvedValue({ summary, results: [{ issue, listStatus: 'still_available', ...fields }] });
+
+    await buildProgram('vet-list').parseAsync(['node', 'cli', 'vet-list']);
+
+    expect(consoleLogSpy).toHaveBeenCalledWith(line);
+    expect(consoleLogSpy).toHaveBeenCalledWith(detail);
   });
 
   it.each(['0', '5abc', ''])('rejects --concurrency "%s"', async (value) => {

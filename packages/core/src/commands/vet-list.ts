@@ -402,10 +402,7 @@ export async function runVetList(options: VetListOptions = {}): Promise<VetListO
       // non-issue URL that was never sent to verify. Fall back to scout's
       // heuristic, tagged so the row is re-verified later.
       const verifyErrorTag = {
-        verifyError:
-          verifyError === undefined
-            ? `not verified: ${item.url} is not a verifiable issue URL`
-            : toMessage(verifyError),
+        verifyError: verifyError === undefined ? `${item.url} is not a verifiable issue URL` : toMessage(verifyError),
       };
       try {
         const { vetResult, skipReason } = await runScoutVet(item);

@@ -799,7 +799,7 @@ export const commands: CLICommandDef[] = [
               console.log('');
               for (const result of data.results) {
                 const status =
-                  result.listStatus === 'still_available'
+                  result.listStatus === 'still_available' && result.recommendation === 'approve'
                     ? '\u{2705}'
                     : result.listStatus === 'error'
                       ? '\u{274C}'
@@ -813,11 +813,15 @@ export const commands: CLICommandDef[] = [
                         ? ' (you already have an open PR)'
                         : '';
                 console.log(
-                  `${status} [${result.listStatus}] ${result.issue.repo}#${result.issue.number}: ${result.issue.title}${annotation}`,
+                  `${status} [${result.listStatus}] [${result.recommendation}] ${result.issue.repo}#${result.issue.number}: ${result.issue.title}${annotation}`,
                 );
                 if (result.errorMessage) {
                   console.log(`   Error: ${result.errorMessage}`);
+                  continue;
                 }
+                // The status alone hid a repo that bans AI work, and a row whose check failed (#2227).
+                if (result.verifyError) console.log(`   Not verified (${result.verifyError}); check before starting`);
+                if (result.reasonsToSkip.length > 0) console.log(`   Skip: ${result.reasonsToSkip.join(', ')}`);
               }
               if (data.pruneResult) {
                 console.log(`\nPruned ${data.pruneResult.removedCount} items from issue list.`);
