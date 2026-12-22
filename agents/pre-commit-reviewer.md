@@ -192,7 +192,7 @@ Ask via AskUserQuestion:
   2. Not yet
   3. Done for now
   ```
-  Before asking, show branch, remote, `git log --oneline @{u}..HEAD`, and whether it's fast-forward or force push. For force push (post-rebase), use `--force-with-lease` (never `--force`) and label option 1 as "Yes, force-push with lease" with rewrite count + old/new tip hashes.
+  Before asking, show branch, remote, `git log --oneline @{u}..HEAD`, and whether it's fast-forward or force push. For force push (post-rebase), follow the "Rebase Push Protocol" in `workflows/reference.md` (step 3: the lease reads the remote tip saved before the rebase, never `--force`) and label option 1 as "Yes, force-push with lease" with rewrite count + old/new tip hashes.
 - If any git op fails, report the error and offer retry/cancel.
 
 **"Show full diff":** run `git diff $diffRange` (or plain `git diff`) and output as a markdown code block. On failure, offer retry / continue without diff / cancel. Then ask:

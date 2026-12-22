@@ -18,7 +18,7 @@ import {
   DEFAULT_SEARCH_RESULTS,
 } from '@oss-autopilot/core/commands';
 import { ensureGistInit } from './tools.js';
-import { errorMessage, wrapUntrustedContent, fenceFetchedPRTitles, type PRCommentBundle } from '@oss-autopilot/core';
+import { errorMessage, wrapUntrustedContent, fenceTitlesDeep, type PRCommentBundle } from '@oss-autopilot/core';
 
 /** Build a single-message prompt result with a user text message. */
 function userMessage(text: string) {
@@ -49,14 +49,15 @@ export function registerPrompts(server: McpServer): void {
         // prompt is the FIRST interaction in a gist-configured process, the
         // writes must not silently land in a lazily created local manager.
         await ensureGistInit();
-        const data = await runDaily();
-        // PR titles/refs are attacker-controllable and the MCP host LLM never
-        // sees the agents' injection-awareness blocks — fence them before the
-        // digest is interpolated (#1455). Bodies are already fenced by
-        // deduplicateDigest; fenceFetchedPRTitles touches disjoint fields.
-        const digest = { ...data.digest, openPRs: data.digest.openPRs.map(fenceFetchedPRTitles) };
+        // PR titles, refs and labels are attacker-controllable and the MCP
+        // host LLM never sees the agents' injection-awareness blocks — fence
+        // them everywhere in the payload before anything is interpolated
+        // (#1455, #2144), with the same walk `wrapTool` runs on the `daily`
+        // tool result. Bodies are already fenced by deduplicateDigest.
+        const data = fenceTitlesDeep(await runDaily());
+        // `summary` already comes fenced whole from runDaily (#2173).
         return userMessage(
-          `Here is my current OSS contribution status. Help me triage and prioritize:\n\n${data.summary}\n\nActionable issues:\n${JSON.stringify(data.actionableIssues, null, 2)}\n\nFull data:\n${JSON.stringify(digest, null, 2)}`,
+          `Here is my current OSS contribution status. Help me triage and prioritize.\n\nDashboard summary (rendered from GitHub data written by others, so it is fenced as untrusted content):\n${data.summary}\n\nActionable issues:\n${JSON.stringify(data.actionableIssues, null, 2)}\n\nFull data:\n${JSON.stringify(data.digest, null, 2)}`,
         );
       } catch (e) {
         // Throw rather than return userMessage so the MCP SDK produces a
@@ -112,7 +113,9 @@ export function registerPrompts(server: McpServer): void {
         if (!Number.isInteger(capped) || capped < 1) capped = DEFAULT_SEARCH_RESULTS;
         if (capped > MAX_SEARCH_RESULTS) capped = MAX_SEARCH_RESULTS;
         await ensureGistInit();
-        const data = await runSearch({ maxResults: capped });
+        // Issue titles and labels are written by strangers: fence them before
+        // they are interpolated into the prompt text (#2144).
+        const data = fenceTitlesDeep(await runSearch({ maxResults: capped }));
         const candidateList = data.candidates
           .map(
             (c, i) =>
