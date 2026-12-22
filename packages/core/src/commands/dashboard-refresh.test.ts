@@ -48,7 +48,6 @@ vi.mock('./dashboard-data.js', async (importOriginal) => ({
 import * as http from 'node:http';
 import { getStateManager, resetStateManager, StateManager } from '../core/index.js';
 import { ConfigurationError } from '../core/errors.js';
-import { getRateLimitCallbacks, setMaxRateLimitWait } from '../core/github.js';
 import { makeDailyDigest, makeFetchedPR } from '../core/test-utils.js';
 import type { DailyDigest } from '../core/types.js';
 import type { DashboardFetchResult } from './dashboard-data.js';
@@ -325,19 +324,6 @@ describe('a daily run in a terminal (#2149)', () => {
     expect(failed.body.lastUpdated).toBe(CACHED_AT);
 
     expect(await shownAge()).toBe(SAVED_BY_CLI_AT);
-  });
-});
-
-describe('a long rate limit', () => {
-  it('is reported at once by the server instead of waited out', async () => {
-    setMaxRateLimitWait(Infinity);
-    await start(null);
-
-    const callbacks = getRateLimitCallbacks();
-    const asked = { method: 'GET', url: '/search/issues' };
-    expect(callbacks.onRateLimit(3000, asked, {}, 0)).toBe(false);
-    // The search limit's one-minute window can be reported as 61 seconds.
-    expect(callbacks.onRateLimit(61, asked, {}, 0)).toBe(true);
   });
 });
 

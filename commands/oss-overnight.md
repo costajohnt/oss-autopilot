@@ -44,8 +44,8 @@ Parse the JSON envelope. `data` has:
 | `prepare` | Items an agent can work on without external side effects: `ci_failing`, `merge_conflict`, `needs_changes`. Each has `url`, `label`, `reason`. A `ci_failing` item on a repo whose primary language is not JavaScript or TypeScript goes to `judgment` instead (#1697): the headless allowlist runs node/pnpm/npm only, so its suite cannot be verified here. The same gate skips such repos when picking `implement`. |
 | `judgment` | Items that need you: maintainer replies to answer, issue conversations with a new response, PR checklists with unticked boxes (ticking them is a `gh pr edit` write). Already in the report; do nothing with them. |
 | `failures`, `warnings` | Already in the report, one line per PR that could not be fetched. |
-| `carriedPrepared` | Branches kept from an earlier run today; a re-run never drops recorded work. |
-| `implement` | The one curated-list issue to implement tonight (#1715): `url`, `repo`, `number`, `title`, `reason`; `null` when the list is absent, its Pursue tier is exhausted, or every Pursue repo has an open PR of yours. See Step 2a. |
+| `carriedPrepared` | Branches kept from an earlier run: all of them on a same-day re-run, else the ones not pushed yet whose worktree or bundle still exists (#2177). They are in the report under "Earlier prepared branches"; do nothing with them. |
+| `implement` | The one curated-list issue to implement tonight (#1715): `url`, `repo`, `number`, `reason`; `null` when the list is absent, its Pursue tier is exhausted, or every Pursue repo has an open PR of yours. See Step 2a. |
 | `gistSyncWarning` | Present when the run could not be pushed to the Gist. Append it under "Check problems". |
 | `pendingLearnings` | Present when recently merged PRs have review feedback not yet distilled into per-repo guidelines (`repos`, `prCount`). Never extracted here; noted in the report (Step 2b). |
 
@@ -80,6 +80,9 @@ or `$(...)` it contains. The CLI reads the file instead.
     --url "{url}" --from-report "{data.reportPath}.preparer.txt" --json
   ```
   `{url}` and `{data.reportPath}` come from the CLI's own JSON, not from the agent.
+  If `record` refuses (an unusual branch name, URL or worktree; its error says
+  why), treat the item as blocked with that error as the note, so the branch
+  is at least named in the report.
 - `STATUS: blocked` → append one line to the report file under a `## Blocked` heading
   (create it if missing): `- {label} {url} — {NOTE}`. Do not retry.
 - Agent failed or returned nothing → same as blocked, with the note `agent returned no result`.
@@ -135,7 +138,18 @@ Append one line to the report under a `## Learnings` heading:
 
 ## Step 3: Finish
 
-Print, in this order:
+Publish the report once more. The Blocked and Learnings lines are appended to
+the local file only, so without this the Gist copy and the handoff copy can
+miss them (#2177):
+
+```bash
+node "${CLAUDE_PLUGIN_ROOT}/packages/core/dist/cli.bundle.cjs" overnight publish --report "{data.reportPath}" --run-at "{data.runAt}" --json
+```
+
+It refuses when that run is not the one on record, which happens when Step 1
+could not sync to the Gist, or when another machine with the same username
+ran on the same date since. If it fails, or `data.gistSyncWarning` is present,
+print that line too. Then print, in this order:
 
 1. `Overnight report: <reportPath>`
 2. `Prepared: <n>  Blocked: <m>  Needs your judgment: <data.judgment.length>`
@@ -229,20 +243,33 @@ repo the tick can write would run the tick's hooks, `core.fsmonitor`,
 So the handoff is data only. Set `OSS_AUTOPILOT_HANDOFF_DIR` to the same
 directory for both users (writable by the tick, readable by the pusher):
 
-- `overnight run`, `record` and `implement-blocked` write `last-overnight.json`
+- `overnight run`, `record`, `implement-blocked` and `publish` write `last-overnight.json`
   (the state record, without local paths), `report.md`, and for each recorded
   branch a `git bundle` (`record` refuses a branch it cannot bundle, so it
-  needs `--worktree` or a `WORKTREE:` line).
+  needs `--worktree` or a `WORKTREE:` line). Bundles are named by repository,
+  PR or issue number and branch. A branch that was not pushed is handed over
+  again by the next run, up to the newest 25; one that drops out is named in
+  the report under "Check problems".
 - `overnight push-prep` treats all of it as untrusted input: no symlinks,
   FIFOs or hard links, size caps, schema check. It fetches each bundle into a
   fresh private repo and pushes from there. The target is the PR's head repo
   (or `<login>/<repo>` for an implement-mode issue), and on top of the gates
   above it must be a fork of the PR's repo. It then writes the run into its
   own state and report and publishes both to the Gist, so the tick's user
-  needs no Gist write access either.
+  needs no Gist write access either. The tick cannot see those pushes unless
+  it reads the same Gist, so a pushed branch may be handed over again;
+  push-prep skips it as `already pushed`.
 
-The report itself travels too: in Gist mode, `overnight run`, `overnight
-record` and `overnight push-prep` each publish the rendered report as the
+When two machines share a Gist, each run keeps the other's branches as the
+record describes them: a branch pushed elsewhere since the last sync reads as
+pushed, and one recorded elsewhere is added, never replaced. But a run cannot
+check a worktree on another machine, so a run on the second machine drops the
+first machine's unpushed branches from the record and names them in the
+report under "Check problems"; the branch stays in its worktree there. A
+machine id on entries, so each run judges only its own, is a follow-up.
+
+The report itself travels too: in Gist mode, `overnight run`, `record`,
+`implement-blocked`, `publish` and `push-prep` each publish the rendered report as the
 Gist file `overnight-report.md`, and `overnight report` prints it on any
 machine (the local file when it exists, else the Gist copy). `startup`'s
 `overnight.reportAvailable` says which (`local`, `gist`, `none`). In the morning, `/oss` on the other machine shows the
@@ -304,7 +331,7 @@ with the abbreviations git accepts such as `--upl` and a value attached to a
 short option such as `-x<cmd>`; push by another name (`send-pack`,
 `http-push`), `git credential`, `gh auth`, `security`, and reads of the
 credential files (`~/.config/gh`, `~/.ssh`, `~/.npmrc`, `~/.netrc`,
-`~/.git-credentials`). Those `Read(~/...)` rules are documented syntax and
+`~/.git-credentials`, and the MCP server's `~/.oss-autopilot/mcp.token`). Those `Read(~/...)` rules are documented syntax and
 best effort: they cover the file tools and the file commands Bash recognises,
 and a subprocess can still read the files. These rules match text anywhere in
 a command, a quoted commit message included, which is why the preparer

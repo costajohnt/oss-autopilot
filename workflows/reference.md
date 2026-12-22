@@ -37,12 +37,14 @@ Local-only commands (no GitHub token needed): `checkSetup`, `cleanup`, `config`,
 
 # Overnight prepare-and-queue run (#1574): daily check, prepare/judgment
 # buckets, morning report under ~/.oss-autopilot/reports/. Never pushes,
-# posts, or merges. `record` appends a branch an agent prepared; `schedule`
+# posts, or merges. `record` appends a branch an agent prepared; `publish`
+# sends the finished report to the Gist and the handoff directory; `schedule`
 # renders (or with --install writes) the launchd plist for /oss-overnight.
 # `push-prep` (#1698) is the post-tick scheduler step, never run by the model:
 # pushes each recorded branch to prep/<branch> on the user's fork only.
 <prefix> overnight run --json
 <prefix> overnight record --url <url> --branch <name> [--worktree <path>] [--note <text>] --json
+<prefix> overnight publish --report <report-path> --run-at <iso> --json
 <prefix> overnight push-prep [--dry-run] --json
 <prefix> overnight schedule [--hour <n>] [--claude-path <path>] [--install] --json
 ```
@@ -171,11 +173,13 @@ The draft protocol, "Before drafting a comment" and "Approval to post" live in [
 <prefix> work claim <url> --kind <implementation|pr> --session <name> [--branch <b>] [--worktree <path>] [--run-id <id>] [--ttl <hours>] [--takeover] --json
 <prefix> work finish <issue-url> --session <name> --json      # branch ready to collect; refused if another session holds it; claim: null = not recorded
 <prefix> work release <url> --json                            # drop one claim
-<prefix> work release <url> --pr <pr-url> --json             # after pr-create: also record the PR for the pacing caps
+<prefix> work release <url> --pr <pr-url> --json             # also record the PR for the pacing caps (pr-create does it too; needed after its recordWarning)
 <prefix> work release --session <name> [--kind pr] --json     # drop a session's claims (Session End)
 <prefix> work list --json                                     # live claims (Gist mode: refreshed first, throttled; warnings[] when the refresh failed and the list may be stale)
 
-# Fetch the target repo's PR description template (used by the draft-first workflow)
+# Fetch the target repo's PR description templates (used by the draft-first workflow). templates[] has every one
+# (source, template), wherever the repo or its organisation keeps them; template is the default one, null when no
+# template has the default name (then pick from templates[], if any). error set: they could not be read, so "none" is not known.
 <prefix> pr-template <owner/repo> --json
 
 # Check owner/repo against the per-repo open-PR cap (maxOpenPRsColdRepo / maxOpenPRsPerRepo)
@@ -183,13 +187,18 @@ The draft protocol, "Before drafting a comment" and "Approval to post" live in [
 <prefix> repo-cap <owner/repo> --json
 
 # List your forks and which could be deleted (#1912). A fork is prunable only when no open PR (by any account) has
-# it as head or targets it, every branch tip you authored or committed was the head of a merged or closed PR into
+# it as head or targets it, no closed or merged PR targets it (its commits may live only in the fork), every branch tip you authored or committed was the head of a merged or closed PR into
 # another repository or was merged into one (PR state, not ancestry; a PR merged inside the fork does not count),
-# local state does not refer to it, and it (or its parent) is not on keepForks. A tip authored and committed under
-# an email not linked to your account and dated before the fork was created is not recognised as yours. Dry run by default; the output
-# carries setDigest and, when something is prunable, the exact apply command. Never run --apply yourself: deleting
+# local state does not refer to it, and it (or its parent) is not on keepForks (names resolved through renames; a stored repo that is itself a fork also protects its parent and source).
+# A fork named like a referenced repo that GitHub does not return (unresolvedReferences) is kept too. A tip authored and committed under
+# an email not linked to your account and dated before the fork was created is not recognised as yours. Every other
+# branch without a finished PR must be in the parent (compared with its default branch, then its branch of the same
+# name); a fork with a release, a tag the parent lacks, or a tag the parent moved off a commit it no longer has is kept, and anything that cannot be read or compared keeps
+# the fork. Each prunable fork lists its branches with tip and why they are safe (safeBranches). Dry run by default; the output
+# carries setDigest (fork names and branch tips) and, when something is prunable, the exact apply command. Never run --apply yourself: deleting
 # forks is the user's decision in a terminal. It needs the delete_repo scope (gh auth refresh -h github.com -s
-# delete_repo, which the user runs), refuses when the set differs from the dry run's digest, re-checks each fork
+# delete_repo, which the user runs), refuses when the set differs from the dry run's digest or a keepForks entry names
+# no repository GitHub returns (unresolvedKeepForks), re-checks each fork
 # right before its delete, and is refused in unattended runs. The MCP fork-prune tool is the dry run only.
 <prefix> fork-prune --json
 
@@ -202,21 +211,36 @@ The draft protocol, "Before drafting a comment" and "Approval to post" live in [
 # disclosure-required repo needs. --title-file: the staged title, which fails with a WIP marker unless --draft.
 # --template-file: the repo's PR template; body lines copied from it do not count as a description. The match is
 # whole-line, so a placeholder edited by one character counts as prose.
+# A title, a body or an issue makes it a new PR: repo-cap and pacing then run, with or without an issue (#2130). With no
+# issue given, the first one of the target repo the body closes is checked; competing-work warns about any other issue
+# the body closes. acceptKeys on a check lists the keys pr-create --accept needs for it. The base field is always a plain
+# branch name (the command fails on any other), and remoteRepo is the repository the remote field points at.
 # pr-description comes back skipped without --title-file and --body-file: the gate did not run.
 # pacing fails with "deferred:" at a maxNewPrsPerDay / maxNewForksPerDay cap. The fork cap is a soft limit: it counts a repo's
 # first known PR as a new fork and gates only a PR from a clone with no fork remote of the user's.
+# upstream-drift compares the first 500 changed files and commit-rules the newest 200 commits: past that they warn
+# (state partial) and say how many were not looked at.
 # pr-language fails when the staged title or body (scored apart) is mostly in a non-Latin script the repo's docs do
 # not use (#1909). The title drops its Conventional Commits prefix and fails only when over two thirds of its letters
 # are foreign, so `Add 微信支付 support` passes. --allow-script-mismatch makes it a warning.
 <prefix> pr-preflight [issue-url-or-number] [--dir <path>] [--base <branch>] [--fetch] [--local] [--title-file "<draft-path>"] [--body-file "<draft-path>"] [--template-file "<draft-path>"] [--draft] [--allow-script-mismatch] --json
 
 # The only way to open a PR (#2085): fetches the target branch and runs the preflight checks on the staged title and
-# body (pr-description always runs). It creates nothing on a failed GitHub read, a fail, or a warn whose <id>:<state> key
-# is not in --accept (the state is competing-work's verdict, else the status; a refusal prints each key in brackets);
-# competing-work is the only fail --accept can pass. --head is <fork-owner>:<branch> (owner: you or the target
-# repo's owner), must be the branch checked out in --dir, and must be pushed at the checked commit. It then opens the PR
-# with exactly that title, body and --draft value. Refused when unattended.
-<prefix> pr-create [issue-url-or-number] --head <owner:branch> --title-file "<draft-path>" --body-file "<draft-path>" [--template-file "<draft-path>"] [--dir <path>] [--base <branch>] [--draft] [--allow-script-mismatch] [--accept <id:state,...>] --json
+# body (pr-description, repo-cap and pacing always run). It creates nothing on a failed GitHub read, a fail, or a warn
+# whose <id>:<state> keys are not all in --accept (a check's acceptKeys, one per reason it warns; a refusal prints them
+# in brackets); competing-work is the only fail --accept can pass. States: upstream-drift overlap, behind, stale,
+# no-remote, no-base, partial; base-branch not-default, fork, renamed-default; head-branch default-branch, no-username,
+# no-fork; repo-cap excluded, at-cap; repo-policy one per rule; commit-rules the broken rule ids, partial;
+# competing-work its verdict, other-issues; working-tree and pr-language warn.
+# --template-file: only its lines that the repo's own templates have (read from GitHub) are exempt from the
+# description check; templateNote says how many, or that the read failed and none is.
+# The new PR is recorded for the pacing caps; recordWarning set: the PR is open, but record it with work release --pr.
+# --expect-title-sha256 and --expect-body-sha256 are the hashes draft show returned for the text the user approved; a
+# file changed since is refused. --head defaults to the checked-out branch in the repo origin points at (#2142); given,
+# it is <fork-owner>:<branch> (owner: you or the target repo's owner). The head must be the branch checked out in --dir
+# and pushed at the checked commit. It then opens the PR with exactly that title, body and --draft value, and reports
+# every skipped check. Refused when unattended.
+<prefix> pr-create [issue-url-or-number] --title-file "<draft-path>" --expect-title-sha256 <hex> --body-file "<draft-path>" --expect-body-sha256 <hex> [--head <owner:branch>] [--template-file "<draft-path>"] [--dir <path>] [--base <branch>] [--draft] [--allow-script-mismatch] [--accept <id:state,...>] --json
 
 # Compute the fresh repo health rubric (1–10 rubricScore + verdict) for owner/repo;
 # includes the cached historyScore when one exists (#1271, #1465 — docs/repo-scores.md)

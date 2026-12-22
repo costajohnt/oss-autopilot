@@ -45,6 +45,7 @@ import type { FetchPRsResult } from '../core/pr-monitor.js';
 import type { DailyWarning, ParseIssueListOutput } from '../formatters/json.js';
 import { batchOnFreshBaseline } from './daily-dismiss-filter.js';
 import {
+  confirmRepoTransfers,
   evictNeverTrackedRepos,
   fetchClosedLedgerGap,
   fetchMergedLedgerGap,
@@ -178,7 +179,17 @@ export function isDormantShelved(pr: ShelvePartitionPR): boolean {
 }
 
 type ShelvePartitionPR = Pick<FetchedPR, 'url'> &
-  Partial<Pick<FetchedPR, 'stalenessTier' | 'status' | 'actionReason' | 'actionReasons' | 'lastMaintainerActivityAt'>>;
+  Partial<
+    Pick<
+      FetchedPR,
+      | 'stalenessTier'
+      | 'status'
+      | 'actionReason'
+      | 'actionReasons'
+      | 'lastMaintainerActivityAt'
+      | 'lastMaintainerComment'
+    >
+  >;
 type ShelveConfig = Pick<AgentState['config'], 'shelvedPRUrls' | 'shelvedPRInfo'>;
 
 /**
@@ -554,7 +565,8 @@ export async function fetchDashboardData(token: string): Promise<DashboardFetchR
 
   // The banner line for the rows kept in their place comes from the digest (buildDashboardJson).
   if (failures.length > 0) {
-    const message = `could not load ${failures.length} open PR(s)`;
+    // The cause goes on the banner too: for a used-up quota it says when to try again (#2180).
+    const message = `could not load ${failures.length} open PR(s): ${failures[0].error}`;
     partialFailures.push(message);
     warn(MODULE, message);
   }
@@ -570,6 +582,11 @@ export async function fetchDashboardData(token: string): Promise<DashboardFetchR
   }
   // Same for a recent-list truncation (#1928): the short label here, the full sentence already logged.
   partialFailures.push(...recentListTruncations.map((truncation) => truncation.label));
+
+  const searchedPRs = [...mergedResult.searchedPRs, ...closedResult.searchedPRs];
+  const renameWarnings: DailyWarning[] = [];
+  const transfers = await confirmRepoTransfers(octokit, stateManager, searchedPRs, renameWarnings, gapOptions);
+  if (renameWarnings.length > 0) partialFailures.push('check renamed repos');
 
   const openRefs = openPRRefs(openFetch);
   // Reset per attempt, so a retried batch does not report twice.
@@ -612,7 +629,7 @@ export async function fetchDashboardData(token: string): Promise<DashboardFetchR
       // Separate guards, so one failing does not skip the other.
       if (!isSuperseded) {
         try {
-          syncLedgersWithGitHub(stateManager, [...mergedResult.searchedPRs, ...closedResult.searchedPRs], openRefs);
+          syncLedgersWithGitHub(stateManager, transfers, openRefs);
         } catch (error) {
           batchFailures.push('clean up PR ledgers');
           warn(MODULE, `Failed to clean up PR ledgers: ${errorMessage(error)}`);

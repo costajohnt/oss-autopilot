@@ -113,10 +113,47 @@ describe('isAcknowledgmentComment', () => {
     expect(isAcknowledgmentComment('Will Review')).toBe(true);
   });
 
-  it('should match keywords embedded in short messages', () => {
+  it('should accept short messages made only of acknowledgment phrases', () => {
     expect(isAcknowledgmentComment('Thanks for the fix!')).toBe(true);
     expect(isAcknowledgmentComment('LGTM, ship it')).toBe(true);
     expect(isAcknowledgmentComment('Looks good to me')).toBe(true);
+    expect(isAcknowledgmentComment('Thanks @contributor, great work! 🎉')).toBe(true);
+    expect(isAcknowledgmentComment('Got it, thanks. I’ll take a look tomorrow.')).toBe(true);
+    expect(isAcknowledgmentComment('LGTM and thanks for working on this')).toBe(true);
+  });
+
+  it.each([
+    '/lgtm\n/approve',
+    'LGTM, approved!',
+    'LGTM +1',
+    'Thanks, merging',
+    'Approved',
+    '/approve',
+    'Merging, thanks!',
+  ])('should accept an approval or merge note as an acknowledgment: %s', (comment) => {
+    expect(isAcknowledgmentComment(comment)).toBe(true);
+  });
+
+  it.each(['LGTM, but please rename x', 'Approved, please squash first', 'Merging once the tests are green'])(
+    'should keep a request that carries an approval word: %s',
+    (comment) => {
+      expect(isAcknowledgmentComment(comment)).toBe(false);
+    },
+  );
+
+  it.each([
+    'Tests fail on Windows as noted above.',
+    'Looks good except the lint failures.',
+    'Thanks! Could you rename this to foo.',
+    'Thanks, the tests are still failing on Windows.',
+    'Thanks for the update, tests fail',
+    'Thanks in advance',
+    'No thanks',
+    'Will review once CI is green',
+    'Great work',
+    'LGTM\n```\nTypeError: x is undefined\n```',
+  ])('should reject a comment that says anything else: %s (#2140)', (comment) => {
+    expect(isAcknowledgmentComment(comment)).toBe(false);
   });
 
   it('should reject comments with question marks', () => {
@@ -156,7 +193,7 @@ describe('isAcknowledgmentComment', () => {
     expect(isAcknowledgmentComment('Looks good, but change the default')).toBe(false);
   });
 
-  // One case per request word; without the word the same comment is an acknowledgment.
+  // One case per request word.
   it.each([
     ['please', 'Thanks, please fix the tests'],
     ['pls', 'Thanks, pls fix the tests'],
@@ -171,15 +208,8 @@ describe('isAcknowledgmentComment', () => {
     ['squash', 'Thanks, squash the commits'],
     ['add', 'Thanks, add a test for this'],
     ['remove', 'Thanks, remove the debug log'],
-  ])('should reject an acknowledgment that carries the request word "%s" (#1916)', (word, comment) => {
+  ])('should reject an acknowledgment that carries the request word "%s" (#1916)', (_word, comment) => {
     expect(isAcknowledgmentComment(comment)).toBe(false);
-    expect(isAcknowledgmentComment(comment.replace(word, ''))).toBe(true);
-  });
-
-  it('should match request words on word boundaries only (#1916)', () => {
-    // "address" contains "add", "butter" contains "but"
-    expect(isAcknowledgmentComment('Thanks, I will look at the address parsing')).toBe(true);
-    expect(isAcknowledgmentComment('Thanks for the butter')).toBe(true);
   });
 });
 

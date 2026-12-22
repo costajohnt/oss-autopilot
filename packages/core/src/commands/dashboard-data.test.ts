@@ -1326,10 +1326,32 @@ describe('fetchDashboardData', () => {
         ...makePRCountsResult(),
         searchedPRs: [{ url: 'https://github.com/new/r/pull/3', title: 'moved' }],
       });
+      mockGetOctokit.mockReturnValueOnce({
+        repos: { get: vi.fn().mockResolvedValue({ data: { full_name: 'new/r' } }) },
+      });
 
       await fetchDashboardData('test-token');
 
       expect(mockRenameRepo).toHaveBeenCalledWith('old/r', 'new/r');
+    });
+
+    it('reports a rename it could not confirm, and aborts on a rate limit (#2141)', async () => {
+      mockGetMergedPRs.mockReturnValue([
+        { url: 'https://github.com/old/r/pull/3', title: 'moved', mergedAt: '2026-01-01T00:00:00Z' },
+      ]);
+      mockFetchUserMergedPRCounts.mockResolvedValue({
+        ...makePRCountsResult(),
+        searchedPRs: [{ url: 'https://github.com/new/r/pull/3', title: 'moved' }],
+      });
+      const get = vi.fn().mockRejectedValue(new Error('API rate limit exceeded'));
+      mockGetOctokit.mockReturnValueOnce({ repos: { get } }).mockReturnValueOnce({ repos: { get } });
+
+      const { partialFailures } = await fetchDashboardData('test-token');
+      expect(partialFailures).toEqual(['check renamed repos']);
+      expect(mockRenameRepo).not.toHaveBeenCalled();
+
+      mockIsRateLimitOrAuthError.mockReturnValueOnce(true);
+      await expect(fetchDashboardData('test-token')).rejects.toThrow('rate limit');
     });
 
     it('still stores and serves the digest when the eviction throws', async () => {
@@ -1695,7 +1717,7 @@ describe('fetchDashboardData', () => {
       expect(result.digest.summary.totalActivePRs).toBe(2);
       expect(mockSetLastDigest).toHaveBeenCalledWith(result.digest);
       expect(Object.keys(result.digest.carriedPRs ?? {})).toEqual([failed.url]);
-      expect(result.partialFailures).toEqual(['could not load 1 open PR(s)']);
+      expect(result.partialFailures).toEqual(['could not load 1 open PR(s): HTTP 502']);
     });
 
     it('still reports a PR no earlier digest knows', async () => {
@@ -1705,7 +1727,7 @@ describe('fetchDashboardData', () => {
 
       expect(result.digest.openPRs.map((pr) => pr.url)).toEqual([loaded.url]);
       expect(result.digest.carriedPRs).toBeUndefined();
-      expect(result.partialFailures).toEqual(['could not load 1 open PR(s)']);
+      expect(result.partialFailures).toEqual(['could not load 1 open PR(s): HTTP 502']);
     });
 
     it('treats it as open for the closed ledger and as engaged for its issue', async () => {
@@ -1860,7 +1882,7 @@ describe('fetchDashboardData', () => {
       expect(mockSetLastDigest).not.toHaveBeenCalled();
       expect(mockEvictClosedPRs).not.toHaveBeenCalled();
       // Still reported: the other run may have missed the same PR.
-      expect(result.partialFailures).toEqual(['could not load 1 open PR(s)']);
+      expect(result.partialFailures).toEqual(['could not load 1 open PR(s): HTTP 502']);
     });
 
     it('is replaced when it was generated before this refresh began', async () => {
@@ -2145,6 +2167,13 @@ describe('fetchDashboardData', () => {
   it('returns empty partialFailures when all sub-fetches succeed', async () => {
     const result = await fetchDashboardData('test-token');
     expect(result.partialFailures).toEqual([]);
+  });
+
+  it('says which PR checks failed and why, so a shortened list does not look complete (#2180)', async () => {
+    const error = 'API rate limit exceeded (GitHub rate limit resets at 2026-01-01T00:00:00.000Z)';
+    mockFetchUserOpenPRs.mockResolvedValue({ prs: [], failures: [{ error, prUrl: 'https://github.com/o/r/pull/1' }] });
+    const result = await fetchDashboardData('token');
+    expect(result.partialFailures).toEqual([`could not load 1 open PR(s): ${error}`]);
   });
 
   it('records the failing label in partialFailures when a sub-fetch degrades', async () => {

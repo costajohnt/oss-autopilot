@@ -187,6 +187,68 @@ describe('a file handed to post, claim or guidelines store is pinned to the appr
   });
 });
 
+describe('the title and body pr-create publishes are shown and pinned (#2145)', () => {
+  /** A `pr-create` command line; prose that only names the command takes no file. */
+  const PR_CREATE = /\bpr-create\b.*--(?:title|body)-file\b/;
+  const invocations = PROMPT_FILES.flatMap((file) =>
+    readPrompt(file)
+      .split('\n')
+      .filter((line) => PR_CREATE.test(line))
+      .map((line) => `${file}: ${line.trim()}`),
+  );
+
+  it('sanity: the scan finds the ready and draft commands and the reference entry', () => {
+    expect(invocations.length).toBeGreaterThanOrEqual(3);
+  });
+
+  it('every such line carries the hash of the title and of the body', () => {
+    const unpinned = invocations.filter(
+      (line) => !line.includes('--expect-title-sha256') || !line.includes('--expect-body-sha256'),
+    );
+    expect(unpinned, 'Add both hashes from `draft show`').toEqual([]);
+  });
+
+  it('the workflow shows both files with draft show, after the gate and before the push', () => {
+    const text = readPrompt('workflows/draft-first-workflow.md');
+    const order = [
+      '### 2. Preflight Gate',
+      '### 3. Show PR Summary',
+      'draft show "<pr-title-path>" --json',
+      'draft show "<pr-body-path>" --json',
+      '### 4. Confirm Push',
+      'pr-create "{issueContext.url}" --title-file',
+    ].map((marker) => text.indexOf(marker));
+    expect(order).not.toContain(-1);
+    expect(order).toEqual(order.toSorted((a, b) => a - b));
+  });
+});
+
+describe('refs in prompt commands come from the CLI and are quoted (#2142, #2174)', () => {
+  /** `gh repo view` with no repository names the upstream repo in a clone with an `upstream` remote. */
+  const BARE_REPO_VIEW = /\bgh repo view\s+--json[^\n`]*/g;
+  const DEFAULT_BRANCH_READ = /\bdefaultBranchRef\b[^\n`]*/g;
+  /** A Git command with an unquoted `<remote>/<branch>` made of placeholders. */
+  const UNQUOTED_REF =
+    /\bgit (?:checkout|rebase|worktree add|diff)\b[^\n`]*\s(?:[\w-]+|[{<][\w.-]+[}>])\/[{<][\w.-]+[}>]/g;
+
+  it('the patterns match the old commands and skip the new ones', () => {
+    expect("x=$(gh repo view --json owner --jq '.owner.login')".match(BARE_REPO_VIEW)).toHaveLength(1);
+    expect('gh repo view OWNER/REPO --json description'.match(BARE_REPO_VIEW)).toBeNull();
+    const old = ['git rebase upstream/<main>', 'git checkout -b {f} {remote}/{upstreamDefault}'];
+    for (const command of old) expect(command.match(UNQUOTED_REF), command).toHaveLength(1);
+    expect('git checkout -b "{f}" "{remote}/{upstreamDefault}"'.match(UNQUOTED_REF)).toBeNull();
+  });
+
+  it('no prompt file reads the fork or the default branch from gh', () => {
+    expect(findInPrompts(BARE_REPO_VIEW), 'Read the target from `pr-preflight`, the head from `pr-create`').toEqual([]);
+    expect(findInPrompts(DEFAULT_BRANCH_READ), 'Read `data.base` from `pr-preflight`').toEqual([]);
+  });
+
+  it('no prompt file puts an unquoted placeholder ref in a git command', () => {
+    expect(findInPrompts(UNQUOTED_REF)).toEqual([]);
+  });
+});
+
 describe('prompt files do not put text to post or store on a command line (#1930)', () => {
   it('no `guidelines store --content` with a quoted or placeholder value', () => {
     expect(findInPrompts(/--content\s+["'<{$][^\n]{0,40}/g)).toEqual([]);

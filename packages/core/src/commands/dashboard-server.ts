@@ -24,7 +24,6 @@ import {
   StateLockTimeoutError,
   ConfigurationError,
 } from '../core/errors.js';
-import { setMaxRateLimitWait } from '../core/github.js';
 import { warn } from '../core/logger.js';
 import { validateUrl, validateGitHubUrl, PR_URL_PATTERN, ISSUE_URL_PATTERN } from './validation.js';
 import type { ActionRequest } from './dashboard-data.js';
@@ -69,13 +68,6 @@ const MODULE = 'dashboard-server';
 const MAX_BODY_BYTES = 10_240;
 
 const REQUEST_TIMEOUT_MS = 30_000;
-
-/**
- * Every refresh joins the one in flight, so one that sleeps until an hourly
- * limit resets blocks them all without a word. Long enough for GitHub's
- * one-minute search window, whose reset can be reported as 61 seconds.
- */
-const MAX_RATE_LIMIT_WAIT_SECONDS = 65;
 
 const MIME_TYPES: Record<string, string> = {
   '.html': 'text/html',
@@ -258,7 +250,6 @@ function sendConflict(res: http.ServerResponse): void {
 export async function startDashboardServer(options: DashboardServerOptions): Promise<void> {
   const { port: requestedPort, assetsDir, token, open } = options;
   const serverToken = new DashboardToken(token);
-  setMaxRateLimitWait(MAX_RATE_LIMIT_WAIT_SECONDS);
 
   // Gist-sync lifecycle state machine (#1457): pending push warnings (#1417),
   // degraded recovery with throttle/halt (#1433), loss notices (#1443). It

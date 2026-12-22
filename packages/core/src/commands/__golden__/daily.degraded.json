@@ -86,7 +86,7 @@
     "criticalIssueCount": 0,
     "reason": "You have capacity"
   },
-  "summary": "One PR needs attention; one waiting on review.",
+  "summary": "<github-content label=\"daily-summary\" source=\"daily-summary\">One PR needs attention; one waiting on review.</github-content>",
   "briefSummary": "2 active PRs: 1 needs attention",
   "actionableIssues": [
     {

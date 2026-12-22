@@ -263,6 +263,16 @@ export function getHttpStatusCode(error: unknown): number | undefined {
   return undefined;
 }
 
+/**
+ * Whether a failed request may have been carried out all the same. A 4xx was
+ * refused; after a 5xx or a dropped connection only the reply may be missing,
+ * so a write must be looked up before it is sent again (#2196).
+ */
+export function isOutcomeUnknown(error: unknown): boolean {
+  const status = getHttpStatusCode(error);
+  return status === undefined || status >= 500;
+}
+
 /** `HTTP 404` when the error carries a status, else undefined. */
 export function httpStatusLabel(error: unknown): string | undefined {
   const status = getHttpStatusCode(error);
@@ -284,6 +294,18 @@ export function isRateLimitError(error: unknown): boolean {
     return msg.includes('rate limit');
   }
   return false;
+}
+
+/**
+ * Detect GitHub's primary GraphQL rate limit. Unlike a REST 429/403, an
+ * exhausted GraphQL point budget arrives as an HTTP 200 with an
+ * `errors[].type === 'RATE_LIMITED'` entry and NO numeric `.status`, so the
+ * HTTP-status-based {@link isRateLimitOrAuthError} misses it. Treat it as fatal
+ * (rethrow) rather than silently absorbing it into the REST fallback.
+ */
+export function isGraphqlRateLimited(err: unknown): boolean {
+  const errors = (err as { errors?: Array<{ type?: string } | null> } | null)?.errors;
+  return Array.isArray(errors) && errors.some((e) => e?.type === 'RATE_LIMITED');
 }
 
 /**
