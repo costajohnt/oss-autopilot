@@ -1,6 +1,6 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { renderHook, act } from '@testing-library/preact';
-import { useCelebration } from './use-celebration';
+import { useCelebration, MANUAL_CELEBRATION_MESSAGE } from './use-celebration';
 
 const STORAGE_KEY = 'oss-autopilot-merged-count';
 
@@ -208,6 +208,21 @@ describe('useCelebration', () => {
     });
 
     expect(result.current.celebration).toBeNull();
+  });
+
+  // ── Manual trigger ──
+
+  it('trigger shows a message that names no merge count and leaves the stored count alone (#2172)', () => {
+    localStorage.setItem(STORAGE_KEY, '5');
+    const { result } = renderHook(() => useCelebration(5));
+
+    act(() => {
+      result.current.trigger();
+    });
+
+    expect(result.current.celebration?.message).toBe(MANUAL_CELEBRATION_MESSAGE);
+    expect(result.current.celebration?.message).not.toMatch(/merged/i);
+    expect(localStorage.getItem(STORAGE_KEY)).toBe('5');
   });
 
   // ── Rerender-based tests (multi-fetch page load sequences) ──

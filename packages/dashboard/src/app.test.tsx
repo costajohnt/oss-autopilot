@@ -207,6 +207,116 @@ describe('App', () => {
       expect(rows[0]!.textContent).toContain('Add feature');
     });
 
+    it('finds a PR by owner/repo#N, by #N and by its URL, as the row shows it (#2172)', async () => {
+      const { container } = render(<App />);
+      await waitFor(() => expect(container.querySelector('.dashboard')).toBeTruthy());
+      const searchInput = container.querySelector('.filter-input') as HTMLInputElement;
+
+      fireEvent.input(searchInput, { target: { value: 'a/b#2' } });
+      expect([...container.querySelectorAll('.pr-row')].map((r) => r.textContent)).toEqual([
+        expect.stringContaining('Add feature'),
+      ]);
+
+      fireEvent.input(searchInput, { target: { value: '#3' } });
+      expect([...container.querySelectorAll('.pr-row')].map((r) => r.textContent)).toEqual([
+        expect.stringContaining('Update docs'),
+      ]);
+
+      fireEvent.input(searchInput, { target: { value: 'https://github.com/a/b/pull/1' } });
+      expect([...container.querySelectorAll('.pr-row')].map((r) => r.textContent)).toEqual([
+        expect.stringContaining('Fix auth bug'),
+      ]);
+    });
+
+    it('resets the status filter to all when its last PR leaves that status (#2172)', async () => {
+      const moved = prs.map((pr) =>
+        pr.number === 1 ? { ...pr, status: 'waiting_on_maintainer' as const, actionReason: undefined } : pr,
+      );
+      const hdr = new Headers({ 'X-CSRF-Token': 'test-token' });
+      vi.stubGlobal(
+        'fetch',
+        vi
+          .fn()
+          .mockResolvedValueOnce({ ok: true, headers: hdr, json: () => Promise.resolve(data) })
+          .mockResolvedValue({
+            ok: true,
+            headers: hdr,
+            json: () => Promise.resolve(makeDashboardData({ activePRs: moved })),
+          }),
+      );
+
+      const { container } = render(<App />);
+      await waitFor(() => expect(container.querySelector('.dashboard')).toBeTruthy());
+
+      const statusSelect = container.querySelector('.filter-select') as HTMLSelectElement;
+      fireEvent.change(statusSelect, { target: { value: 'needs_addressing' } });
+      expect(container.querySelectorAll('.pr-row')).toHaveLength(1);
+
+      // The only "Needs Addressing" PR comes back as waiting after a refresh.
+      fireEvent.click(container.querySelector('.refresh-btn') as HTMLButtonElement);
+
+      await waitFor(() => expect(container.querySelectorAll('.pr-row')).toHaveLength(3));
+      expect(statusSelect.value).toBe('all');
+      expect(container.textContent).toContain('Showing 3 of 3 PRs');
+      expect(container.textContent).not.toContain('No PRs to display');
+    });
+
+    it('keeps a filter through a refresh that hands back no PRs at all', async () => {
+      const hdr = new Headers({ 'X-CSRF-Token': 'test-token' });
+      vi.stubGlobal(
+        'fetch',
+        vi
+          .fn()
+          .mockResolvedValueOnce({ ok: true, headers: hdr, json: () => Promise.resolve(data) })
+          // A degraded refresh: nothing came back.
+          .mockResolvedValueOnce({ ok: true, headers: hdr, json: () => Promise.resolve(makeDashboardData()) })
+          // The next one has the PRs again.
+          .mockResolvedValue({ ok: true, headers: hdr, json: () => Promise.resolve(data) }),
+      );
+
+      const { container } = render(<App />);
+      await waitFor(() => expect(container.querySelector('.dashboard')).toBeTruthy());
+
+      const statusSelect = container.querySelector('.filter-select') as HTMLSelectElement;
+      fireEvent.change(statusSelect, { target: { value: 'needs_addressing' } });
+      expect(container.querySelectorAll('.pr-row')).toHaveLength(1);
+
+      fireEvent.click(container.querySelector('.refresh-btn') as HTMLButtonElement);
+      await waitFor(() => expect(container.textContent).toContain('Showing 0 of 0 PRs'));
+
+      // The filter survived the empty payload: once the PRs are back it applies again.
+      fireEvent.click(container.querySelector('.refresh-btn') as HTMLButtonElement);
+      await waitFor(() => expect(container.querySelectorAll('.pr-row')).toHaveLength(1));
+      expect(statusSelect.value).toBe('needs_addressing');
+    });
+
+    it('resets the repo filter to all when its last PR is gone (#2172)', async () => {
+      const hdr = new Headers({ 'X-CSRF-Token': 'test-token' });
+      vi.stubGlobal(
+        'fetch',
+        vi
+          .fn()
+          .mockResolvedValueOnce({ ok: true, headers: hdr, json: () => Promise.resolve(data) })
+          .mockResolvedValue({
+            ok: true,
+            headers: hdr,
+            json: () => Promise.resolve(makeDashboardData({ activePRs: prs.filter((pr) => pr.repo !== 'c/d') })),
+          }),
+      );
+
+      const { container } = render(<App />);
+      await waitFor(() => expect(container.querySelector('.dashboard')).toBeTruthy());
+
+      const repoSelect = container.querySelectorAll('.filter-select')[1] as HTMLSelectElement;
+      fireEvent.change(repoSelect, { target: { value: 'c/d' } });
+      expect(container.querySelectorAll('.pr-row')).toHaveLength(1);
+
+      fireEvent.click(container.querySelector('.refresh-btn') as HTMLButtonElement);
+
+      await waitFor(() => expect(container.querySelectorAll('.pr-row')).toHaveLength(2));
+      expect(repoSelect.value).toBe('all');
+    });
+
     it('combines multiple filters', async () => {
       const { container } = render(<App />);
 
@@ -583,7 +693,29 @@ describe('App', () => {
       window.dispatchEvent(new KeyboardEvent('keydown', { key: 'C', shiftKey: true }));
 
       await waitFor(() => expect(container.querySelector('.celebration-toast')).toBeTruthy());
-      expect(container.querySelector('.celebration-toast')?.textContent).toMatch(/new prs? merged/i);
+      // Its text claims no merges: the old "3 new PRs merged" read as data (#2172).
+      expect(container.querySelector('.celebration-toast')?.textContent).toContain('Celebration!');
+      expect(container.querySelector('.celebration-toast')?.textContent).not.toMatch(/merged/i);
+    });
+
+    it('leaves Cmd/Ctrl/Alt+Shift+C to the browser (#2172)', async () => {
+      localStorage.setItem('oss-autopilot-merged-count', '5');
+      mockFetchOk(
+        makeDashboardData({ stats: { activePRs: 0, shelvedPRs: 0, mergedPRs: 5, closedPRs: 0, mergeRate: '100%' } }),
+      );
+
+      const { container } = render(<App />);
+      await waitFor(() => expect(container.querySelector('.dashboard')).toBeTruthy());
+
+      for (const modifier of ['metaKey', 'ctrlKey', 'altKey'] as const) {
+        const event = new KeyboardEvent('keydown', { key: 'C', shiftKey: true, [modifier]: true, cancelable: true });
+        globalThis.dispatchEvent(event);
+        // Not swallowed: "inspect element" must still reach the browser.
+        expect(event.defaultPrevented, modifier).toBe(false);
+      }
+
+      await new Promise((resolve) => setTimeout(resolve, 50));
+      expect(container.querySelector('.celebration-toast')).toBeFalsy();
     });
 
     it('does NOT fire Shift+C while the user is typing in an input', async () => {

@@ -52,6 +52,9 @@ function PRRow({ pr, selected, onSelect }: { pr: FetchedPR; selected: boolean; o
       class={`pr-row ${statusClass(pr.status)} ${selected ? 'pr-row--selected' : ''}`}
       onClick={() => onSelect(pr.url)}
       onKeyDown={(e) => {
+        // Enter on the GitHub link bubbles up here; taking it over would open
+        // the detail panel instead of the link (#2152).
+        if (e.target !== e.currentTarget) return;
         if (e.key === 'Enter' || e.key === ' ') {
           e.preventDefault();
           onSelect(pr.url);
