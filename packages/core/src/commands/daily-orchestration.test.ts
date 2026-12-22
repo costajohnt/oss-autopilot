@@ -1895,6 +1895,80 @@ describe('executeDailyCheck() — status overrides (#644)', () => {
     expect(result.actionableIssues.map((i) => i.prUrl)).not.toContain(overriddenPR.url);
   });
 
+  it('saves the previous row of a PR whose details failed to load, for the dashboard to show (#2148)', async () => {
+    const loaded = makePR({ repo: 'owner/repo', number: 1 });
+    const failed = makePR({ repo: 'owner/repo', number: 2 });
+    mockFetchUserOpenPRs.mockResolvedValue({ prs: [loaded], failures: [{ prUrl: failed.url, error: 'HTTP 502' }] });
+    mockIsPRShelved.mockReturnValue(false);
+    mockGetState.mockReturnValue({ ...stateWithOverrides({}), lastDigest: makeDigest([failed]) });
+    mockGenerateDigest.mockImplementation((prs: FetchedPR[]) => makeDigest(prs));
+
+    const result = await executeDailyCheck('test-token');
+
+    const persisted = mockSetLastDigest.mock.calls[0][0] as DailyDigest;
+    expect(persisted.openPRs.map((pr) => pr.url)).toEqual([loaded.url, failed.url]);
+    // This run's own output still lists what it loaded; `failures` has the rest.
+    expect(result.digest.openPRs.map((pr) => pr.url)).toEqual([loaded.url]);
+  });
+
+  it('keeps the rows a truncated open-PR search did not return, and names every carried row', async () => {
+    const loaded = makePR({ repo: 'owner/repo', number: 1 });
+    const failed = makePR({ repo: 'owner/repo', number: 2 });
+    const unseen = makePR({ repo: 'owner/repo', number: 3 });
+    const yesterday = new Date(Date.now() - 24 * 60 * 60 * 1000);
+    mockFetchUserOpenPRs.mockResolvedValue({
+      prs: [loaded],
+      failures: [{ prUrl: failed.url, error: 'HTTP 502' }],
+      searchTruncated: true,
+    });
+    const lastDigest = { ...makeDigest([failed, unseen]), generatedAt: yesterday.toISOString() };
+    mockGetState.mockReturnValue({ ...stateWithOverrides({}), lastDigest });
+    mockGenerateDigest.mockImplementation((prs: FetchedPR[]) => makeDigest(prs));
+
+    await executeDailyCheck('test-token');
+
+    const persisted = mockSetLastDigest.mock.calls[0][0] as DailyDigest;
+    expect(persisted.openPRs.map((pr) => pr.url)).toEqual([loaded.url, failed.url, unseen.url]);
+    expect(Object.keys(persisted.carriedPRs ?? {})).toEqual([failed.url, unseen.url]);
+  });
+
+  it('counts carried rows in the saved active and shelved totals, by their overridden status', async () => {
+    const loaded = makePR({ repo: 'owner/repo', number: 1 });
+    const active = makePR({ repo: 'owner/repo', number: 2 });
+    const dormant = makePR({ repo: 'owner/repo', number: 3, status: 'needs_addressing', stalenessTier: 'dormant' });
+    mockFetchUserOpenPRs.mockResolvedValue({
+      prs: [loaded],
+      failures: [active, dormant].map((pr) => ({ prUrl: pr.url, error: 'HTTP 502' })),
+    });
+    // Waiting by override, so the dormant rule shelves it.
+    const override = { status: 'waiting_on_maintainer', setAt: '2026-01-20T00:00:00Z', lastActivityAt: 'x' };
+    const state = { ...stateWithOverrides({ [dormant.url]: override }), lastDigest: makeDigest([active, dormant]) };
+    mockGetState.mockReturnValue(state);
+    setupOverrideMock(dormant.url, override);
+    mockGenerateDigest.mockImplementation((prs: FetchedPR[]) => makeDigest(prs));
+
+    await executeDailyCheck('test-token');
+
+    const persisted = mockSetLastDigest.mock.calls[0][0] as DailyDigest;
+    expect(persisted.summary.totalActivePRs).toBe(2);
+    expect(persisted.shelvedPRs.map((ref) => ref.url)).toEqual([dormant.url]);
+    // The rows themselves keep the raw status (#1445).
+    expect(persisted.openPRs.at(-1)?.status).toBe('needs_addressing');
+  });
+
+  it('treats a PR that failed to load as open for the closed ledger and engaged for its issue', async () => {
+    const loaded = makePR({ repo: 'owner/repo', number: 1 });
+    const failed = makePR({ repo: 'owner/repo', number: 2, issueUrl: 'https://github.com/owner/repo/issues/20' });
+    mockFetchUserOpenPRs.mockResolvedValue({ prs: [loaded], failures: [{ prUrl: failed.url, error: 'HTTP 502' }] });
+    mockGetState.mockReturnValue({ ...stateWithOverrides({}), lastDigest: makeDigest([failed]) });
+
+    await executeDailyCheck('test-token');
+
+    expect(mockEvictClosedPRs).toHaveBeenCalledWith([loaded.url, failed.url]);
+    const { engaged } = mockFetchCommentedIssues.mock.calls[0][0] as { engaged: Map<string, unknown> };
+    expect(Array.from(engaged, ([key]) => key)).toEqual(['owner/repo#20']);
+  });
+
   it('PR overridden to needs_addressing appears in actionable issues', async () => {
     const overriddenPR = makePR({
       repo: 'owner/repo',

@@ -1793,7 +1793,7 @@ export interface StartupOutput {
   autoDetected?: boolean;
   authError?: string;
   daily?: DailyOutput;
-  /** URL of the interactive SPA dashboard server, when running (e.g., "http://localhost:3000") */
+  /** URL of the interactive SPA dashboard server, when running (e.g., "http://127.0.0.1:3000") */
   dashboardUrl?: string;
   /**
    * Set when the dashboard launch or refresh failed (assets missing, port

@@ -105,7 +105,7 @@ The output is a single JSON object with the standard envelope: `{ success: boole
 | `data.authError` | Set when no GitHub token | If present, show auth instructions |
 | `data.daily` | DailyOutput (same shape as before) | Extract `briefSummary`, `actionableIssues`, `actionMenu`, etc. |
 | `data.daily.workClaims` | Live work claims (#1856, #1852): implementations running or finished in the background and PRs a session holds; absent when none | `workClaims`; rendered in the Action Menu header (see `workflows/action-menu.md`) |
-| `data.dashboardUrl` | URL of interactive dashboard SPA (e.g., `http://localhost:3000`) | Show `Dashboard: <url>` so user can re-open it |
+| `data.dashboardUrl` | URL of interactive dashboard SPA (e.g., `http://127.0.0.1:3000`) | Show `Dashboard: <url>` so user can re-open it |
 | `data.dashboardBuildStatus` | `'fresh' \| 'rebuilt' \| 'failed' \| 'missing-pnpm'` (when set by the workflow) | If `'failed'` or `'missing-pnpm'`, render the warning below before the action menu |
 | `data.dashboardBuildErrorTail` | Last few lines of the dashboard build log when `dashboardBuildStatus` is a failure | Quote in the warning so the user sees what broke |
 | `data.issueList` | Issue list info (if detected) | `hasIssueList` = present with `source: "configured"`; extract `path`, `source`, `availableCount`, `completedCount`, `blockedCount` (blocked items are not in `availableCount`). `source: "auto-detected"` is only a suggestion, see **Suggested issue list** below |

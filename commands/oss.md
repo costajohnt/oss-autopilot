@@ -135,7 +135,7 @@ The CLI returns structured data with new fields for the action-first flow:
         ...
       }
     },
-    "dashboardUrl": "http://localhost:3000",
+    "dashboardUrl": "http://127.0.0.1:3000",
     "issueList": { "path": "/home/me/notes/open-source/potential-issue-list.md", "source": "configured", "availableCount": 5, "completedCount": 3, "blockedCount": 0 }
   }
 }

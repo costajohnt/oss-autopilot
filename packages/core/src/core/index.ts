@@ -84,6 +84,7 @@ export {
   getGitHubTokenAsync,
   requireGitHubToken,
   resetGitHubTokenCache,
+  refetchGitHubToken,
   detectGitHubUsername,
 } from './auth.js';
 export { DEFAULT_CONCURRENCY } from './concurrency.js';
