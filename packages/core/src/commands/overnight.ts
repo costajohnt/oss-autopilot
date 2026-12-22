@@ -41,7 +41,14 @@ import { parseIssueList } from './parse-list.js';
 import type { DailyOutput, DailyWarning, PendingLearnings } from '../formatters/json.js';
 import type { AttentionSummary } from '../core/pr-attention.js';
 import { executeDailyCheck } from './daily.js';
-import { exportHandoff, handoffDir, pruneHandoffBundles, writeHandoffBundle } from './overnight-handoff.js';
+import { carryOver } from './overnight-carry.js';
+import {
+  exportHandoff,
+  handoffDir,
+  isSamePreparation,
+  pruneHandoffBundles,
+  writeHandoffBundle,
+} from './overnight-handoff.js';
 import { OVERNIGHT_ALLOWED_TOOLS, OVERNIGHT_DISALLOWED_TOOLS, OVERNIGHT_GIT_ENV } from './overnight-tool-rules.js';
 
 type OvernightBucket = 'prepare' | 'judgment';
@@ -65,7 +72,7 @@ export interface OvernightOutput {
   /** PRs the daily check could not fetch; each is absent from the buckets above. */
   failures: PRCheckFailure[];
   warnings: DailyWarning[];
-  /** Branches carried over from an earlier run on the same date (a re-run never drops recorded work). */
+  /** Branches kept from an earlier run: all of them on the same date, else those not pushed yet (#2177). */
   carriedPrepared: number;
   /**
    * The one curated-list issue to implement tonight (#1715): first item of
@@ -95,7 +102,7 @@ export interface OvernightFreshness {
   runAtInvalid?: true;
   prepareCount: number;
   judgmentCount: number;
-  /** Branches recorded via `overnight record` since the run. */
+  /** Branches on the record: prepared since the run, plus earlier ones still waiting to be pushed. */
   preparedCount: number;
   /** `local`: the file at `reportPath` is here. `gist`: only the published copy, read it with `overnight report`. */
   reportAvailable: ReportAvailability;
@@ -142,8 +149,7 @@ export interface OvernightImplementItem {
   url: string;
   repo: string;
   number: number;
-  title: string;
-  /** Why this one: the tier it came from and the list path. */
+  /** Why this one: the tier it came from and the list path. The title is left out: anyone can write it (#2173). */
   reason: string;
 }
 
@@ -157,7 +163,7 @@ export const IMPLEMENT_TIER = 'Pursue';
  * respects repos with a one-open-PR rule) and that no earlier run attempted.
  */
 export function pickImplementCandidate(
-  items: { url: string; repo: string; number: number; title: string; tier: string }[],
+  items: { url: string; repo: string; number: number; tier: string }[],
   openPRs: { repo: string }[],
   attempts: OvernightImplementAttempt[],
   listPath: string,
@@ -174,7 +180,6 @@ export function pickImplementCandidate(
       url: it.url,
       repo: it.repo,
       number: it.number,
-      title: it.title,
       reason: `${IMPLEMENT_TIER} tier of ${listPath}, no open PR of yours on ${it.repo}`,
     };
   }
@@ -265,35 +270,59 @@ export function bucketize(
 
 const PREPARED_HEADING = '## Prepared branches (';
 
-/** Pure: the "Prepared branches" section; `record` rewrites just this part. */
-export function renderPreparedSection(prepared: OvernightPrepared[]): string {
-  const lines = [`${PREPARED_HEADING}${prepared.length})`, ''];
-  if (prepared.length === 0) lines.push('_None recorded yet._');
-  for (const p of prepared) {
-    const pushed = p.pushedRef
-      ? ` (pushed to \`${p.pushedRef}\`${p.compareUrl ? `, compare ${p.compareUrl}` : ''})`
-      : p.pushProblem
-        ? ` (NOT pushed: ${p.pushProblem})`
-        : '';
-    lines.push(
-      `- ${p.url} — branch \`${p.branch}\`${p.worktree ? ` at ${p.worktree}` : ''}${pushed}${p.note ? `: ${p.note}` : ''}`,
-    );
+function pushNote({ pushedRef, compareUrl, pushProblem }: OvernightPrepared): string {
+  if (pushedRef) {
+    const compare = compareUrl ? `, compare ${compareUrl}` : '';
+    return ` (pushed to \`${pushedRef}\`${compare})`;
   }
-  lines.push('');
+  return pushProblem ? ` (NOT pushed: ${pushProblem})` : '';
+}
+
+function preparedLine(p: OvernightPrepared): string {
+  const where = p.worktree ? ` at ${p.worktree}` : '';
+  const note = p.note ? `: ${p.note}` : '';
+  return `- ${p.url} — branch \`${p.branch}\`${where}${pushNote(p)}${note}`;
+}
+
+/** Pure: recorded on an earlier local date than the run, so carried over. An unreadable date counts as this run's. */
+function isEarlier(entry: OvernightPrepared, runAt: string): boolean {
+  const [recorded, run] = [new Date(entry.recordedAt), new Date(runAt)];
+  if (Number.isNaN(recorded.getTime()) || Number.isNaN(run.getTime())) return false;
+  return reportDateFor(recorded).localeCompare(reportDateFor(run)) < 0;
+}
+
+/**
+ * Pure: the "Prepared branches" section; `record` rewrites just this part.
+ * Branches from earlier nights go under a level-three heading, so they stay
+ * inside the section `replacePreparedSection` swaps.
+ */
+export function renderPreparedSection(prepared: OvernightPrepared[], runAt: string): string {
+  const earlier = prepared.filter((p) => isEarlier(p, runAt));
+  const current = prepared.filter((p) => !isEarlier(p, runAt));
+  const lines = [`${PREPARED_HEADING}${current.length})`, ''];
+  if (current.length === 0) lines.push('_None recorded yet._');
+  lines.push(...current.map((p) => preparedLine(p)), '');
+  if (earlier.length > 0) {
+    lines.push(`### Earlier prepared branches (${earlier.length})`, '', ...earlier.map((p) => preparedLine(p)), '');
+  }
   return lines.join('\n');
 }
 
 /**
- * Rewrite the "Prepared branches" section of `reportPath` from `prepared`
+ * Rewrite the "Prepared branches" section of the run's report from `prepared`
  * (state is the source of truth for the list, so the heading count stays
  * right). A report someone deleted is recreated with just this section
  * rather than failing the caller; `reportRecreated` says so.
  */
-export function writePreparedSection(reportPath: string, prepared: OvernightPrepared[]): { reportRecreated: boolean } {
+export function writePreparedSection(
+  { reportPath, runAt }: Pick<OvernightRecord, 'reportPath' | 'runAt'>,
+  prepared: OvernightPrepared[],
+): { reportRecreated: boolean } {
   const reportExists = fs.existsSync(reportPath);
   if (!reportExists) warn(MODULE, `Report ${reportPath} is missing; recreating it with only the prepared section`);
   const reportBody = reportExists ? fs.readFileSync(reportPath, 'utf8') : '';
-  fs.writeFileSync(reportPath, replacePreparedSection(reportBody, renderPreparedSection(prepared)), { mode: 0o600 });
+  const section = renderPreparedSection(prepared, runAt);
+  fs.writeFileSync(reportPath, replacePreparedSection(reportBody, section), { mode: 0o600 });
   return { reportRecreated: !reportExists };
 }
 
@@ -309,7 +338,7 @@ export function renderReport(out: ReportBody, prepared: OvernightPrepared[] = []
     '',
   );
 
-  lines.push(renderPreparedSection(prepared), `## Implement tonight (${out.implement ? 1 : 0})`, '');
+  lines.push(renderPreparedSection(prepared, out.runAt), `## Implement tonight (${out.implement ? 1 : 0})`, '');
   if (out.implement)
     lines.push(`- ${out.implement.repo}#${out.implement.number} ${out.implement.url} — ${out.implement.reason}`);
   else
@@ -360,6 +389,11 @@ export async function runOvernight(): Promise<OvernightOutput> {
   const implement = list
     ? pickImplementCandidate(list.items, daily.digest.openPRs, attempts, list.path, languageOf)
     : null;
+  const reportPath = reportPathFor(now);
+  const dropDir = handoffDir();
+  const { carried, notices } = carryOver(previous, reportPath, dropDir);
+  for (const message of notices)
+    warnings.push({ phase: 'overnight-carry', operation: 'keep prepared branch', message });
   const body: ReportBody = {
     runAt,
     prepare,
@@ -369,12 +403,7 @@ export async function runOvernight(): Promise<OvernightOutput> {
     attention: daily.attention,
     failures: daily.failures,
   };
-  const reportPath = reportPathFor(now);
-  // A re-run on the same date (launchd retry, manual) must not drop branches
-  // already recorded: they are still on disk, so keep them in state and report.
-  const carried = previous?.reportPath === reportPath ? previous.prepared : [];
   fs.writeFileSync(reportPath, renderReport(body, carried), { mode: 0o600 });
-  publishReport(sm, reportPath);
 
   const record = {
     runAt,
@@ -382,21 +411,24 @@ export async function runOvernight(): Promise<OvernightOutput> {
     prepareCount: prepare.length,
     judgmentCount: judgment.length,
     prepared: carried,
+    ...(notices.length > 0 && { carryNotices: notices }),
     ...(implement && { implementUrl: implement.url }),
     implementAttempts: attempts,
   };
-  sm.setLastOvernight(record);
-  const dropDir = handoffDir();
+  // One step, also as the re-apply: a Gist refresh drops the staged report
+  // together with the record (#2177).
+  const apply = (): void => {
+    sm.setLastOvernight(record);
+    publishReport(sm, reportPath);
+  };
+  apply();
   if (dropDir) {
-    pruneHandoffBundles(
-      dropDir,
-      carried.map((p) => p.branch),
-    );
+    pruneHandoffBundles(dropDir, carried);
     exportHandoff(dropDir, record);
   }
   // executeDailyCheck already checkpointed the Gist; this write came after it,
   // and in Gist mode setLastOvernight only reaches the local cache (#1629 class).
-  const gistSyncWarning = await maybeCheckpoint(sm, MODULE, () => sm.setLastOvernight(record));
+  const gistSyncWarning = await maybeCheckpoint(sm, MODULE, apply);
 
   return {
     ...body,
@@ -443,6 +475,31 @@ function readPreparerReport(reportFile: string): PreparerReport {
 // outside this set in a name that came from an agent is a reason to stop.
 const SAFE_BRANCH = /^(?!-)[\w./@+-]+$/;
 
+/**
+ * The record a change to `run` belongs on: the live one, unless a Gist refresh
+ * put an older run's record in state. A newer run, from another machine, is
+ * added to and never replaced: its branches are only there.
+ */
+export function currentRecord(sm: ReturnType<typeof getStateManager>, run: OvernightRecord): OvernightRecord {
+  const live = sm.getLastOvernight();
+  if (!live) return run;
+  return live.runAt === run.runAt || Date.parse(live.runAt) > Date.parse(run.runAt) ? live : run;
+}
+
+/** Pure: `theirs` with our copy of each entry both hold, plus the entries only we have. */
+export function mergePrepared(theirs: OvernightPrepared[], ours: OvernightPrepared[]): OvernightPrepared[] {
+  const ourCopy = (t: OvernightPrepared): OvernightPrepared | undefined =>
+    ours.find((o) => isSamePreparation(o, t) && o.recordedAt === t.recordedAt);
+  const isOnlyOurs = (o: OvernightPrepared): boolean => theirs.every((t) => !isSamePreparation(t, o));
+  return [...theirs.map((t) => ourCopy(t) ?? t), ...ours.filter((o) => isOnlyOurs(o))];
+}
+
+/** Publish the report of `run`, unless the record it would sit next to is a newer run's. */
+export function publishRun(sm: ReturnType<typeof getStateManager>, run: OvernightRecord): void {
+  if (sm.getLastOvernight()?.runAt === run.runAt) publishReport(sm, run.reportPath);
+  else warn(MODULE, `A newer overnight run is on record; ${run.reportPath} stays on this machine`);
+}
+
 export interface OvernightImplementBlockedOptions {
   url: string;
   note?: string;
@@ -476,12 +533,14 @@ export async function runOvernightImplementBlocked(
   // Reads the live record each time so a re-apply after a Gist refresh lands
   // on the refreshed copy, not on the `last` captured above; idempotent.
   const apply = (): OvernightRecord => {
-    const base = sm.getLastOvernight() ?? last;
+    const base = currentRecord(sm, last);
     const attempts = base.implementAttempts ?? [];
     const record = attempts.some((a) => a.attemptedAt === attempt.attemptedAt)
       ? base
       : { ...base, implementAttempts: [...attempts, attempt] };
     sm.setLastOvernight(record);
+    // Carries the Blocked line the command appended before calling this.
+    publishRun(sm, last);
     return record;
   };
   const record = apply();
@@ -493,6 +552,42 @@ export async function runOvernightImplementBlocked(
     attemptCount: record.implementAttempts?.length ?? 0,
     ...(gistSyncWarning && { gistSyncWarning }),
   };
+}
+
+export interface OvernightPublishOptions {
+  /** The `reportPath` that `overnight run` returned: names the run to publish. */
+  report: string;
+}
+
+export interface OvernightPublishOutput {
+  reportPath: string;
+  gistSyncWarning?: string;
+}
+
+/**
+ * `overnight publish` (#2177): the run's last step. The Blocked and Learnings
+ * lines are appended to the local file, some of them after the last `record`,
+ * so the Gist copy and the handoff copy are refreshed once more at the end.
+ */
+export async function runOvernightPublish(options: OvernightPublishOptions): Promise<OvernightPublishOutput> {
+  const sm = getStateManager();
+  const last = sm.getLastOvernight();
+  // A run whose Gist push failed is not what a new process loads. Going on
+  // would hand over, and publish, the night before.
+  if (last?.reportPath !== options.report) {
+    throw new ValidationError(`${options.report} is not the run on record (${last?.reportPath ?? 'none'})`);
+  }
+  // publishReport only warns, and here publishing is the whole job.
+  fs.accessSync(last.reportPath, fs.constants.R_OK);
+  const apply = (): void => {
+    sm.setLastOvernight(currentRecord(sm, last));
+    publishRun(sm, last);
+  };
+  apply();
+  const dropDir = handoffDir();
+  if (dropDir) exportHandoff(dropDir, last);
+  const gistSyncWarning = await maybeCheckpoint(sm, MODULE, apply);
+  return { reportPath: last.reportPath, ...(gistSyncWarning && { gistSyncWarning }) };
 }
 
 export interface OvernightRecordOptions {
@@ -544,26 +639,22 @@ export async function runOvernightRecord(options: OvernightRecordOptions): Promi
   if (dropDir) {
     if (!entry.worktree)
       throw new ValidationError('No worktree to bundle: pass --worktree, or a report with WORKTREE:.');
-    writeHandoffBundle(dropDir, entry.worktree, branch);
+    writeHandoffBundle(dropDir, entry.worktree, entry);
   }
   // Reads the live record each time so a re-apply after a Gist refresh lands
   // on the refreshed copy, not on the `last` captured above; idempotent.
   const apply = (): OvernightRecord => {
-    const base = sm.getLastOvernight() ?? last;
-    if (base.prepared.some((p) => p.branch === entry.branch)) {
-      sm.setLastOvernight(base);
-      return base;
-    }
-    const prepared = [...base.prepared, entry];
+    const base = currentRecord(sm, last);
+    // Replaces an entry for the same branch: a preparer that reused an earlier
+    // night's worktree has new commits on it, which still have to be pushed.
+    const prepared = [...base.prepared.filter((p) => !isSamePreparation(p, entry)), entry];
+    const attempts = base.implementAttempts ?? [];
     // Recording the branch for tonight's list issue is what marks the attempt
     // as prepared, so the next run moves on to the next Pursue item.
-    const implementAttempts =
-      options.url === base.implementUrl
-        ? [
-            ...(base.implementAttempts ?? []),
-            { url: options.url, attemptedAt: entry.recordedAt, outcome: 'prepared' as const },
-          ]
-        : base.implementAttempts;
+    const isNewAttempt = options.url === last.implementUrl && attempts.every((a) => a.attemptedAt !== entry.recordedAt);
+    const implementAttempts = isNewAttempt
+      ? [...attempts, { url: options.url, attemptedAt: entry.recordedAt, outcome: 'prepared' as const }]
+      : base.implementAttempts;
     const record = { ...base, prepared, implementAttempts };
     sm.setLastOvernight(record);
     return record;
@@ -571,10 +662,13 @@ export async function runOvernightRecord(options: OvernightRecordOptions): Promi
   const record = apply();
   const { prepared } = record;
 
-  const { reportRecreated } = writePreparedSection(record.reportPath, prepared);
-  publishReport(sm, record.reportPath);
+  const { reportRecreated } = writePreparedSection(record, prepared);
+  publishRun(sm, last);
   if (dropDir) exportHandoff(dropDir, record);
-  const gistSyncWarning = await maybeCheckpoint(sm, MODULE, apply);
+  const gistSyncWarning = await maybeCheckpoint(sm, MODULE, () => {
+    apply();
+    publishRun(sm, last);
+  });
 
   return {
     reportPath: last.reportPath,

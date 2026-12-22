@@ -26,7 +26,6 @@
  * private repo, filled from the bundle or from the worktree's branch.
  */
 
-import { execFileSync } from 'node:child_process';
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 import {
@@ -40,21 +39,24 @@ import {
 } from '../core/index.js';
 import { assertAttended } from '../core/errors.js';
 import { warn } from '../core/logger.js';
-import { getReportsDir, resolveDataDir } from '../core/paths.js';
+import { getReportsDir } from '../core/paths.js';
 import type { OvernightPrepared, OvernightRecord } from '../core/types.js';
-import { handoffDir, importHandoffBundle, importWorktreeBranch, loadHandoff } from './overnight-handoff.js';
-import { publishReport, reportDateFor, writePreparedSection } from './overnight.js';
+import { GIT_TIMEOUT_MS, git, isPreparerWorktree, worktreesRoot } from './overnight-git.js';
+import {
+  handoffDir,
+  importHandoffBundle,
+  importWorktreeBranch,
+  isSamePreparation,
+  loadHandoff,
+} from './overnight-handoff.js';
+import { currentRecord, mergePrepared, publishRun, reportDateFor, writePreparedSection } from './overnight.js';
+
+export { git } from './overnight-git.js';
 
 const MODULE = 'overnight-push-prep';
 
 /** The only ref namespace this command ever pushes to. */
 export const PREP_REF_PREFIX = 'refs/heads/prep/';
-
-export const GIT_TIMEOUT_MS = 60_000;
-// Inherited, any of these would point `git -C <worktree>` at another repository.
-const GIT_REDIRECTS = new Set(['GIT_DIR', 'GIT_WORK_TREE', 'GIT_INDEX_FILE', 'GIT_COMMON_DIR']);
-// `ls-files` on a large repository outgrows the 1 MiB default.
-const GIT_MAX_BUFFER = 64 * 1024 * 1024;
 
 export interface RemoteOwnerRepo {
   owner: string;
@@ -204,40 +206,6 @@ export function compareUrlFor(target: RemoteOwnerRepo, prHead: string, prepBranc
   return `https://github.com/${target.owner}/${target.repo}/compare/${prHead}...${prepBranch}`;
 }
 
-/** Run `git -C <worktree> <args>` and return its stdout. Also the runner `cleanup` uses. */
-export function git(
-  worktree: string,
-  args: string[],
-  timeoutMs: number = GIT_TIMEOUT_MS,
-  extraEnv: Record<string, string> = {},
-): string {
-  const inherited = Object.entries(process.env).filter(([name]) => !GIT_REDIRECTS.has(name));
-  return execFileSync('git', ['-C', worktree, ...args], {
-    encoding: 'utf8',
-    timeout: timeoutMs,
-    maxBuffer: GIT_MAX_BUFFER,
-    stdio: ['ignore', 'pipe', 'pipe'],
-    // Unattended: a credential prompt must fail, not hang until the timeout.
-    env: { ...Object.fromEntries(inherited), ...extraEnv, GIT_TERMINAL_PROMPT: '0' },
-  });
-}
-
-/** Where the preparer puts its worktrees (agents/overnight-preparer.md). */
-function worktreesRoot(): string {
-  return path.join(resolveDataDir(), 'worktrees');
-}
-
-/**
- * True when `worktree`, symlinks resolved, sits below the worktrees root. Both
- * must exist. The path comes from the preparer's report, so Git never runs
- * with the token in a directory it named elsewhere.
- */
-function isPreparerWorktree(worktree: string): boolean {
-  const root = worktreesRoot();
-  if (!fs.existsSync(root)) return false;
-  return fs.realpathSync(worktree).startsWith(fs.realpathSync(root) + path.sep);
-}
-
 /**
  * The private repo the push runs from: filled from the bundle (handoff) or
  * from the worktree's branch, never anything the tick can write, so the push
@@ -247,7 +215,7 @@ function isPreparerWorktree(worktree: string): boolean {
  */
 function importBranchToPush(dropDir: string | null, entry: OvernightPrepared): { repo: string; cleanup: () => void } {
   return dropDir
-    ? importHandoffBundle(dropDir, entry.branch)
+    ? importHandoffBundle(dropDir, entry)
     : importWorktreeBranch(fs.realpathSync(entry.worktree!), entry.branch);
 }
 
@@ -344,6 +312,22 @@ function skip(entry: OvernightPrepared, reason: string, target?: PushTarget, ref
   return notPushed('skipped', entry, reason, target, ref);
 }
 
+/**
+ * The handoff's run as this user records it: its own report path, and the push
+ * results of entries it already pushed. The tick cannot see those pushes, so it
+ * keeps handing the entry over (overnight-carry.ts).
+ */
+function ownRecord(handed: OvernightRecord, known: OvernightPrepared[]): OvernightRecord {
+  const prepared = handed.prepared.map((entry) => {
+    const pushed = known.find((k) => k.pushedRef && k.recordedAt === entry.recordedAt && isSamePreparation(k, entry));
+    if (!pushed) return entry;
+    const { pushedRef, pushedAt, compareUrl } = pushed;
+    return { ...entry, pushedRef, ...(pushedAt && { pushedAt }), ...(compareUrl && { compareUrl }) };
+  });
+  const reportPath = path.join(getReportsDir(), `overnight-${reportDateFor(new Date(handed.runAt))}.md`);
+  return { ...handed, reportPath, prepared };
+}
+
 /** Push every prepared branch of the latest overnight run to `prep/*` on the user's fork. */
 export async function runOvernightPushPrep(options: OvernightPushPrepOptions): Promise<OvernightPushPrepOutput> {
   // A scheduler runs this after the model tick has ended, in its own
@@ -353,10 +337,7 @@ export async function runOvernightPushPrep(options: OvernightPushPrepOptions): P
   const dropDir = handoffDir();
   const handoff = dropDir ? loadHandoff(dropDir) : null;
   const last: OvernightRecord | undefined = handoff
-    ? {
-        ...handoff.record,
-        reportPath: path.join(getReportsDir(), `overnight-${reportDateFor(new Date(handoff.record.runAt))}.md`),
-      }
+    ? ownRecord(handoff.record, sm.getLastOvernight()?.prepared ?? [])
     : sm.getLastOvernight();
   if (!last) throw new Error('No overnight run recorded yet; run `overnight` first.');
   const lastRun = last; // narrowed binding for the closures below
@@ -444,6 +425,8 @@ export async function runOvernightPushPrep(options: OvernightPushPrepOptions): P
   }
 
   async function pushOne(entry: OvernightPrepared): Promise<PushPrepResult> {
+    // Pushing it again would bring back a prep branch the user has since deleted.
+    if (handoff && entry.pushedRef) return skip(entry, `already pushed to ${entry.pushedRef}`);
     // Without the handoff, the worktree's remotes are read; a remote's URL is
     // the worktree's word (a `pushurl` or `pushInsteadOf` there can name any
     // repo the login owns), so one of them only has to agree with the target
@@ -529,21 +512,31 @@ export async function runOvernightPushPrep(options: OvernightPushPrepOptions): P
   async function persist(): Promise<void> {
     if (options.dryRun) return;
     // Live record, not the `lastRun` snapshot: the re-apply below may run
-    // after a Gist refresh replaced it.
-    const record = (): void => sm.setLastOvernight({ ...(sm.getLastOvernight() ?? lastRun), prepared });
+    // after a Gist refresh replaced it. With a handoff `lastRun` is the tick's
+    // newer copy of the same run, and state may still hold the night before.
+    const record = (): void => {
+      const live = currentRecord(sm, lastRun);
+      const base = handoff && live.runAt === lastRun.runAt ? lastRun : live;
+      sm.setLastOvernight({ ...base, prepared: mergePrepared(base.prepared, prepared) });
+    };
     record();
     try {
-      reportRecreated = writePreparedSection(lastRun.reportPath, prepared).reportRecreated;
+      reportRecreated = writePreparedSection(lastRun, prepared).reportRecreated;
     } catch (err) {
       // State already has the pushes; a report that cannot be written must
       // not also cost the Gist checkpoint.
       reportWarning = `could not rewrite ${lastRun.reportPath}: ${errorMessage(err)}`;
       warn(MODULE, reportWarning);
     }
-    // Outside the try: publishReport warns on its own and must never be
-    // mistaken for a failed report write.
-    if (!reportWarning) publishReport(sm, lastRun.reportPath);
-    gistSyncWarning = await maybeCheckpoint(sm, MODULE, record);
+    const publish = (): void => {
+      if (!reportWarning) publishRun(sm, lastRun);
+    };
+    publish();
+    // Both again after a Gist conflict: the refresh drops the staged report too (#2177).
+    gistSyncWarning = await maybeCheckpoint(sm, MODULE, () => {
+      record();
+      publish();
+    });
   }
 
   try {
@@ -565,7 +558,7 @@ export async function runOvernightPushPrep(options: OvernightPushPrepOptions): P
           pushedAt: new Date().toISOString(),
           ...(result.compareUrl ? { compareUrl: result.compareUrl } : {}),
         };
-      } else if (result.status !== 'planned' && result.reason) {
+      } else if (result.status !== 'planned' && result.reason && !entry.pushedRef) {
         prepared[i] = { ...entry, pushProblem: result.reason };
       }
     }

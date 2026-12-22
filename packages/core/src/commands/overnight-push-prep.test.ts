@@ -470,6 +470,47 @@ describe('runOvernightPushPrep', () => {
     expect(mockExecFileSync).not.toHaveBeenCalled();
   });
 
+  it('never runs git in a sibling folder whose name starts with the worktrees root (#2186)', async () => {
+    const sibling = fs.mkdtempSync(path.join(os.homedir(), '.oss-autopilot', 'worktrees-x'));
+    const outside = entry({ worktree: sibling });
+    mockGetStateManager.mockReturnValue(fakeStateManager(record([outside])));
+    fakeOctokit();
+    fakeGit(forkRemotes);
+
+    const out = await runOvernightPushPrep({ dryRun: false });
+    fs.rmSync(sibling, { recursive: true, force: true });
+
+    expect(out.results[0]).toMatchObject({ status: 'skipped', reason: expect.stringContaining('is not under') });
+    expect(mockExecFileSync).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ['the same run', 'now', { prepareCount: 7 }],
+    ['an older run', 'earlier', { prepareCount: 1 }],
+  ])('after a Gist conflict onto %s, what was pushed and the report are staged again', async (_case, runAt, kept) => {
+    const unpushed = record([entry()]);
+    const sm = Object.assign(fakeStateManager(unpushed), {
+      isGistMode: () => true,
+      setOvernightReportDocument: vi.fn(),
+    });
+    mockGetStateManager.mockReturnValue(sm);
+    fakeOctokit();
+    fakeGit(forkRemotes);
+    mockCheckpoint.mockImplementationOnce((_sm, _module, reapply) => {
+      // The refresh swaps in the Gist's copy, which has no push, and drops the staged report.
+      sm.setLastOvernight({ ...unpushed, runAt, prepareCount: 7 });
+      sm.setOvernightReportDocument.mockClear();
+      reapply?.();
+      return Promise.resolve(null);
+    });
+
+    await runOvernightPushPrep({ dryRun: false });
+
+    expect(sm.getLastOvernight()).toMatchObject({ runAt: 'now', ...kept });
+    expect(sm.getLastOvernight()?.prepared[0].pushedRef).toBe('prep/overnight/42-2026-09-18');
+    expect(sm.setOvernightReportDocument).toHaveBeenCalledWith(expect.stringContaining('(pushed to `prep/'));
+  });
+
   it('a branch that cannot be copied out of the worktree is `failed`, and nothing is pushed (#1937)', async () => {
     const sm = fakeStateManager(record([entry()]));
     mockGetStateManager.mockReturnValue(sm);

@@ -184,7 +184,7 @@ describe('renderReport', () => {
 describe('replacePreparedSection', () => {
   it('swaps the section without touching the sections around it', () => {
     const before = '# H\n\n## Prepared branches (0)\n\n_None recorded yet._\n\n## Queued for preparation (0)\n\nx\n';
-    const section = renderPreparedSection([{ url: 'u', branch: 'b', recordedAt: 'now' }]);
+    const section = renderPreparedSection([{ url: 'u', branch: 'b', recordedAt: 'now' }], 'now');
     const after = replacePreparedSection(before, section);
     expect(after).toContain('## Prepared branches (1)');
     expect(after).toContain('- u — branch `b`');
@@ -192,6 +192,24 @@ describe('replacePreparedSection', () => {
     expect(after).toContain('## Queued for preparation (0)\n\nx\n');
     // The blank line between the rewritten section and the next heading survives.
     expect(after).toContain('- u — branch `b`\n\n## Queued for preparation (0)');
+  });
+
+  it('lists earlier nights apart, and swaps them with the section on the next rewrite', () => {
+    // No zone: local noon, whatever zone the test runs in.
+    const [yesterday, runAt] = ['2026-09-05T12:00:00', '2026-09-06T12:00:00'];
+    const old = { url: 'u1', branch: 'old', recordedAt: yesterday };
+    const tonight = { url: 'u2', branch: 'new', recordedAt: runAt };
+    const before = replacePreparedSection('# H\n\n## Queued\n', renderPreparedSection([old], runAt));
+    expect(before).toContain(
+      '## Prepared branches (0)\n\n_None recorded yet._\n\n### Earlier prepared branches (1)\n\n- u1',
+    );
+    const report = `${before}\n\n## Blocked\n\n- x\n`;
+    const after = replacePreparedSection(report, renderPreparedSection([old, tonight], runAt));
+    expect(after).toContain(
+      '## Prepared branches (1)\n\n- u2 — branch `new`\n\n### Earlier prepared branches (1)\n\n- u1',
+    );
+    expect(after.match(/### Earlier/g)).toHaveLength(1);
+    expect(after).toContain('## Blocked\n\n- x\n');
   });
 
   it('appends the section when the report lost it', () => {
@@ -834,6 +852,8 @@ describe('implement tonight (#1715)', () => {
     const out = await runOvernight();
 
     expect(out.implement?.url).toBe('https://github.com/o/b/issues/2');
+    // The title is a stranger's text and the unattended agent reads this output (#2173).
+    expect(out.implement).not.toHaveProperty('title');
     const saved = sm.setLastOvernight.mock.calls[0][0];
     expect(saved.implementUrl).toBe('https://github.com/o/b/issues/2');
     expect((saved.implementAttempts ?? []).map((a: { url: string }) => a.url)).toEqual([

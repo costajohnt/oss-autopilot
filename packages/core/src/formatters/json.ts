@@ -142,7 +142,8 @@ export type DailyWarningPhase =
   | 'merged-pr-notes'
   | 'reviewed-prs'
   | 'contributor-thanks'
-  | 'issue-list';
+  | 'issue-list'
+  | 'overnight-carry';
 
 /**
  * A single non-fatal failure surfaced from the `daily` pipeline. Unlike
@@ -208,7 +209,7 @@ export interface MergedPRListUpdate {
 export interface DailyOutput {
   digest: DailyDigestCompact;
   capacity: CapacityAssessment;
-  summary: string; // Pre-formatted markdown for Claude to display verbatim
+  summary: string; // Pre-formatted markdown inside one `<github-content>` fence: it quotes titles and comments (#2173)
   briefSummary: string; // One-liner for action-first flow
   actionableIssues: CompactActionableIssue[]; // Structured list referencing PRs by URL
   /** Unified attention-bucket counts (#1352) — same classifier the dashboard stamps per-PR. */
@@ -462,6 +463,7 @@ const DailyWarningPhaseSchema = z.enum([
   'reviewed-prs',
   'contributor-thanks',
   'issue-list',
+  'overnight-carry',
 ]);
 
 const DailyWarningSchema = z.object({

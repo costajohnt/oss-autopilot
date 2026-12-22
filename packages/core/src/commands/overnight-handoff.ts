@@ -10,7 +10,7 @@
  * set, `overnight` / `record` / `implement-blocked` (the tick) write into that
  * directory:
  *
- * - `<branch>.bundle`: `git bundle` of each prepared branch;
+ * - `<owner>_<repo>_<kind>_<n>_<branch>_<hash>.bundle`: `git bundle` of each prepared branch;
  * - `last-overnight.json`: the run's state record, without local paths;
  * - `report.md`: the morning report.
  *
@@ -26,7 +26,7 @@ import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
 import { OvernightRecordSchema } from '../core/state-schema.js';
-import type { OvernightRecord } from '../core/types.js';
+import type { OvernightPrepared, OvernightRecord } from '../core/types.js';
 
 export const HANDOFF_ENV = 'OSS_AUTOPILOT_HANDOFF_DIR';
 export const HANDOFF_STATE = 'last-overnight.json';
@@ -36,7 +36,7 @@ const MAX_STATE_BYTES = 1 << 20;
 const MAX_REPORT_BYTES = 1 << 20;
 // GitHub rejects pushes over 2 GiB anyway.
 const MAX_BUNDLE_BYTES = 2 * 1024 ** 3;
-const MAX_PREPARED = 50;
+export const MAX_PREPARED = 50;
 const MAX_NOTE_CHARS = 500;
 const GIT_TIMEOUT_MS = 10 * 60_000;
 
@@ -45,11 +45,22 @@ export function handoffDir(): string | null {
   return process.env[HANDOFF_ENV] || null;
 }
 
-/** Pure: a flat file name for a branch's bundle; never a path. */
-export function bundleFileFor(branch: string): string {
-  const stem = branch.replaceAll(/[^\w.-]/g, '_').replace(/^\.+/, '_');
-  const hash = createHash('sha1').update(branch).digest('hex').slice(0, 8);
-  return `${stem}_${hash}.bundle`;
+/** What identifies a prepared branch. The branch name alone does not: it holds a PR number, never the repo (#2143). */
+export type PreparedKey = Pick<OvernightPrepared, 'url' | 'branch'>;
+
+/** Pure: whether two entries are the same branch for the same PR or issue. */
+export function isSamePreparation(a: PreparedKey, b: PreparedKey): boolean {
+  return a.url === b.url && a.branch === b.branch;
+}
+
+// A file name is at most 255 bytes; the hash keeps cut-off stems apart.
+const MAX_STEM_CHARS = 200;
+
+/** Pure: a flat file name for a prepared branch's bundle; never a path. */
+export function bundleFileFor({ url, branch }: PreparedKey): string {
+  const stem = `${url.replace('https://github.com/', '')}_${branch}`.replaceAll(/[^\w.-]/g, '_').replace(/^\.+/, '_');
+  const hash = createHash('sha1').update(`${url}\n${branch}`).digest('hex').slice(0, 8);
+  return `${stem.slice(0, MAX_STEM_CHARS)}_${hash}.bundle`;
 }
 
 function gitRun(args: string[]): void {
@@ -72,15 +83,20 @@ function publishFile(dir: string, name: string, write: (tmp: string) => void): v
 // ── Tick side ─────────────────────────────────────────────────────────
 
 /**
- * Bundle `branch` from `worktree` into the drop dir.
+ * Bundle the prepared branch from `worktree` into the drop dir.
  * ponytail: full-history bundle, so the pusher needs no clone of its own; it
  * costs the repo's size per prepared branch. Thin bundles against a pusher-
  * side mirror if a big repo ever makes that hurt.
  */
-export function writeHandoffBundle(dir: string, worktree: string, branch: string): void {
-  publishFile(dir, bundleFileFor(branch), (tmp) =>
-    gitRun(['-C', worktree, 'bundle', 'create', '-q', tmp, `refs/heads/${branch}`]),
+export function writeHandoffBundle(dir: string, worktree: string, key: PreparedKey): void {
+  publishFile(dir, bundleFileFor(key), (tmp) =>
+    gitRun(['-C', worktree, 'bundle', 'create', '-q', tmp, `refs/heads/${key.branch}`]),
   );
+}
+
+/** Whether the drop dir holds a bundle for this prepared branch. */
+export function hasHandoffBundle(dir: string, key: PreparedKey): boolean {
+  return fs.existsSync(path.join(dir, bundleFileFor(key)));
 }
 
 /** Write the run's state record (local paths dropped) and its report into the drop dir. */
@@ -93,8 +109,8 @@ export function exportHandoff(dir: string, record: OvernightRecord): void {
 }
 
 /** Drop bundles of branches the current run no longer lists. */
-export function pruneHandoffBundles(dir: string, keepBranches: string[]): void {
-  const keep = new Set(keepBranches.map((b) => bundleFileFor(b)));
+export function pruneHandoffBundles(dir: string, keepPrepared: PreparedKey[]): void {
+  const keep = new Set(keepPrepared.map((p) => bundleFileFor(p)));
   for (const name of fs.readdirSync(dir)) {
     if (name.endsWith('.bundle') && !keep.has(name)) fs.rmSync(path.join(dir, name), { force: true });
   }
@@ -220,12 +236,12 @@ function importBranch(branch: string, prepare: (tmp: string) => string): Private
  * checked descriptor first, so the tick cannot swap the file between the
  * check and git reading it.
  */
-export function importHandoffBundle(dir: string, branch: string): PrivateRepo {
-  return importBranch(branch, (tmp) => {
+export function importHandoffBundle(dir: string, key: PreparedKey): PrivateRepo {
+  return importBranch(key.branch, (tmp) => {
     const copy = path.join(tmp, 'in.bundle');
     const out = fs.openSync(copy, 'wx', 0o600);
     try {
-      streamUntrusted(path.join(dir, bundleFileFor(branch)), MAX_BUNDLE_BYTES, (c) => fs.writeSync(out, c));
+      streamUntrusted(path.join(dir, bundleFileFor(key)), MAX_BUNDLE_BYTES, (c) => fs.writeSync(out, c));
     } finally {
       fs.closeSync(out);
     }

@@ -13,6 +13,12 @@ import * as os from 'node:os';
 import * as path from 'node:path';
 import { execFileSync } from 'node:child_process';
 
+// Where the code under test makes its private repos; null is the real temp dir.
+const scratch = vi.hoisted(() => ({ dir: null as string | null }));
+vi.mock('node:os', async () => {
+  const actual = await vi.importActual<typeof import('node:os')>('node:os');
+  return { ...actual, tmpdir: () => scratch.dir ?? actual.tmpdir() };
+});
 vi.mock('../core/index.js', async () => {
   const actual = await vi.importActual<typeof import('../core/index.js')>('../core/index.js');
   return {
@@ -37,6 +43,7 @@ import { runOvernightRecord } from './overnight.js';
 
 const BRANCH = 'overnight/42-2026-09-22';
 const PR_URL = 'https://github.com/facebook/react/pull/42';
+const KEY = { url: PR_URL, branch: BRANCH };
 
 let tmp = '';
 let drop = '';
@@ -147,14 +154,15 @@ beforeEach(() => {
 
 afterEach(() => {
   process.env = { ...savedEnv };
+  scratch.dir = null;
   fs.rmSync(tmp, { recursive: true, force: true });
 });
 
 describe('tick side', () => {
   it('writes a bundle holding the branch, and a state file without local paths', () => {
     const { dir, sha } = tickClone();
-    writeHandoffBundle(drop, dir, BRANCH);
-    const bundle = path.join(drop, bundleFileFor(BRANCH));
+    writeHandoffBundle(drop, dir, KEY);
+    const bundle = path.join(drop, bundleFileFor(KEY));
     expect(run(['bundle', 'list-heads', bundle])).toBe(`${sha} refs/heads/${BRANCH}`);
     expect(fs.statSync(bundle).mode & 0o777).toBe(0o640);
 
@@ -172,7 +180,8 @@ describe('tick side', () => {
 
     await runOvernightRecord({ url: PR_URL, branch: BRANCH, worktree: dir });
 
-    expect(run(['bundle', 'list-heads', path.join(drop, bundleFileFor(BRANCH))])).toBe(`${sha} refs/heads/${BRANCH}`);
+    const bundle = path.join(drop, bundleFileFor(KEY));
+    expect(run(['bundle', 'list-heads', bundle])).toBe(`${sha} refs/heads/${BRANCH}`);
     const saved = JSON.parse(fs.readFileSync(path.join(drop, HANDOFF_STATE), 'utf8'));
     expect(saved.prepared).toEqual([expect.objectContaining({ url: PR_URL, branch: BRANCH })]);
   });
@@ -186,18 +195,24 @@ describe('tick side', () => {
   });
 
   it('bundle file names stay inside the drop dir', () => {
-    expect(bundleFileFor('overnight/../../x')).not.toContain('/');
+    expect(bundleFileFor({ url: 'x/../..', branch: 'overnight/../../x' })).not.toContain('/');
+  });
+
+  it('bundle file names fit a file system, and names cut off at the same point stay distinct', () => {
+    const [a, b] = ['a', 'b'].map((end) => bundleFileFor({ url: PR_URL, branch: `fix/${'x'.repeat(240)}${end}` }));
+    expect(a.length).toBeLessThan(250);
+    expect(a).not.toBe(b);
   });
 
   it('bundle file names are distinct for branches that sanitize to the same stem', () => {
-    expect(bundleFileFor('fix/x')).not.toBe(bundleFileFor('fix_x'));
+    expect(bundleFileFor({ url: PR_URL, branch: 'fix/x' })).not.toBe(bundleFileFor({ url: PR_URL, branch: 'fix_x' }));
   });
 });
 
 /** What the tick leaves behind: one bundled branch, the state file and a report. */
 function stage(over: Partial<OvernightRecord['prepared'][number]> = {}): string {
   const { dir, sha } = tickClone();
-  writeHandoffBundle(drop, dir, BRANCH);
+  writeHandoffBundle(drop, dir, { ...KEY, ...over });
   fs.writeFileSync(path.join(tmp, 'tick-report.md'), '# Overnight\n');
   exportHandoff(drop, { ...handoffRecord(over), reportPath: path.join(tmp, 'tick-report.md') });
   return sha;
@@ -226,12 +241,101 @@ describe('push-prep from the handoff', () => {
     expect(sm.setOvernightReportDocument).toHaveBeenCalled();
   });
 
+  it('keeps the bundles of two repos apart when PR number and branch are the same (#2143)', async () => {
+    const tick = fakeStateManager({ ...handoffRecord(), prepared: [], reportPath: path.join(tmp, 'r.md') });
+    vi.mocked(getStateManager).mockReturnValue(tick as never);
+    const first = tickClone(path.join(tmp, 'first'));
+    const second = tickClone(path.join(tmp, 'second'));
+    run(['commit', '-q', '--allow-empty', '-m', 'other repo'], second.dir);
+    run(['branch', '-f', BRANCH], second.dir);
+    await runOvernightRecord({ url: PR_URL, branch: BRANCH, worktree: first.dir });
+    await runOvernightRecord({ url: 'https://github.com/vuejs/core/pull/42', branch: BRANCH, worktree: second.dir });
+    expect(tick.getLastOvernight()?.prepared).toHaveLength(2);
+
+    vi.mocked(getStateManager).mockReturnValue(fakeStateManager() as never);
+    fakeOctokit();
+    const out = await runOvernightPushPrep({ dryRun: false });
+
+    // The mocked head repo is a fork of facebook/react, so only the first may land, with its own commit.
+    expect(out.results.map((r) => r.status)).toEqual(['pushed', 'skipped']);
+    expect(run(['rev-parse', `refs/heads/prep/${BRANCH}`], fork)).toBe(first.sha);
+  });
+
+  it("records tonight's run over the pusher's record of the night before (#2143)", async () => {
+    stage();
+    const sm = fakeStateManager({
+      runAt: '2026-09-21T09:30:00.000Z',
+      reportPath: path.join(tmp, 'reports', 'overnight-2026-09-21.md'),
+      prepareCount: 8,
+      judgmentCount: 9,
+      prepared: [],
+    });
+    vi.mocked(getStateManager).mockReturnValue(sm as never);
+    fakeOctokit();
+
+    await runOvernightPushPrep({ dryRun: false });
+
+    expect(sm.getLastOvernight()).toMatchObject({
+      runAt: '2026-09-22T09:30:00.000Z',
+      reportPath: path.join(tmp, 'reports', 'overnight-2026-09-22.md'),
+      prepareCount: 1,
+      judgmentCount: 2,
+      prepared: [{ pushedRef: `prep/${BRANCH}` }],
+    });
+  });
+
+  it('does not push a branch again that the tick hands over after it was pushed (#2177)', async () => {
+    stage();
+    const sm = fakeStateManager();
+    vi.mocked(getStateManager).mockReturnValue(sm as never);
+    fakeOctokit();
+    await runOvernightPushPrep({ dryRun: false });
+    const pushed = sm.getLastOvernight()!.prepared[0];
+    // The user is done with it and deleted the prep branch.
+    run(['update-ref', '-d', `refs/heads/prep/${BRANCH}`], fork);
+
+    const again = await runOvernightPushPrep({ dryRun: false });
+
+    expect(again.results[0]).toMatchObject({ status: 'skipped', reason: `already pushed to prep/${BRANCH}` });
+    expect(run(['for-each-ref'], fork)).toBe('');
+    expect(sm.getLastOvernight()!.prepared).toEqual([pushed]);
+
+    // Recorded anew by the tick (new commits): pushed again.
+    const file = path.join(drop, HANDOFF_STATE);
+    const handed = JSON.parse(fs.readFileSync(file, 'utf8'));
+    handed.prepared[0].recordedAt = 'later';
+    handed.implementAttempts = [{ url: PR_URL, attemptedAt: 'later', outcome: 'blocked' }];
+    fs.writeFileSync(file, JSON.stringify(handed));
+    const third = await runOvernightPushPrep({ dryRun: false });
+    expect(third.results[0].status).toBe('pushed');
+    // The tick's copy of the same run is the newer one.
+    expect(sm.getLastOvernight()).toMatchObject({ implementAttempts: handed.implementAttempts });
+  });
+
+  it('removes its private repositories, whether the push worked or not (#2186)', async () => {
+    stage();
+    const dir = path.join(tmp, 'scratch');
+    fs.mkdirSync(dir);
+    scratch.dir = dir;
+    vi.mocked(getStateManager).mockReturnValue(fakeStateManager() as never);
+    fakeOctokit();
+    const worked = await runOvernightPushPrep({ dryRun: false });
+    expect(worked.pushed).toBe(1);
+    expect(fs.readdirSync(dir)).toEqual([]);
+
+    vi.mocked(getStateManager).mockReturnValue(fakeStateManager() as never);
+    fs.rmSync(fork, { recursive: true });
+    const broke = await runOvernightPushPrep({ dryRun: false });
+    expect(broke.failed).toBe(1);
+    expect(fs.readdirSync(dir)).toEqual([]);
+  });
+
   it('never follows a symlink in the drop dir', async () => {
     stage();
     const secret = path.join(tmp, 'secret');
     fs.writeFileSync(secret, 'token');
-    fs.rmSync(path.join(drop, bundleFileFor(BRANCH)));
-    fs.symlinkSync(secret, path.join(drop, bundleFileFor(BRANCH)));
+    fs.rmSync(path.join(drop, bundleFileFor(KEY)));
+    fs.symlinkSync(secret, path.join(drop, bundleFileFor(KEY)));
     vi.mocked(getStateManager).mockReturnValue(fakeStateManager() as never);
     fakeOctokit();
 
@@ -301,11 +405,14 @@ describe('push-prep from the handoff', () => {
 
   it('dry run plans without writing state or pushing', async () => {
     stage();
+    const ownReport = path.join(tmp, 'reports', 'overnight-2026-09-22.md');
+    fs.writeFileSync(ownReport, 'untouched');
     const sm = fakeStateManager();
     vi.mocked(getStateManager).mockReturnValue(sm as never);
     fakeOctokit();
 
     const out = await runOvernightPushPrep({ dryRun: true });
+    expect(fs.readFileSync(ownReport, 'utf8')).toBe('untouched');
 
     expect(out.results[0].status).toBe('planned');
     expect(sm.setLastOvernight).not.toHaveBeenCalled();

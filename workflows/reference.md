@@ -37,12 +37,14 @@ Local-only commands (no GitHub token needed): `checkSetup`, `cleanup`, `config`,
 
 # Overnight prepare-and-queue run (#1574): daily check, prepare/judgment
 # buckets, morning report under ~/.oss-autopilot/reports/. Never pushes,
-# posts, or merges. `record` appends a branch an agent prepared; `schedule`
+# posts, or merges. `record` appends a branch an agent prepared; `publish`
+# sends the finished report to the Gist and the handoff directory; `schedule`
 # renders (or with --install writes) the launchd plist for /oss-overnight.
 # `push-prep` (#1698) is the post-tick scheduler step, never run by the model:
 # pushes each recorded branch to prep/<branch> on the user's fork only.
 <prefix> overnight run --json
 <prefix> overnight record --url <url> --branch <name> [--worktree <path>] [--note <text>] --json
+<prefix> overnight publish --report <report-path> --json
 <prefix> overnight push-prep [--dry-run] --json
 <prefix> overnight schedule [--hour <n>] [--claude-path <path>] [--install] --json
 ```

@@ -168,6 +168,8 @@ export const OVERNIGHT_DISALLOWED_TOOLS = [
   'Read(~/.npmrc)',
   'Read(~/.netrc)',
   'Read(~/.git-credentials)',
+  // Whoever holds it can answer the HTTP MCP server's approval form (#2176).
+  'Read(~/.oss-autopilot/mcp.token)',
   'AskUserQuestion',
 ].join(',');
 

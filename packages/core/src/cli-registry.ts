@@ -2173,7 +2173,7 @@ export const commands: CLICommandDef[] = [
               console.log(`Overnight report: ${data.reportPath}`);
               console.log(`  ${data.prepare.length} to prepare, ${data.judgment.length} need your judgment`);
               if (data.carriedPrepared > 0)
-                console.log(`  ${data.carriedPrepared} branch(es) carried over from an earlier run today`);
+                console.log(`  ${data.carriedPrepared} branch(es) carried over from an earlier run`);
               if (data.failures.length > 0)
                 console.log(`  ${data.failures.length} PR(s) could not be fetched (listed in the report)`);
               if (data.gistSyncWarning) console.log(`  Warning: ${data.gistSyncWarning}`);
@@ -2231,6 +2231,25 @@ export const commands: CLICommandDef[] = [
               }),
             (data) => {
               console.log(`Recorded as blocked (${data.attemptCount} attempts on the list): ${data.url}`);
+              if (data.gistSyncWarning) console.log(`  Warning: ${data.gistSyncWarning}`);
+            },
+          );
+        });
+
+      group
+        .command('publish')
+        .description(
+          'Publish the morning report as it is now to the Gist and the handoff directory (last step of a run)',
+        )
+        .requiredOption('--report <path>', 'The `reportPath` that `overnight run` returned')
+        .option('--json', 'Output as JSON')
+        .action(async (options: { json?: boolean; report: string }) => {
+          const { runOvernightPublish } = await import('./commands/overnight.js');
+          await executeAction(
+            options,
+            async () => runOvernightPublish({ report: options.report }),
+            (data) => {
+              console.log(`Published where configured: ${data.reportPath}`);
               if (data.gistSyncWarning) console.log(`  Warning: ${data.gistSyncWarning}`);
             },
           );

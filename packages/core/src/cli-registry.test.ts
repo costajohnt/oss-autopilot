@@ -263,10 +263,12 @@ vi.mock('./commands/overnight.js', () => ({
   runOvernightSchedule: mockRunOvernightSchedule,
   runOvernightReport: mockRunOvernightReport,
   runOvernightImplementBlocked: mockRunOvernightImplementBlocked,
+  runOvernightPublish: mockRunOvernightPublish,
 }));
 
 const mockRunOvernightReport = vi.fn();
 const mockRunOvernightImplementBlocked = vi.fn();
+const mockRunOvernightPublish = vi.fn();
 const mockRunOvernightPushPrep = vi.fn();
 vi.mock('./commands/overnight-push-prep.js', () => ({
   runOvernightPushPrep: mockRunOvernightPushPrep,
@@ -3189,7 +3191,7 @@ describe('overnight subcommands', () => {
 
     await buildProgram('overnight').parseAsync(['node', 'cli', 'overnight', 'run']);
 
-    expect(consoleLogSpy).toHaveBeenCalledWith('  2 branch(es) carried over from an earlier run today');
+    expect(consoleLogSpy).toHaveBeenCalledWith('  2 branch(es) carried over from an earlier run');
     expect(consoleLogSpy).toHaveBeenCalledWith('  1 PR(s) could not be fetched (listed in the report)');
     expect(consoleLogSpy).toHaveBeenCalledWith('  Warning: push failed');
   });
@@ -3309,6 +3311,18 @@ describe('overnight subcommands', () => {
       'Recorded as blocked (3 attempts on the list): https://github.com/o/r/issues/2',
     );
     expect(consoleLogSpy).toHaveBeenCalledWith('  Warning: push failed');
+  });
+
+  it('publish prints the report path and the gist warning, and --json emits the data', async () => {
+    const data = { reportPath: '/r.md', gistSyncWarning: 'push failed' };
+    mockRunOvernightPublish.mockResolvedValue(data);
+    await buildProgram('overnight').parseAsync(['node', 'cli', 'overnight', 'publish', '--report', '/r.md']);
+    expect(mockRunOvernightPublish).toHaveBeenCalledWith({ report: '/r.md' });
+    expect(consoleLogSpy).toHaveBeenCalledWith('Published where configured: /r.md');
+    expect(consoleLogSpy).toHaveBeenCalledWith('  Warning: push failed');
+
+    await buildProgram('overnight').parseAsync(['node', 'cli', 'overnight', 'publish', '--report', '/r.md', '--json']);
+    expect(mockOutputJson).toHaveBeenCalledWith(data);
   });
 
   it('implement-blocked --json emits the envelope', async () => {

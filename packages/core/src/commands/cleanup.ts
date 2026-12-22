@@ -53,7 +53,7 @@ import {
   staleRejectedCopies,
 } from '../core/stale-data.js';
 import type { PruneResult } from '../core/stale-data.js';
-import { GIT_TIMEOUT_MS, git } from './overnight-push-prep.js';
+import { GIT_TIMEOUT_MS, git } from './overnight-git.js';
 
 export { WORKTREE_MIN_AGE_DAYS };
 
