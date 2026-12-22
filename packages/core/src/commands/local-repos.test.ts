@@ -2,7 +2,7 @@
  * Tests for local-repos command (#84)
  */
 
-import { describe, it, expect, vi, beforeEach } from 'vitest';
+import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { execFileSync } from 'node:child_process';
 import path from 'node:path';
 
@@ -370,20 +370,57 @@ describe('runLocalRepos', () => {
     mockExistsSync.mockReturnValue(false);
   });
 
-  it('should return cached data when available and not scanning', async () => {
+  describe('cache use (#2181)', () => {
+    const localConfigPath = getLocalConfigPath();
     const cachedRepos = { 'owner/repo': { path: '/dev/repo', exists: true, currentBranch: 'main' } };
-    mockGetStateManager.mockReturnValue({
-      getState: vi.fn().mockReturnValue({
-        config: {},
-        localRepoCache: { repos: cachedRepos, scanPaths: ['/dev'], cachedAt: '2026-01-01T00:00:00Z' },
-      }),
-      save: mockSave,
-    } as any);
-    mockExistsSync.mockImplementation((p) => p === '/dev/repo');
+    const HOUR = 60 * 60 * 1000;
 
-    const result = await runLocalRepos({});
+    /** This machine scans `/dev`; its stored scan covered `scanPaths` and is `ageMs` old. */
+    function storeCache(scanPaths: string[], ageMs: number): string {
+      const scannedAt = new Date(Date.now() - ageMs);
+      const cachedAt = scannedAt.toISOString();
+      const stored = { localRepoScanPaths: ['/dev'], localRepoCache: { repos: cachedRepos, scanPaths, cachedAt } };
+      actualFs.mkdirSync(path.dirname(localConfigPath), { recursive: true });
+      actualFs.writeFileSync(localConfigPath, JSON.stringify(stored));
+      mockExistsSync.mockImplementation((p) => p === '/dev/repo' || p === localConfigPath);
+      return cachedAt;
+    }
 
-    expect(result).toEqual(expect.objectContaining({ fromCache: true, repos: cachedRepos }));
+    const storedCache = () => JSON.parse(actualFs.readFileSync(localConfigPath, 'utf8')).localRepoCache;
+
+    afterEach(() => actualFs.rmSync(localConfigPath, { force: true }));
+
+    it('returns a recent scan of the same folders', async () => {
+      const cachedAt = storeCache(['/dev'], 23 * HOUR);
+      expect(await runLocalRepos({})).toEqual({ fromCache: true, repos: cachedRepos, scanPaths: ['/dev'], cachedAt });
+    });
+
+    it.each([
+      ['is a day old', ['/dev'], 24 * HOUR],
+      ['is dated in the future', ['/dev'], -HOUR],
+      ['covered other folders', ['/old'], HOUR],
+    ])('scans again and stores the result when the cache %s', async (_name, scanPaths, ageMs) => {
+      storeCache(scanPaths, ageMs);
+      expect(await runLocalRepos({})).toMatchObject({ fromCache: false, scanPaths: ['/dev'] });
+      expect(storedCache()).toMatchObject({ repos: {}, scanPaths: ['/dev'] });
+    });
+
+    it('scans again on --scan even when the cache is current', async () => {
+      storeCache(['/dev'], HOUR);
+      expect(await runLocalRepos({ scan: true })).toMatchObject({ fromCache: false, repos: {} });
+    });
+
+    it.each([{ scan: true }, {}])('scans --paths folders without storing the result (%j)', async (flags) => {
+      storeCache(['/dev'], HOUR);
+      const before = storedCache();
+      expect(await runLocalRepos({ ...flags, paths: ['/empty'] })).toMatchObject({
+        fromCache: false,
+        repos: {},
+        scanPaths: ['/empty'],
+      });
+      expect(storedCache()).toEqual(before);
+      expect(mockClearSyncedCache).not.toHaveBeenCalled();
+    });
   });
 
   it('should scan when --scan is specified even if cache exists', async () => {
@@ -425,8 +462,9 @@ describe('runLocalRepos', () => {
       throw new Error('Write failed');
     });
 
-    const result = await runLocalRepos({ scan: true, paths: ['/nonexistent'] });
+    const result = await runLocalRepos({ scan: true });
 
+    expect(mockClearSyncedCache).toHaveBeenCalled();
     // Cache failure is logged via debug(), result still returned successfully
     expect(result.fromCache).toBe(false);
   });

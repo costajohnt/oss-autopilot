@@ -329,13 +329,13 @@ Shelving, overrides, and dismissing state lives inside `config: AgentConfig`:
 With Gist sync, `state.json` is one document shared by every machine, so a filesystem path stored in it is replaced by whichever machine wrote last. Three values are per-machine and live in `local-config.json`, which no sync path reads or writes (#1950):
 
 - `issueListPath` and `skippedIssuesPath` — read through `getMachinePath(key, state.config)` in `core/local-config.ts`. `setup --set`, `config` and auto-detection write the local file only. Each is stored as `{ "path": "...", "source": "set" | "adopted" | "probe" }`: `set` by the user, `adopted` from the synced config, or found by a `probe` (the `skipped-issues.md` next to a configured list). Writes store absolute paths. A list found under the current directory is only suggested to the user (`source: "auto-detected"` in `startup`, and only when none is configured) and never stored. Detection refuses a relative value, a stored `probe` list path from an earlier build (the synced value applies instead), and a list not `set` on this machine that sits in a git checkout with a remote not owned by the configured user (#1933). `getMachinePathSource` returns the source (`synced` when the shared config is the fallback in effect). A bare string from an earlier file loads as `set`.
-- `localRepoCache` — read through `getMachineRepoCache`. Entries whose checkout is gone are dropped on every read; the file is rewritten by the next scan.
+- `localRepoCache` — read through `getMachineRepoCache`. Entries whose checkout is gone are dropped on every read; the file is rewritten by the next scan. `local-repos` uses it only when it is under a day old and covers the folders asked for, and never stores the result of a one-off `--paths` scan (#2181).
 
 The synced keys (`config.issueListPath`, `config.skippedIssuesPath`, `localRepoCache`) stay in the schema for clients that have not upgraded, and are only a fallback:
 
 - No local value: the synced value is used as before. If it is an absolute path to a regular file on this machine it is copied into the local file (it was most likely set here); if it does not exist it is not adopted, and the command behaves as it always has for a configured path that is missing.
 - A local value, including an explicit clear, always wins over the synced one.
-- New clients never write the two synced path keys and leave existing values in place. Any `local-repos` run that scans (`--scan`, or a run with no usable local cache) removes the synced `localRepoCache`, a regenerable cache that only adds to the Gist's size.
+- New clients never write the two synced path keys and leave existing values in place. Any `local-repos` run that stores a scan (`--scan`, or a run with no current local cache, without `--paths`) removes the synced `localRepoCache`, a regenerable cache that only adds to the Gist's size.
 
 Until every machine runs a release with this change, an older client can still overwrite the synced keys; a machine that already holds local values is unaffected.
 

@@ -16,7 +16,7 @@
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 import { errorMessage, ValidationError } from '../core/errors.js';
-import { ENTRY_LINE_RE, lineMentionsUrl } from './curated-list.js';
+import { ENTRY_LINE_RE, entryBlockEnd, lineMentionsUrl, splitListLines } from './curated-list.js';
 import { configuredIssueListPath } from './locate-issue-list.js';
 
 export type Tier = 'pursue' | 'maybe' | 'skip';
@@ -91,10 +91,7 @@ function findIssueBlocks(lines: string[], issueUrl: string): IssueBlock[] {
     if (!ENTRY_LINE_RE.test(line) || !lineMentionsUrl(line, issueUrl)) continue;
 
     // Capture indented sub-bullets that follow this line.
-    let end = i + 1;
-    while (end < lines.length && /^\s{2,}/.test(lines[end])) {
-      end++;
-    }
+    const end = entryBlockEnd(lines, i);
     blocks.push({ start: i, end, tier: tierForLine(lines, i) });
     i = end - 1; // continue past the captured sub-bullets
   }
@@ -144,9 +141,7 @@ export function moveIssueToTier(
   /** Set only when `moved` is false — why nothing changed. */
   reasonCode?: MoveNoOpReason;
 } {
-  // Preserve the trailing newline if present so we don't accidentally strip it.
-  const hadTrailingNewline = content.endsWith('\n');
-  const lines = (hadTrailingNewline ? content.slice(0, -1) : content).split('\n');
+  const { lines, join } = splitListLines(content);
 
   const blocks = findIssueBlocks(lines, issueUrl);
   if (blocks.length === 0) {
@@ -216,14 +211,11 @@ export function moveIssueToTier(
   }
   lines.splice(insertAt, 0, ...flattened);
 
-  let next = lines.join('\n');
-  if (hadTrailingNewline) next += '\n';
-
   // Report fromTier as the original tier of the first match. (Multi-match
   // moves across multiple source tiers are uncommon enough that one label is
   // fine; the count surfaces the multiplicity if needed.)
   return {
-    content: next,
+    content: join(lines),
     moved: true,
     fromTier: extracted[0].tier,
     count: extracted.length,

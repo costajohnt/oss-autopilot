@@ -18,8 +18,10 @@
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 import { errorMessage, ValidationError } from '../core/errors.js';
-import { ENTRY_LINE_RE, ENTRY_MARKER_RE, lineMentionsUrl } from './curated-list.js';
+import { canonicalGitHubUrl } from '../core/urls.js';
+import { ENTRY_LINE_RE, ENTRY_MARKER_RE, entryBlockEnd, lineMentionsUrl, splitListLines } from './curated-list.js';
 import { configuredIssueListPath } from './locate-issue-list.js';
+import { PR_URL_PATTERN } from './validation.js';
 
 export interface MarkDoneOptions {
   issueUrl: string;
@@ -90,9 +92,7 @@ function findIssueBlock(lines: string[], issueUrl: string): IssueBlock | undefin
     const line = lines[i];
     if (!ENTRY_LINE_RE.test(line)) continue;
     if (!lineMentionsUrl(line, issueUrl)) continue;
-    let end = i + 1;
-    while (end < lines.length && /^\s{2,}/.test(lines[end])) end++;
-    return { start: i, end };
+    return { start: i, end: entryBlockEnd(lines, i) };
   }
   return undefined;
 }
@@ -146,8 +146,7 @@ export function markIssueAsDone(
   /** Set only when `marked` is false — why nothing changed. */
   reasonCode?: MarkDoneNoOpReason;
 } {
-  const hadTrailingNewline = content.endsWith('\n');
-  const lines = (hadTrailingNewline ? content.slice(0, -1) : content).split('\n');
+  const { lines, join } = splitListLines(content);
 
   const block = findIssueBlock(lines, opts.issueUrl);
   if (!block) {
@@ -210,20 +209,38 @@ export function markIssueAsDone(
     }
   }
 
-  let next = lines.join('\n');
-  if (hadTrailingNewline) next += '\n';
-
   return {
-    content: next,
+    content: join(lines),
     marked: true,
     repoHeadingStruck,
     remainingUnderRepo: remaining,
   };
 }
 
+/**
+ * Check what the caller asks to have written into the list (#2184): a real PR
+ * URL, and a status that stays on the Done line. Returns canonical values.
+ */
+function validateMarkDoneInput(options: MarkDoneOptions): { issueUrl: string; prUrl: string; prStatus: string } {
+  const issueUrl = canonicalGitHubUrl(options.issueUrl);
+  if (!issueUrl) throw new ValidationError(`Invalid GitHub issue or PR URL: ${options.issueUrl}`);
+  const prUrl = canonicalGitHubUrl(options.prUrl);
+  if (!prUrl || !PR_URL_PATTERN.test(prUrl)) {
+    throw new ValidationError(
+      `Invalid PR URL: ${options.prUrl}. Expected format: https://github.com/owner/repo/pull/123`,
+    );
+  }
+  const prStatus = options.prStatus.trim();
+  if (!prStatus || /[\n\r\u{2028}\u{2029}]/u.test(prStatus)) {
+    throw new ValidationError('The PR status must be a single non-empty line, e.g. "merged" or "CI passing".');
+  }
+  return { issueUrl, prUrl, prStatus };
+}
+
 /** Read → transform → write atomically (tmp + rename) so a crash mid-write can't corrupt the file. */
 // eslint-disable-next-line @typescript-eslint/require-await -- async keeps the Promise-returning contract callers rely on; the body has no await yet
 export async function runMarkIssueListItemDone(options: MarkDoneOptions): Promise<MarkDoneOutput> {
+  const input = validateMarkDoneInput(options);
   const filePath = path.resolve(options.listPath ?? configuredIssueListPath());
 
   if (!fs.existsSync(filePath)) {
@@ -237,11 +254,7 @@ export async function runMarkIssueListItemDone(options: MarkDoneOptions): Promis
     throw new Error(`Failed to read file: ${errorMessage(error)}`, { cause: error });
   }
 
-  const result = markIssueAsDone(content, {
-    issueUrl: options.issueUrl,
-    prUrl: options.prUrl,
-    prStatus: options.prStatus,
-  });
+  const result = markIssueAsDone(content, input);
 
   // #1406: a missing entry is a caller error, not a quiet success — the
   // consumer branch in workflows/draft-first-workflow.md already documents
@@ -249,7 +262,7 @@ export async function runMarkIssueListItemDone(options: MarkDoneOptions): Promis
   // Idempotent re-runs (already marked done) still resolve normally.
   if (result.reasonCode === 'not-found') {
     throw new ValidationError(
-      `Issue URL not found in the list: ${options.issueUrl} (${filePath}). ` +
+      `Issue URL not found in the list: ${input.issueUrl} (${filePath}). ` +
         'Check the URL and --list-path; the entry must exist before it can be marked done.',
     );
   }
@@ -272,7 +285,7 @@ export async function runMarkIssueListItemDone(options: MarkDoneOptions): Promis
   return {
     marked: result.marked,
     filePath,
-    url: options.issueUrl,
+    url: input.issueUrl,
     repoHeadingStruck: result.repoHeadingStruck,
     remainingUnderRepo: result.remainingUnderRepo,
     reason: result.reason,

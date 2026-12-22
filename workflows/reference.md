@@ -285,7 +285,8 @@ rejected with a did-you-mean suggestion.
 ### Utilities
 
 ```bash
-# Scan for local git repos
+# List local git repos: a scan under a day old is reused unless --scan is given.
+# --paths scans other folders once; that result is not stored.
 <prefix> local-repos --json [--scan] [--paths <dirs...>]
 
 # System-health diagnostic (token, bundle, state, scout, rate limit, stale data)

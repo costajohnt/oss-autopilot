@@ -33,7 +33,7 @@ import * as path from 'node:path';
 import { errorMessage } from '../core/errors.js';
 import { warn } from '../core/logger.js';
 import type { DailyWarning, MergedPRListUpdate } from '../formatters/json.js';
-import { ENTRY_LINE_RE, lineMentionsUrl } from './curated-list.js';
+import { ENTRY_LINE_RE, entryBlockEnd, lineMentionsUrl, splitListLines } from './curated-list.js';
 import { markIssueAsDone } from './list-mark-done.js';
 import { detectIssueListPath } from './locate-issue-list.js';
 
@@ -62,17 +62,14 @@ const STATUS_MARKER_RE = /\*\*(?:Done|In Progress)\*\*|PR \[#?\d/;
  * (nothing for the mark-done transform to anchor on).
  */
 export function findListEntryUrlByPrUrl(content: string, prUrl: string): string | undefined {
-  const lines = content.split('\n');
+  const { lines } = splitListLines(content);
   let i = 0;
   while (i < lines.length) {
     if (!ENTRY_LINE_RE.test(lines[i])) {
       i++;
       continue;
     }
-    // Block = entry line + following indented sub-bullets (same shape as
-    // list-mark-done's findIssueBlock).
-    let end = i + 1;
-    while (end < lines.length && /^\s{2,}/.test(lines[end])) end++;
+    const end = entryBlockEnd(lines, i);
     // The entry line mentioning the PR itself is self-anchored (no
     // cross-entry ambiguity); sub-bullets must carry a status marker.
     const entryMentions = lineMentionsUrl(lines[i], prUrl);

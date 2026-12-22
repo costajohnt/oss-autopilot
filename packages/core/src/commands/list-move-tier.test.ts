@@ -265,3 +265,19 @@ describe('URL matching precision (#1442)', () => {
     expect(result.count).toBe(1);
   });
 });
+
+describe('block and line-ending handling', () => {
+  it('moves notes indented with one tab along with their entry (#2153)', () => {
+    const content = `## Pursue\n\n- [B](${URL_B})\n- [A](${URL_A})\n\t- note one\n\t- note two\n\n## Skip\n\n`;
+    expect(moveIssueToTier(content, URL_A, 'skip').content).toBe(
+      `## Pursue\n\n- [B](${URL_B})\n\n## Skip\n\n- [A](${URL_A})\n\t- note one\n\t- note two\n`,
+    );
+  });
+
+  it('writes a new tier heading with the CRLF endings of the file (#2179)', () => {
+    const content = `## Pursue\r\n\r\n- [A](${URL_A})\r\n`;
+    const moved = moveIssueToTier(content, URL_A, 'skip').content;
+    expect(moved).toContain('## Skip\r\n');
+    expect(moved.replaceAll('\r\n', '')).not.toMatch(/[\r\n]/);
+  });
+});

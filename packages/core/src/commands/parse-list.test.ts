@@ -1011,3 +1011,95 @@ describe('pruneIssueList', () => {
     expect(pruned).toContain('#1');
   });
 });
+
+describe('completion markers versus words in a title (#2138)', () => {
+  const link = '[#12](https://github.com/o/r/issues/12)';
+
+  it.each([
+    [`- ${link} Spinner keeps going after upload is done`, '#12 Spinner keeps going after upload is done'],
+    [`- ${link} — Type of Array[x] is lost`, '#12 — Type of Array[x] is lost'],
+    [`- [ ] ${link} Render [x] in task lists`, '#12 Render [x] in task lists'],
+    [`- ${link} — Done button is misaligned`, '#12 — Done button is misaligned'],
+    [`- ${link} — Done/Cancel buttons overlap`, '#12 — Done/Cancel buttons overlap'],
+    [`- ${link} - Done-ish state is confusing`, '#12 - Done-ish state is confusing'],
+    ['- [Upload — Done: label wraps](https://github.com/o/r/issues/12)', 'Upload — Done: label wraps'],
+    [`- ${link} — Done: label wraps`, '#12 — Done: label wraps'],
+    [`- ${link} — Done! toast never closes`, '#12 — Done! toast never closes'],
+    [`- ${link} — Done (3) count is wrong`, '#12 — Done (3) count is wrong'],
+    ['- [x](https://github.com/o/r/issues/12)', 'x'],
+    [`- ${link} well-done`, '#12 well-done'],
+  ])('keeps %j live, with its notes', (entry, title) => {
+    const content = `## Pursue\n${entry}\n  - note one\n  - note two\n`;
+    const parsed = parseIssueList(content);
+    expect(parsed.completedCount).toBe(0);
+    expect(parsed.available.map((item) => item.title)).toEqual([title]);
+    expect(pruneIssueList(content)).toEqual({ pruned: content, removedCount: 0 });
+  });
+
+  it.each([
+    `- [x] ${link} Title`,
+    `1. [X] ${link} Title`,
+    `- Done: ${link} Title`,
+    `- **Done** — ${link} Title`,
+    `- ✅ Done ${link} Title`,
+    `- ${link} **Done**`,
+    `- ${link} Title - Done`,
+    `- ${link} Title — done.`,
+    `- ${link} Title — **Done** (merged)`,
+    `- ${link} Title -- Done -- merged`,
+    `- ${link} Title — ✓ Done`,
+    `- ${link} Title — Done 2026-08-01`,
+    `- ${link} Title — ✅ **Done — merged**`,
+    `- ${link} Title — Done\r`,
+  ])('still reads %j as completed', (entry) => {
+    expect(parseIssueList(entry)).toMatchObject({ completedCount: 1, availableCount: 0 });
+  });
+
+  it('keeps an entry whose linked title has brackets and a Done tag in it', () => {
+    const content = '- [[Bug] Upload — Done](https://github.com/o/r/issues/12)\n';
+    expect(parseIssueList(content)).toMatchObject({ completedCount: 0, availableCount: 1 });
+    expect(pruneIssueList(content)).toEqual({ pruned: content, removedCount: 0 });
+  });
+
+  it.each(['The design is done, the code is not', '[x] reproduced locally', '~~old plan~~ new plan', 'Repro - done'])(
+    'keeps the note %j of a live entry, and the notes after it',
+    (note) => {
+      const content = `## Pursue\n- ${link} Title\n  - ${note}\n\n  - [x] second\n  - **Maybe** — Score 8/10\n`;
+      expect(pruneIssueList(content)).toEqual({ pruned: content, removedCount: 0 });
+    },
+  );
+
+  it('prunes only the finished entries of a wholly-indented list', () => {
+    const entry = (n: number, title: string) => `  - [#${n}](https://github.com/o/r/issues/${n}) ${title}\n`;
+    const live = `${entry(1, 'Live')}    - note\n`;
+    const skipped = `${entry(2, 'Out')}    - **Skip** — no\n`;
+    const struck = `  - ~~[#3](https://github.com/o/r/issues/3) Old~~\n    - note\n`;
+    expect(pruneIssueList(live + skipped + struck + entry(4, 'Also live'))).toEqual({
+      pruned: live + entry(4, 'Also live'),
+      removedCount: 2,
+    });
+  });
+});
+
+describe('pruneIssueList — frontmatter (#2138)', () => {
+  const body = '## Pursue\n- [#1](https://github.com/o/r/issues/1) — Active\n';
+  const struck = '- ~~[#2](https://github.com/o/r/issues/2) — Old~~\n';
+
+  it('copies a leading frontmatter block through untouched while pruning the body', () => {
+    const frontmatter = '---\ntitle: Issues\n\n\n# a yaml comment\n- done\n---\n';
+    expect(pruneIssueList(`${frontmatter}\n${body}${struck}`)).toEqual({
+      pruned: `${frontmatter}\n${body}`,
+      removedCount: 1,
+    });
+  });
+
+  it('keeps CRLF frontmatter', () => {
+    const content = `---\ntitle: Issues\n---\n${body}`.replaceAll('\n', '\r\n');
+    expect(pruneIssueList(content).pruned).toBe(content);
+  });
+
+  it('still drops a standalone --- in the body, and an opening fence that is never closed', () => {
+    expect(pruneIssueList(`---\ntitle: x\n---\n${body}---\n`).pruned).toBe(`---\ntitle: x\n---\n${body}`);
+    expect(pruneIssueList(`---\n${body}`).pruned).toBe(body);
+  });
+});
