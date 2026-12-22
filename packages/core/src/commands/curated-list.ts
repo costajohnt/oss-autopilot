@@ -66,11 +66,17 @@ export function copyUrl(line: string): string | undefined {
   const before = textBefore(line, url);
   if (hasWords(before.replace(/\bdone\b/i, '').replace(/\d{4}-\d{2}-\d{2}/, ''))) return undefined;
   if (before.split('~~').length % 2 === 0 && !isStruck(line)) return undefined;
-  const others = [...line.matchAll(new RegExp(ENTRY_URL_RE, 'g'))].filter(
-    (match) => match[0] !== url && match[0].includes('/issues/'),
+  return listsOtherIssue(line, url) ? undefined : url;
+}
+
+/** True when the line names an issue other than `url` in any way but a clear mention (`related to <issue>`). */
+export function listsOtherIssue(line: string, url: string | undefined): boolean {
+  return [...line.matchAll(new RegExp(ENTRY_URL_RE, 'g'))].some(
+    (match) =>
+      match[0] !== url &&
+      match[0].includes('/issues/') &&
+      !MENTION_RE.test(line.slice(0, match.index).replace(LINK_TITLE_RE, '')),
   );
-  const areMentions = others.every((match) => MENTION_RE.test(line.slice(0, match.index).replace(LINK_TITLE_RE, '')));
-  return areMentions ? url : undefined;
 }
 
 /**

@@ -17,6 +17,7 @@ import {
   fencedLines,
   indentWidth,
   isStruck,
+  listsOtherIssue,
   opensWithUrl,
   ownUrl,
 } from './curated-list.js';
@@ -450,12 +451,6 @@ function frontmatterLength(lines: string[]): number {
 
 const HEADING_RE = /^(#{1,3})\s+/;
 
-/** True when a line below an entry lists a different issue, rather than being a note about the entry's own. */
-function isOtherIssue(line: string, entry: string): boolean {
-  const url = extractGitHubUrl(line)?.url;
-  return url !== undefined && opensWithUrl(line) && url !== ownUrl(entry);
-}
-
 /** An entry with its notes, or a single line outside the entries. */
 interface ListBlock {
   start: number;
@@ -532,7 +527,9 @@ export function pruneIssueList(content: string, minScore: number = 6): { pruned:
       start: i,
       end,
       url: copyUrl(line),
-      hasNestedIssue: lines.slice(i + 1, end).some((note, k) => !fenced[i + 1 + k] && isOtherIssue(note, line)),
+      hasNestedIssue: lines
+        .slice(i + 1, end)
+        .some((note, k) => !fenced[i + 1 + k] && listsOtherIssue(note, ownUrl(line))),
       isFinished: isDone || notes.some((note) => DELETABLE_NOTE_RE.test(note)),
       hasLowScore: score !== undefined && score < minScore,
     });
