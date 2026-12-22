@@ -422,8 +422,10 @@ Only proceed to sub-step 2 after all checks pass or the user explicitly chooses 
 Show the complete branch diff with summary:
 
 ```bash
-git diff --stat $mergeBase..HEAD
+mergeBase=$(git merge-base "{remote}/{baseBranch}" HEAD) && git diff --stat "$mergeBase..HEAD"
 ```
+
+The block computes the merge base itself: a value from an earlier Bash call is gone, and an empty `$mergeBase` would make `git diff` show the wrong range instead of failing. `{remote}` and `{baseBranch}` are the values Step 3 stored.
 
 ```
 ## Final Review
@@ -434,7 +436,7 @@ Insertions: {count}, Deletions: {count}
 Issue: {issueContext.url}
 ```
 
-Then show the full diff: `git diff $mergeBase..HEAD`
+Then show the full diff with the same block, `git diff` in place of `git diff --stat`.
 
 ### 3. User Confirmation
 
@@ -462,7 +464,7 @@ Options:
 
 ### Flow
 
-1. **Count commits:** Validate `$mergeBase` (recompute if invalid), then `git rev-list --count "$mergeBase"..HEAD`. If only 1 commit → skip to Step 8.
+1. **Count commits:** `git rev-list --count "$(git merge-base "{remote}/{baseBranch}" HEAD)..HEAD"` (the merge base is computed in the same command; a stored value does not survive between Bash calls). If only 1 commit → skip to Step 8.
 
 2. **Check config:** Read squash setting from CLI: `config --json` (check `squashByDefault`, default `true`). If `false` → Step 8. If `"ask"` → prompt user.
 
@@ -473,7 +475,7 @@ Options:
    ```bash
    git tag -d oss-autopilot-pre-squash 2>/dev/null  # cleanup stale tag
    git tag oss-autopilot-pre-squash                  # safety tag — MUST succeed
-   git reset --soft "$mergeBase"
+   git reset --soft "$(git merge-base "{remote}/{baseBranch}" HEAD)"   # computed here; an empty value makes git refuse instead of resetting
    git commit -F "<commit-message-path>"             # message saved with the Write tool, see below
    git tag -d oss-autopilot-pre-squash               # cleanup after success
    ```

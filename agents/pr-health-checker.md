@@ -100,17 +100,17 @@ Once the clone is located:
 
 ```bash
 cd /path/to/repo
-git checkout <pr-branch>
-git remote add upstream https://github.com/<upstream-owner>/<repo>.git 2>/dev/null
-node "${CLAUDE_PLUGIN_ROOT}/packages/core/dist/cli.bundle.cjs" pr-preflight --local --fetch --base <main-branch> --json
+git switch "<pr-branch>" || { echo "STOP: <pr-branch> is not here (no such local branch, or checked out in another worktree)"; exit 1; }
+git remote add upstream "https://github.com/<upstream-owner>/<repo>.git" 2>/dev/null
+node "${CLAUDE_PLUGIN_ROOT}/packages/core/dist/cli.bundle.cjs" pr-preflight --local --fetch --base "<main-branch>" --json
 ```
 
-`--local` makes no GitHub call and `<main-branch>` is the PR's base branch. Read `data.behind`: the number of commits the branch is behind `data.remote`/`data.base` after a fetch (`null` means the ref could not be fetched; the `upstream-drift` entry's `summary` says why). Ignore the other `data.checks` entries and the exit code here: they gate a new PR. `success: false` means the command did not run; report the error instead of a count.
+`<pr-branch>` and `<main-branch>` are the PR's `headRefName` and `baseRefName`, names other people chose: apply the name check from the "Rebase Push Protocol" in `workflows/reference.md` before either goes into a command, and stop when `git switch` fails (a later rebase would act on whatever is checked out). `--local` makes no GitHub call and `<main-branch>` is the PR's base branch. Read `data.behind`: the number of commits the branch is behind `data.remote`/`data.base` after a fetch (`null` means the ref could not be fetched; the `upstream-drift` entry's `summary` says why). Ignore the other `data.checks` entries and the exit code here: they gate a new PR. `success: false` means the command did not run; report the error instead of a count.
 
-If behind, check review state first: `reviewDecision` from `gh pr view NUMBER --repo OWNER/REPO --json reviewDecision`, plus `data.reviews` from `comments <pr-url> --include-own --json` (each entry's `user`, `state` and `submittedAt`; `--include-own` keeps verdict-only approvals; skip entries by the user). `reviewDecision` stays empty on repos that require no review, so a review by someone else in `data.reviews` counts as active even then:
+If behind, or `git rev-parse -q --verify "refs/oss-autopilot/pre-rebase/<pr-branch>"` prints a saved tip (an earlier run rebased this branch and the push is still pending; after a local rebase the branch is no longer behind), check review state first: `reviewDecision` from `gh pr view NUMBER --repo OWNER/REPO --json reviewDecision`, plus `data.reviews` from `comments <pr-url> --include-own --json` (each entry's `user`, `state` and `submittedAt`; `--include-own` keeps verdict-only approvals; skip entries by the user). `reviewDecision` stays empty on repos that require no review, so a review by someone else in `data.reviews` counts as active even then. A failed or truncated lookup is not a clean result: no rebase and no push until it succeeds:
 
 - **Active review:** do NOT auto-rebase. Recommend new commits on top; rebase only on explicit user request.
-- **No active review (Tier 1):** follow the "Rebase Push Protocol" in `workflows/reference.md`: step 1 saves the remote tip (stop if the remote has commits the local branch lacks), step 2 rebases (`git rebase --abort` on conflicts and escalate to Tier 2). If clean, ask via `AskUserQuestion` ("Force-push the rebased `<branch>` to `<fork>` for PR #N?") and only on a yes run the protocol's step 3, whose lease reads the tip saved in step 1, with no fetch in between. A rejected push means the remote moved: STOP and start the protocol again; never a bare lease, never `--force`.
+- **No active review (Tier 1):** follow the "Rebase Push Protocol" in `workflows/reference.md`: step 0 checks the preconditions (complete clone, clean tree, the branch checked out here), step 1 saves the remote tip (stops when the remote has commits the local branch lacks, or when `origin/<pr-branch>` is not the PR head), step 2 rebases the named branch (stops on a merge commit, a conflict or any other non-zero exit, aborting the rebase; a conflict is Tier 2). If every step passed, ask via `AskUserQuestion` ("Force-push the rebased `<branch>` to `<fork>` for PR #N?", naming any local commits the push also publishes). On a yes, first repeat the review check above in full (`reviewDecision` and `data.reviews` by others; a review may have arrived while the question waited, and a failed or truncated lookup means no push), then run the protocol's step 3, which checks `reviewDecision` once more, pushes with the tip saved in step 1 as the lease (no fetch in between) and treats `Everything up-to-date` as a failure. A printed `STOP:` or a non-zero exit at any step ends the attempt: report the line. A rejected push means the remote moved: start the protocol again at step 0; never a bare lease, never `--force`.
 
 If not cloned: clone into the FIRST configured scan path (or `~/Documents/oss/<repo>` when none configured) — `git clone https://github.com/<fork>/<repo>.git <scan-path>/<repo>` then add the upstream remote. For very large repos (bun, chromium), use `--filter=blob:none` partial clone.
 
@@ -201,11 +201,11 @@ The split:
 
 **Merge conflicts — three strategies:**
 
-1. **Direct resolution** (1–3 files, small/clear diffs): save the remote tip first (Rebase Push Protocol step 1), `git rebase upstream/<main>`, resolve markers, `git add`, `git rebase --continue`, then push per the protocol's step 3 (per-push approval, saved tip in the lease).
+1. **Direct resolution** (1–3 files, small/clear diffs): run the Rebase Push Protocol's steps 0 and 1 and step 2's merge-commit check first, then `git rebase "upstream/<base>" "<branch>"`, resolve markers, `git add`, `git rebase --continue`, then push per the protocol's step 3 (per-push approval, saved tip in the lease).
 2. **Squash and re-apply** (upstream refactored; rebase produces 5+ conflicts, files renamed/moved/deleted, API surface changed):
    ```bash
-   mkdir -p -m 700 ~/.oss-autopilot/logs && git diff main...HEAD > ~/.oss-autopilot/logs/<owner>--<repo>-pr-<number>-my-changes.patch
-   git checkout upstream/<main> && git checkout -b <branch>-v2
+   mkdir -p -m 700 ~/.oss-autopilot/logs && git diff "upstream/<base>...HEAD" > ~/.oss-autopilot/logs/<owner>--<repo>-pr-<number>-my-changes.patch
+   git checkout "upstream/<base>" && git checkout -b "<branch>-v2"
    # Re-apply that patch manually on the new structure, then push and update the PR head (or open a new PR).
    ```
 3. **Ask the maintainer** (ambiguous, architectural, or competing upstream merge): draft a short comment — "This PR has conflicts with recent changes in [files]. Should I adapt to [specific upstream change], or is there a preferred approach?"

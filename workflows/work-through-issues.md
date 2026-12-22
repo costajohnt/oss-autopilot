@@ -21,8 +21,9 @@ Task(general-purpose, "Check all 3 PRs in vadimdemedes/ink: #855, #856, #863.
   1. git checkout the branch
   2. Fetch upstream, check commits behind
   3. Check for an active review (reviewDecision and reviews by others)
-  4. If behind and no active review, rebase locally per the Rebase Push Protocol
-     (steps 1 and 2); record the remote tip SHA; do not push
+  4. If behind, or a tip saved by an earlier run exists, and no active review:
+     rebase locally per the Rebase Push Protocol (steps 0 to 2); record the
+     remote tip SHA; do not push
   5. Check CI status and review comments
   Report results for all 3 PRs.")
 ```
@@ -96,17 +97,22 @@ Local repo path: {path or "not cloned"}.
 For each PR:
 1. If not cloned, clone to ~/Documents/oss/{repo-name}
 2. git checkout the PR branch
-3. Fetch upstream, check how many commits behind
+3. Fetch upstream, check how many commits behind. Also check for a tip saved by an
+   earlier run: git rev-parse -q --verify "refs/oss-autopilot/pre-rebase/<branch>"
+   prints a SHA when a rebase was done and never pushed (the branch is then not behind).
 4. Check review state BEFORE any rebase: reviewDecision from
    gh pr view {number} --repo {repo} --json reviewDecision, plus data.reviews from
    GITHUB_TOKEN=$(gh auth token) node "${CLAUDE_PLUGIN_ROOT}/packages/core/dist/cli.bundle.cjs" comments {pr-url} --include-own --json
    (skip entries by the user). CHANGES_REQUESTED, or any review by someone else, is an
    active review: do NOT rebase, report "active review: new commits on top" (Tier 2).
-5. If behind, no active review, and the rebase is clean: run steps 1 and 2 of the
-   Rebase Push Protocol below (save the remote tip, rebase). Do NOT push: a
-   force-push needs the user's approval, which only the main session can ask for.
-   Report the saved tip SHA from step 1 and the new local tip (Tier 1 - push pending approval).
-6. If rebase has conflicts, abort and report the conflicts (Tier 2 - needs manual resolution)
+   A failed or truncated lookup is not a clean result: do NOT rebase, report the error.
+5. If behind or a saved tip exists, and no active review: run steps 0 to 2 of the
+   Rebase Push Protocol below (preconditions, save the remote tip, rebase), one Bash
+   call per block. Stop at the first printed "STOP:" line or non-zero exit and report
+   that line. Do NOT push: a force-push needs the user's approval, which only the main
+   session can ask for. Report the saved tip SHA from step 1, the new local tip, and the
+   local commits not on GitHub that step 1 listed (Tier 1 - push pending approval).
+6. If rebase has conflicts, step 2 aborts it: report the conflicts (Tier 2 - needs manual resolution)
 7. Check CI status: gh pr checks {number} --repo {repo}
 8. Check for review comments and changes requested
 9. Check for bot comments (changeset-bot, CLA bot, etc.)
@@ -188,7 +194,7 @@ After all agents complete, present results in two sections (plus a failure secti
 | #855, #856 | ink | Agent timed out |
 ```
 
-**Push approval (right after Section 1, when any PR was rebased locally).** Ask with `AskUserQuestion` (multiSelect), one option per rebased PR, each naming the PR, the branch, the fork, the commits-behind count and, when the agent reported local commits not on GitHub, that the push publishes them too ("Force-push `fix-cursor` to `me/ink` for ink#856 (5 behind; also pushes 2 local commits not on GitHub)"), plus "Push none of these". The tool takes four options, so ask about at most three PRs per question and ask again for the rest; a PR not named in an answered question is not approved. For each selected PR, in the clone the agent reported under (f) (`git -C <path>`): first confirm `git rev-parse -q --verify refs/oss-autopilot/pre-rebase/<branch>` prints the saved tip and `git rev-parse <branch>` prints the new local tip the agent reported; if either differs, do not push, report it and re-dispatch that PR's check. Then run step 3 of the Rebase Push Protocol (`workflows/reference.md`): the lease reads the saved tip, so nothing is pasted by hand. `Everything up-to-date` means nothing was pushed (wrong clone or branch): report it as a failure, not a push. Then start the PR's CI watch ("After Each Action" in `commands/oss.md`). A rejected push means the remote moved since the agent's fetch: report it and re-dispatch that PR's check, which re-enters the protocol at step 1; never retry with a bare lease or `--force`. Any other failure (auth, network, protected branch, missing saved ref): show the exact error and offer "Retry" / "Skip this PR" / "Done for now". Unselected PRs keep their local rebase and the saved ref, and are listed as "rebased locally, not pushed"; the next run recognises them. This is the only place Phase A/B pushes anything.
+**Push approval (right after Section 1, when any PR was rebased locally).** Ask with `AskUserQuestion` (multiSelect), one option per rebased PR, each naming the PR, the branch, the fork, the commits-behind count and, when the agent reported local commits not on GitHub, that the push publishes them too ("Force-push `fix-cursor` to `me/ink` for ink#856 (5 behind; also pushes 2 local commits not on GitHub)"), plus "Push none of these". The tool takes four options, so ask about at most three PRs per question and ask again for the rest; a PR not named in an answered question is not approved. For each selected PR, in the clone the agent reported under (f) (start each Bash call with `cd <path> &&`; the protocol's blocks run several git commands): first confirm `git rev-parse -q --verify "refs/oss-autopilot/pre-rebase/<branch>"` prints the saved tip and `git rev-parse "<branch>"` prints the new local tip the agent reported; if either differs, do not push, report it and re-dispatch that PR's check. Then repeat the protocol's review check for that PR (`reviewDecision`, and `data.reviews` by others from `comments <pr-url> --include-own --json`): a review may have arrived since the agent looked, and a failed or truncated lookup means no push. Then run step 3 of the Rebase Push Protocol (`workflows/reference.md`): the lease reads the saved tip, so nothing is pasted by hand, and the block stops on `Everything up-to-date` (nothing was pushed: wrong clone or branch), which is a failure, not a push. Then start the PR's CI watch ("After Each Action" in `commands/oss.md`). A rejected push means the remote moved since the agent's fetch: report it and re-dispatch that PR's check, which re-enters the protocol at step 0; never retry with a bare lease or `--force`. Any other failure (auth, network, protected branch, missing saved ref): show the exact error and offer "Retry" / "Skip this PR" / "Done for now". Unselected PRs keep their local rebase and the saved ref, and are listed as "rebased locally, not pushed"; the next run's dispatch enters the protocol for them because the saved ref exists, even though the branch is no longer behind. This is the only place Phase A/B pushes anything.
 
 **Section 2: Tier 2 Findings** (new consolidated view)
 

@@ -693,12 +693,23 @@ describe('getCIStatus with no checks or unreadable check runs (#1918)', () => {
     expect(result.lookupError).toBeUndefined();
   });
 
-  it('reads unknown when the check-runs fetch fails and there are no statuses', async () => {
+  it('reads unknown and names the failed lookup when the check-runs fetch fails and there are no statuses', async () => {
     vi.spyOn(console, 'error').mockImplementation(() => {});
 
     const result = await getCIStatus(ciOctokit(checkRunsFailing(500), []), 'owner', 'repo', 'abc123');
 
     expect(result.status).toBe('unknown');
+    // The common case: a repo with check runs only has no legacy statuses, so
+    // the merged result is already unknown. Without the reason, `track` reads
+    // it as "no CI configured" and prints no warning.
+    expect(result.lookupError).toBe('the check runs could not be read');
+  });
+
+  it('does not report a failed lookup for a check-runs 404 with no statuses (no CI configured)', async () => {
+    const result = await getCIStatus(ciOctokit(checkRunsFailing(404), []), 'owner', 'repo', 'abc123');
+
+    expect(result.status).toBe('unknown');
+    expect(result.lookupError).toBeUndefined();
   });
 
   it('keeps a failing status when the check-runs fetch fails', async () => {

@@ -545,10 +545,13 @@ export async function getCIStatus(octokit: Octokit, owner: string, repo: string,
 
     const result = computeCIStatus(allCheckRuns, combinedStatus);
     // The check runs could not be read (already logged above), so a clean
-    // combined status proves nothing about them. A failing or pending result
-    // stands: no check run could have turned it into a pass (#1918). The
-    // unknown result says why, so a consumer can tell it from "no CI" (#2164).
-    return checkRuns === null && result.status === 'passing'
+    // combined status proves nothing about them, and neither does an empty
+    // one: with no legacy statuses (the common case) the result is already
+    // unknown, and without the reason it reads as "no CI configured". A
+    // failing or pending result stands: no check run could have turned it
+    // into a pass (#1918). The unknown result says why, so a consumer can
+    // tell it from "no CI" (#2164).
+    return checkRuns === null && (result.status === 'passing' || result.status === 'unknown')
       ? { ...unknownCIStatus(), lookupError: 'the check runs could not be read' }
       : result;
   } catch (error) {

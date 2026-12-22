@@ -919,11 +919,11 @@ describe('force-pushes follow the one Rebase Push Protocol (#2160, #2161)', () =
     // The tip is saved in a ref before the rebase and the lease reads it back,
     // so the push works from a later turn or session and never pastes a SHA.
     expect(protocol).toContain(
-      'git merge-base --is-ancestor origin/<branch> <branch> && git update-ref refs/oss-autopilot/pre-rebase/<branch> origin/<branch>',
+      'if git merge-base --is-ancestor "refs/remotes/origin/<branch>" "refs/heads/<branch>"; then',
     );
-    expect(protocol).toContain(
-      'git push --force-with-lease=<branch>:$(git rev-parse refs/oss-autopilot/pre-rebase/<branch>) origin <branch>',
-    );
+    expect(protocol).toContain('git update-ref "$saved" "refs/remotes/origin/<branch>"');
+    expect(protocol).toContain('expected=$(git rev-parse --verify --quiet "refs/oss-autopilot/pre-rebase/<branch>")');
+    expect(protocol).toContain('git push --force-with-lease="<branch>:$expected" origin "<branch>"');
     expect(protocol).toContain('No active review');
     expect(protocol).toContain('approved pushing this PR');
   });

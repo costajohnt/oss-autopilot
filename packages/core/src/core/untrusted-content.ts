@@ -194,13 +194,63 @@ export function fenceFetchedPRTitles<T extends FenceableTitledPR>(pr: T): T {
   return fenced;
 }
 
-/** Result keys {@link fenceTitlesDeep} fences, mapped to the fence `source`. */
+/**
+ * Result keys {@link fenceTitlesDeep} fences, mapped to the fence `source`.
+ * `displayDescription` is rendered from check names and comment authors, so
+ * it carries the same attacker-written text as the fields below.
+ */
 const TITLE_KEY_SOURCES = new Map([
   ['title', 'title'],
   ['prTitle', 'pr-title'],
   ['headRefName', 'pr-head-ref'],
   ['baseRefName', 'pr-base-ref'],
+  ['displayDescription', 'display-description'],
 ]);
+
+/** A plain object (not an array, a Date, or a class instance). */
+function isPlainObject(value: unknown): value is Record<string, unknown> {
+  if (value === null || typeof value !== 'object' || Array.isArray(value)) return false;
+  const proto: unknown = Object.getPrototypeOf(value);
+  return proto === null || proto === Object.prototype;
+}
+
+/** A non-empty string fenced with `source`; anything else walked as usual. */
+function fenceString(value: unknown, label: string, source: string): unknown {
+  return typeof value === 'string' && value !== ''
+    ? wrapUntrustedContent(value, label, { source })
+    : fenceTitlesDeep(value);
+}
+
+/**
+ * CI check names come from the repository's workflow files, which its
+ * maintainers (or anyone whose PR ran there) write: `failingCheckNames[]`,
+ * `classifiedChecks[].name` and the `ciCategorization.summary` that quotes
+ * them are fenced like titles. `category`, `action` and `conclusion` are the
+ * plugin's own enums and stay raw, so a consumer that switches on them keeps
+ * working.
+ */
+function fenceCIField(key: string, field: unknown, label: string): unknown {
+  if (key === 'failingCheckNames' && Array.isArray(field)) {
+    return field.map((name: unknown) => fenceString(name, label, 'ci-check-name'));
+  }
+  if (key === 'classifiedChecks' && Array.isArray(field)) {
+    return field.map((check: unknown) =>
+      isPlainObject(check)
+        ? { ...fenceTitlesDeep(check), name: fenceString(check.name, label, 'ci-check-name') }
+        : fenceTitlesDeep(check),
+    );
+  }
+  if (key === 'ciCategorization' && isPlainObject(field) && 'summary' in field) {
+    return { ...fenceTitlesDeep(field), summary: fenceString(field.summary, label, 'ci-summary') };
+  }
+  return undefined;
+}
+
+/** An `ActionableIssue` or `CompactActionableIssue` row: it names its PR. */
+function isActionableIssueRow(obj: Record<string, unknown>): boolean {
+  if (typeof obj.prUrl === 'string') return true;
+  return isPlainObject(obj.pr) && typeof obj.pr.url === 'string';
+}
 
 /** Best provenance label available on an arbitrary result object. */
 function titleLabel(obj: Record<string, unknown>): string {
@@ -229,7 +279,9 @@ function fenceRowLabels(obj: Record<string, unknown>, labels: unknown[], label: 
 
 /**
  * Fence every non-empty PR/issue title and branch-ref string anywhere in an
- * MCP tool result (#1931), and each label of an issue or PR row (#2046).
+ * MCP tool result (#1931), each label of an issue or PR row (#2046), and the
+ * CI check names and the texts rendered from them (`failingCheckNames`,
+ * `classifiedChecks[].name`, `ciCategorization.summary`, `displayDescription`).
  * Tool results, resource payloads and prompt data reach an arbitrary MCP
  * host LLM that never sees the "Prompt Injection Awareness" block, the same
  * reason {@link fenceFetchedPRTitles} exists for a single PR, but these
@@ -258,6 +310,12 @@ export function fenceTitlesDeep<T>(value: T): T {
 /** One entry of a result object `obj`, fenced by {@link fenceTitlesDeep}'s rules. */
 function fenceEntry(obj: Record<string, unknown>, key: string, field: unknown, label: string): unknown {
   if (key === 'labels' && Array.isArray(field)) return fenceRowLabels(obj, field, label);
+  const ci = fenceCIField(key, field, label);
+  if (ci !== undefined) return ci;
+  // The `label` of an actionable-issue row (`[CI Failing (<check names>)]`,
+  // daily-logic.ts) quotes check names; rows are the objects that name their
+  // PR by `prUrl` or `pr.url`. Action-menu items also have a `label` and stay raw.
+  if (key === 'label' && isActionableIssueRow(obj)) return fenceString(field, label, 'action-label');
   const source = TITLE_KEY_SOURCES.get(key);
   return source !== undefined && typeof field === 'string' && field !== ''
     ? wrapUntrustedContent(field, label, { source })

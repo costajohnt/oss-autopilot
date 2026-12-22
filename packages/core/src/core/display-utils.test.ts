@@ -55,9 +55,20 @@ describe('computeDisplayLabel', () => {
   });
 
   it('should return [Waiting on Maintainer] for pending_merge waitReason', () => {
-    const result = computeDisplayLabel(makePR({ status: 'waiting_on_maintainer', waitReason: 'pending_merge' }));
+    const result = computeDisplayLabel(
+      makePR({ status: 'waiting_on_maintainer', waitReason: 'pending_merge', ciStatus: 'passing' }),
+    );
     expect(result.displayLabel).toBe('[Waiting on Maintainer]');
     expect(result.displayDescription).toBe('Approved and CI passes — waiting for merge');
+  });
+
+  it('does not claim CI passes for an approved PR whose CI status is unknown', () => {
+    const result = computeDisplayLabel(
+      makePR({ status: 'waiting_on_maintainer', waitReason: 'pending_merge', ciStatus: 'unknown' }),
+    );
+    expect(result.displayLabel).toBe('[Waiting on Maintainer]');
+    expect(result.displayDescription).toBe('Approved, CI status unknown — waiting for merge');
+    expect(result.displayDescription).not.toContain('passes');
   });
 
   it('should return [Waiting on Maintainer] for changes_addressed waitReason', () => {
