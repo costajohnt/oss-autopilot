@@ -19,7 +19,7 @@ import {
   type RepoScripts,
 } from './prose-script.js';
 import type { RepoCapStatus } from './repo-cap.js';
-import { banNote, fencePolicyText, quote, summarizePolicy, type RepoPolicy } from './repo-policy.js';
+import { banNote, fencePolicyText, isConfirmedBan, quote, summarizePolicy, type RepoPolicy } from './repo-policy.js';
 import { wrapUntrustedContent } from './untrusted-content.js';
 import { findClosingRefs, isOwnRepo, splitRepo } from './urls.js';
 
@@ -385,9 +385,17 @@ function policyAsks(facts: PreflightFacts, policy: RepoPolicy, repo: string): st
   const login = facts.login?.toLowerCase();
   const isAssigned = (facts.issue?.assignees ?? []).some((a) => a.toLowerCase() === login);
   const rules: Array<[boolean, string]> = [
+    [
+      policy.aiPolicy === 'banned',
+      `${repo}'s docs read as not accepting AI-assisted contributions: check the rule in details.sources before opening the PR${banNote(policy, repo)}`,
+    ],
+    [
+      policy.aiPolicyCaution === true && policy.aiPolicy !== 'banned',
+      `a keyword scan of ${repo}'s docs matched a phrase that may restrict AI-assisted work: read it in context (details.sources names the file), then record the policy with policy set --repo ${repo} --ai-policy <value>`,
+    ],
     ...disclosureAsk(facts, policy, repo),
     [
-      isFirst && policy.aiPolicy === 'unknown',
+      isFirst && policy.aiPolicy === 'unknown' && !policy.aiPolicyCaution,
       `${repo}'s AI policy is unknown and this is your first PR there: read its CONTRIBUTING and README, then record it with policy set --repo ${repo} --ai-policy <value>`,
     ],
     [
@@ -573,7 +581,8 @@ function collaboratorsAsk(facts: PreflightFacts, policy: RepoPolicy, repo: strin
 
 /** What the policy forbids outright; null when nothing does. */
 function policyStop(facts: PreflightFacts, policy: RepoPolicy, repo: string): string | null {
-  if (policy.aiPolicy === 'banned') {
+  // A ban read from the docs that nobody reviewed may be a misreading: it warns (policyAsks).
+  if (isConfirmedBan(policy)) {
     return `${repo} does not accept AI-assisted contributions: do not open this PR${banNote(policy, repo)}`;
   }
   // Only a rule the user confirmed, checked against known push access, stops the PR.
@@ -588,6 +597,16 @@ function policyStop(facts: PreflightFacts, policy: RepoPolicy, repo: string): st
   return null;
 }
 
+/**
+ * A verdict of its own for a warning about AI work nobody reviewed, so that
+ * pr-create's `--accept` names it: a user who accepted a CLA warning
+ * (`repo-policy:warn`) has not accepted a ban found since (#2131).
+ */
+function unreviewedAIVerdict(policy: RepoPolicy): { verdict?: 'unreviewed-ban' | 'ai-caution' } {
+  if (policy.aiPolicy === 'banned') return { verdict: 'unreviewed-ban' };
+  return policy.aiPolicyCaution ? { verdict: 'ai-caution' } : {};
+}
+
 function noPolicyCheck(id: string, repo: string, isFirst: boolean): PreflightCheck {
   if (!isFirst) return check(id, 'pass', `no contribution policy recorded for ${repo}`);
   return check(
@@ -598,8 +617,9 @@ function noPolicyCheck(id: string, repo: string, isFirst: boolean): PreflightChe
 }
 
 /**
- * The repo's contribution policy (#1953): `banned` fails, a rule the PR has
- * not met warns with the action that meets it. Quoted repo text arrives fenced.
+ * The repo's contribution policy (#1953): a ban the user confirmed fails, one
+ * only read from the docs warns (#2131), and a rule the PR has not met warns
+ * with the action that meets it. Quoted repo text arrives fenced.
  */
 export function checkRepoPolicy(facts: PreflightFacts): PreflightCheck {
   const id = 'repo-policy';
@@ -617,7 +637,7 @@ export function checkRepoPolicy(facts: PreflightFacts): PreflightCheck {
   const stop = policyStop(facts, policy, repo);
   if (stop) return check(id, 'fail', stop, details);
   const asks = policyAsks(facts, policy, repo);
-  if (asks.length > 0) return check(id, 'warn', asks.join('; '), details);
+  if (asks.length > 0) return check(id, 'warn', asks.join('; '), { ...details, ...unreviewedAIVerdict(policy) });
   return check(id, 'pass', `${repo}: AI policy ${policy.aiPolicy}, PR gate ${policy.prGate}`, details);
 }
 

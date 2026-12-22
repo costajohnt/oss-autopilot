@@ -860,6 +860,7 @@ export const RepoPolicySummarySchema = RepoPolicySchema.pick({
   prGate: true,
   commitRules: true,
   maxOpenAiPRs: true,
+  aiPolicyCaution: true,
   reviewedByUser: true,
 });
 
@@ -1028,6 +1029,8 @@ export const SearchOutputSchema = z.object({
   hiddenOwnPRCount: z.number().int().nonnegative(),
   reposAtCap: z.array(z.string()),
   policyBannedRepos: z.array(PolicyBanSchema).optional(),
+  // The seen-set did not reach the Gist (#1629), so the listed issues will come back.
+  gistSyncWarning: z.string().optional(),
   rateLimitWarning: z.string().optional(),
   // Skip file unreadable — search ran with an empty skip list (#1448).
   // Optional: absent on clean runs.
@@ -1487,6 +1490,7 @@ const FormatterNameSchema = z.enum([
   'gofmt',
   'clang-format',
   'rubocop',
+  'oxfmt',
 ]);
 
 const DetectedFormatterSchema = z.object({

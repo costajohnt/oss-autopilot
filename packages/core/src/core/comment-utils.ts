@@ -36,6 +36,12 @@ export function isBotAuthor(author: string, userType?: string | null): boolean {
   );
 }
 
+/** `@login` as a whole token: not inside an email, a longer handle like `@login-bot`, or a path. */
+export function mentionPattern(username: string): RegExp {
+  const escaped = username.replaceAll(/[.*+?^${}()|[\]\\]/g, String.raw`\$&`);
+  return new RegExp(String.raw`(?<![\w-])@${escaped}(?![\w-])`, 'i');
+}
+
 /**
  * Detect short acknowledgment comments that don't need code or a status change.
  * Such a comment does not mark the PR as needing attention, so a thanks-only

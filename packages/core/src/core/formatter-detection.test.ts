@@ -41,6 +41,14 @@ function mockFileSystem(files: Record<string, string | true>): void {
   });
 }
 
+const CI_WORKFLOW = '.github/workflows/ci.yml';
+
+/** {@link mockFileSystem} plus one workflow file with these steps. */
+function mockWorkflow(steps: string, files: Record<string, string> = {}): void {
+  mockFileSystem({ ...files, '.github/workflows': true, [CI_WORKFLOW]: steps });
+  mockedFs.readdirSync.mockReturnValue(['ci.yml', 'README.md'] as never);
+}
+
 beforeEach(() => {
   vi.resetAllMocks();
 });
@@ -157,16 +165,86 @@ describe('detectFormatters', () => {
       supportsFileArgs: false,
     });
   });
+});
 
-  it('should detect ruff from pyproject.toml with [tool.ruff]', () => {
-    mockFileSystem({ 'pyproject.toml': '[tool.ruff]\nline-length = 88' });
-
-    const result = detectFormatters('/repo');
-    expect(result.formatters).toHaveLength(1);
-    expect(result.formatters[0]).toMatchObject({
-      name: 'ruff',
-      configPath: 'pyproject.toml',
+describe('detectFormatters: ruff, black and oxfmt', () => {
+  describe('ruff format needs a sign that it is used (#2195)', () => {
+    it.each([
+      ['[tool.ruff] in pyproject.toml', { 'pyproject.toml': '[tool.ruff]\nline-length = 88' }],
+      ['[tool.ruff.lint] in pyproject.toml', { 'pyproject.toml': '[tool.ruff.lint]\nselect = ["E"]' }],
+      ['ruff.toml with lint settings', { 'ruff.toml': 'line-length = 88\n[lint]\nselect = ["E"]' }],
+      ['a commented-out format table', { 'pyproject.toml': '[tool.ruff]\n# [tool.ruff.format]' }],
+      ['the ruff lint hook', { '.pre-commit-config.yaml': 'hooks:\n  - id: ruff\n  # - id: ruff-format' }],
+    ])('suggests nothing for %s', (_name, files) => {
+      mockFileSystem(files);
+      expect(detectFormatters('/repo').formatters).toEqual([]);
     });
+
+    it.each([
+      ['pyproject.toml', '[tool.ruff.format]\nquote-style = "single"'],
+      ['ruff.toml', '[format]\nquote-style = "single"'],
+      ['.ruff.toml', '[format]  # house style\nquote-style = "single"'],
+      ['.pre-commit-config.yaml', 'repos:\n  - hooks:\n      - id: ruff\n      - id: ruff-format\n'],
+    ])('detects it from %s', (configPath, content) => {
+      mockFileSystem({ [configPath]: content });
+      expect(detectFormatters('/repo').formatters).toMatchObject([{ name: 'ruff', configPath }]);
+    });
+
+    it.each([
+      ['a command', '- run: uvx ruff format --check .'],
+      ['the action', '- uses: astral-sh/ruff-action@v3\n  with:\n    version: latest\n    args: "format --check"'],
+    ])('detects it from %s in a CI step', (_name, steps) => {
+      mockWorkflow(steps, { 'pyproject.toml': '[tool.ruff]\nline-length = 88' });
+      expect(detectFormatters('/repo').formatters).toMatchObject([{ name: 'ruff', configPath: CI_WORKFLOW }]);
+    });
+
+    it.each([
+      ['a lint step', '- run: ruff check .'],
+      ['a commented-out step', '# - run: ruff format --check .'],
+      [
+        'another step that takes args',
+        '- uses: astral-sh/ruff-action@v3\n- uses: other/tool@v1\n  with:\n    args: format',
+      ],
+    ])('suggests nothing for %s', (_name, steps) => {
+      mockWorkflow(steps);
+      expect(detectFormatters('/repo').formatters).toEqual([]);
+    });
+
+    it.each([
+      ['a pre-commit hook', { '.pre-commit-config.yaml': '- id: ruff\n- id: black' }, '.pre-commit-config.yaml'],
+      ['its own table', { 'pyproject.toml': '[tool.ruff.format]\n[tool.black]' }, 'pyproject.toml'],
+    ])('prefers black when it is configured by %s', (_name, files, configPath) => {
+      mockFileSystem(files);
+      expect(detectFormatters('/repo').formatters).toMatchObject([{ name: 'black', configPath }]);
+    });
+
+    it('detects black from a CI step', () => {
+      mockWorkflow('- run: black --check src', { 'pyproject.toml': '[tool.ruff]' });
+      expect(detectFormatters('/repo').formatters).toMatchObject([{ name: 'black', configPath: CI_WORKFLOW }]);
+    });
+
+    it('carries on when the workflow directory cannot be listed', () => {
+      mockWorkflow('- run: ruff format .');
+      mockedFs.readdirSync.mockImplementation(() => {
+        throw new Error('EACCES');
+      });
+      expect(detectFormatters('/repo').formatters).toEqual([]);
+    });
+  });
+
+  it.each(['.oxfmtrc.json', '.oxfmtrc.jsonc', 'oxfmt.config.ts'])(
+    'should detect oxfmt from %s (#2195)',
+    (configPath) => {
+      mockFileSystem({ [configPath]: '{}' });
+      expect(detectFormatters('/repo').formatters).toMatchObject([
+        { configPath, name: 'oxfmt', fixCommand: 'npx oxfmt .', checkCommand: 'npx oxfmt --check .' },
+      ]);
+    },
+  );
+
+  it('should put oxfmt from devDependencies ahead of a leftover prettier', () => {
+    mockFileSystem({ 'package.json': JSON.stringify({ devDependencies: { oxfmt: '^0.20.0', prettier: '^3.0.0' } }) });
+    expect(detectFormatters('/repo').formatters.map((f) => f.name)).toEqual(['oxfmt', 'prettier']);
   });
 
   it('should detect black from pyproject.toml with [tool.black]', () => {
@@ -179,29 +257,9 @@ describe('detectFormatters', () => {
       configPath: 'pyproject.toml',
     });
   });
+});
 
-  it('should prefer ruff over black when both sections exist', () => {
-    mockFileSystem({
-      'pyproject.toml': '[tool.ruff]\nline-length = 88\n\n[tool.black]\nline-length = 88',
-    });
-
-    const result = detectFormatters('/repo');
-    const pythonFormatters = result.formatters.filter((f) => f.name === 'ruff' || f.name === 'black');
-    expect(pythonFormatters).toHaveLength(1);
-    expect(pythonFormatters[0].name).toBe('ruff');
-  });
-
-  it('should detect ruff from ruff.toml', () => {
-    mockFileSystem({ 'ruff.toml': 'line-length = 88' });
-
-    const result = detectFormatters('/repo');
-    expect(result.formatters).toHaveLength(1);
-    expect(result.formatters[0]).toMatchObject({
-      name: 'ruff',
-      configPath: 'ruff.toml',
-    });
-  });
-
+describe('detectFormatters: other tools', () => {
   it('should detect gofmt from go.mod', () => {
     mockFileSystem({ 'go.mod': 'module example.com/foo' });
 
@@ -331,6 +389,65 @@ describe('diagnoseCIFormatterFailure', () => {
     const result = diagnoseCIFormatterFailure('eslint: 12 problems (5 errors, 7 warnings)');
     expect(result.isFormattingFailure).toBe(true);
     expect(result.formatter).toBe('eslint');
+  });
+
+  // A CI log echoes the command before every run, so a passing check names its tool too (#2171).
+  it.each([
+    [
+      'prettier',
+      '##[group]Run npx prettier --check .\nChecking formatting...\nAll matched files use Prettier code style!',
+    ],
+    ['ruff', 'Run ruff format --check .\n42 files already formatted'],
+    ['black', 'Run black --check .\nAll done!\n42 files would be left unchanged.'],
+    ['rustfmt', 'Run cargo fmt --all -- --check'],
+    ['biome', 'Run npx biome ci .\nChecked 120 files in 45ms. No fixes applied.'],
+    ['biome check', 'Run npx @biomejs/biome check\nChecked 120 files in 45ms. No fixes applied.'],
+    ['eslint', '> eslint . --fix\n\n✖ 3 problems (0 errors, 3 warnings)'],
+    ['gofmt', 'Run gofmt -d .\nRun goimports -l .'],
+    ['clang-format', 'Run clang-format --dry-run --Werror src/*.cc'],
+    ['rubocop', 'Run bundle exec rubocop -a\n10 files inspected, no offenses detected'],
+    ['oxfmt', 'Run npx oxfmt --check .\nChecking formatting...\n\nAll matched files use the correct format.'],
+  ])('reads a passing %s check followed by a failing test as no formatting failure', (_name, log) => {
+    const result = diagnoseCIFormatterFailure(`${log}\n\nFAIL src/app.test.ts\nAssertionError: expected 1 to be 2`);
+    expect(result).toEqual({ isFormattingFailure: false, evidence: [] });
+  });
+
+  it.each([
+    [
+      'prettier',
+      '[warn] src/a.ts\n[warn] Code style issues found in the above file. Run Prettier with --write to fix.',
+    ],
+    ['ruff', 'Would reformat: src/app.py\n1 file would be reformatted, 41 files already formatted'],
+    [
+      'black',
+      'would reformat src/app.py\n\nOh no! 💥 💔 💥\n1 file would be reformatted, 2 files would be left unchanged.',
+    ],
+    ['black', '2026-12-22T01:02:03Z Oh no! 💥 💔 💥\n2026-12-22T01:02:03Z 3 files would be reformatted.'],
+    ['rustfmt', 'Diff in /home/runner/work/app/src/main.rs:12:'],
+    ['biome', 'src/a.ts format ━━━\n\n  × Formatter would have printed the following content:'],
+    [
+      'eslint',
+      '✖ 2 problems (2 errors, 0 warnings)\n  2 errors and 0 warnings potentially fixable with the `--fix` option.',
+    ],
+    ['gofmt', 'diff -u cmd/main.go.orig cmd/main.go'],
+    ['gofmt', 'main.go:3: File is not `gofmt`-ed with `-s` (gofmt)'],
+    ['gofmt', 'main.go:3:1: File is not properly formatted (goimports)'],
+    ['clang-format', 'src/a.cc:3:4: error: code should be clang-formatted [-Wclang-format-violations]'],
+    ['rubocop', '10 files inspected, 3 offenses detected, 3 offenses autocorrectable'],
+    [
+      'oxfmt',
+      'Checking formatting...\n\nsrc/a.ts (3ms)\n\nFormat issues found in above 1 files. Run without `--check` to fix.',
+    ],
+  ])('reads a real %s failure message: %j', (formatter, log) => {
+    expect(diagnoseCIFormatterFailure(log)).toMatchObject({ isFormattingFailure: true, formatter });
+  });
+
+  it('stays linear on a long log', () => {
+    const started = performance.now();
+    for (const text of ['eslint ', 'oh no! ', 'diff in ', 'diff a', 'ruff format ', 'biome ci ']) {
+      expect(diagnoseCIFormatterFailure(text.repeat(50_000)).isFormattingFailure).toBe(false);
+    }
+    expect(performance.now() - started).toBeLessThan(5000);
   });
 
   it('should cross-reference with local detection when repoPath provided', () => {

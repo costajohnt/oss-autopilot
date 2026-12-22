@@ -120,12 +120,8 @@ export async function assembleFetchedPR(
   const mergeConflict = signals.hasMergeConflict;
 
   // Check if there's an unresponded maintainer comment (delegated to review-analysis module)
-  const { hasUnrespondedComment, lastMaintainerComment, unrespondedComments } = checkUnrespondedComments(
-    comments,
-    reviews,
-    reviewComments,
-    config.githubUsername,
-  );
+  const { hasUnrespondedComment, lastMaintainerComment, lastMaintainerCommentBody, unrespondedComments } =
+    checkUnrespondedComments(comments, reviews, reviewComments, config.githubUsername);
 
   // Earliest maintainer response, computed from the comment/review timeline (#1461).
   const firstMaintainerResponseAt = getFirstMaintainerResponseAt(comments, reviews, config.githubUsername);
@@ -144,8 +140,9 @@ export async function assembleFetchedPR(
   // Analyze PR body for incomplete checklists (delegated to checklist-analysis module)
   const { hasIncompleteChecklist, checklistStats } = analyzeChecklist(signals.body || '');
 
-  // Extract maintainer action hints from comments (delegated to maintainer-analysis module)
-  const maintainerActionHints = extractMaintainerActionHints(lastMaintainerComment?.body, reviewDecision);
+  // Extract maintainer action hints from the whole comment, not the display excerpt:
+  // the request often comes after the first 200 characters (#2171).
+  const maintainerActionHints = extractMaintainerActionHints(lastMaintainerCommentBody, reviewDecision);
 
   // Days since ANY activity (updatedAt). The contributor's own pings and
   // rebases reset this, so it drives follow-up timing and stale-CI demotion,

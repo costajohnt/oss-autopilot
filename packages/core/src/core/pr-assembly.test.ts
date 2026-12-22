@@ -101,6 +101,16 @@ describe('assembleFetchedPR dormancy clock', () => {
   });
 });
 
+describe('assembleFetchedPR maintainer hints (#2171)', () => {
+  it('reads a request past the 200 characters kept for display', async () => {
+    const body = `${'Thanks, the approach looks right to me. '.repeat(8)}Please add tests for the retry path.`;
+    const comments = [{ user: { login: 'maintainer' }, body, created_at: daysAgo(1) }];
+    const pr = await assembleFetchedPR(signals({ comments }), CONFIG, undefined);
+    expect(pr.maintainerActionHints).toEqual(['tests_requested']);
+    expect(pr.lastMaintainerComment?.body).toBe(`${body.slice(0, 200)}...`);
+  });
+});
+
 describe('assembleFetchedPR incomplete checklist', () => {
   it('keeps the PR waiting and shows the checklist as a note', async () => {
     const pr = await assembleFetchedPR(

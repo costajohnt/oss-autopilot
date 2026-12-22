@@ -11,6 +11,7 @@ import {
   isUserReviewed,
   linkedPolicyDocs,
   quote,
+  readingToKeep,
   storedBans,
   storedPolicy,
   type RepoPolicy,
@@ -324,6 +325,39 @@ describe('effectivePolicy and the aiPolicyBlocklist', () => {
   it('a stored unreviewed ban survives a fresh reading that finds none', () => {
     const s = state({ policies: { 'up/proj': { ...REVIEWED, aiPolicy: 'banned', reviewedByUser: false } } });
     expect(effectivePolicy(s, 'up/proj', fromFixture('silent'))?.aiPolicy).toBe('banned');
+  });
+});
+
+describe('readingToKeep (#2131)', () => {
+  const keyword = { file: 'README.md', quotedLine: 'do not use ai to' };
+  const unreviewed: RepoPolicy = { ...REVIEWED, aiPolicy: 'unknown', reviewedByUser: false };
+  const cautioned: RepoPolicy = { ...unreviewed, aiPolicyCaution: true, source: [keyword] };
+  const ban: RepoPolicy = { ...unreviewed, aiPolicy: 'banned', source: [{ file: 'a.md', quotedLine: 'No AI.' }] };
+
+  it.each([true, false])('keeps a caution a later reading misses (fill only: %s)', (isFillOnly) => {
+    const kept = readingToKeep(cautioned, { ...unreviewed, prGate: 'claim-first' }, isFillOnly);
+    expect(kept).toMatchObject({ aiPolicyCaution: true, source: [keyword] });
+    expect(kept.prGate).toBe(isFillOnly ? 'none' : 'claim-first');
+  });
+
+  it('adds a new caution to a stored record, also from a reading of fewer docs', () => {
+    const stored: RepoPolicy = { ...unreviewed, cla: 'required' };
+    expect(readingToKeep(stored, cautioned, true)).toMatchObject({ cla: 'required', aiPolicyCaution: true });
+  });
+
+  it('turns a ban an older release stored for the same keyword match into a caution', () => {
+    const older: RepoPolicy = { ...unreviewed, aiPolicy: 'banned', source: [keyword] };
+    for (const isFillOnly of [true, false]) {
+      const kept = readingToKeep(older, cautioned, isFillOnly);
+      expect(kept).toMatchObject({ aiPolicy: 'unknown', aiPolicyCaution: true, source: [keyword] });
+    }
+  });
+
+  it('keeps a ban read from a sentence, and the record the user set', () => {
+    expect(readingToKeep(ban, cautioned)).toBe(ban);
+    expect(readingToKeep(REVIEWED, ban)).toBe(REVIEWED);
+    expect(readingToKeep(cautioned, ban, true)).toBe(ban);
+    expect(readingToKeep(null, ban)).toBe(ban);
   });
 });
 

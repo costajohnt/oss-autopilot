@@ -85,7 +85,7 @@ const BY_A_PERSON = new RegExp(
 const SURFACE = new RegExp(
   [
     String.raw`\b(?:ui|gui|browsers?|chrome|firefox|safari|storybook|story|stories|rendered|screens?|preview|viewport)\b`,
-    String.raw`\b(?:simulator|emulator|devices?|hardware|iphone|ipad|android|ios|windows|macos|linux|mobile|tablet|phone|desktop)\b`,
+    String.raw`\b(?:simulator|emulator|devices?|hardware|iphone|ipad|android|ios|windows|macos|linux|mobile|tablet|phone|desktop)\b(?! (?:implementation|code|version|equivalent)\b)`,
     String.raw`\b(?:(?:dark|light) mode|modal|tooltip|dropdown|sidebar|locally|your (?:own )?(?:machine|laptop|phone|computer))\b`,
     String.raw`\b(?:real|actual|physical) (?!value|type|cause|reason|error|result|output|problem|issue|implementation|code|change|fix|bug)\w+`,
     String.raw`\b(?:clean|fresh) (?:machine|install|vm|profile|checkout|device)\b`,
@@ -108,8 +108,23 @@ const HANDS_ON = new RegExp(
  * handles null".
  */
 const THE_CHANGE = new RegExp(
-  String.raw`\b(?:${VERB}|see|saw|seen|watch(?:ed)?|load(?:ed)?|open(?:ed)?|exercised?) (?:(?:this|it|these|that)(?= (?:in|on|at|with|against|out|yourself|manually|locally|by|before|after|or|and|actually|works?|working|running|end to end)\b|[?.,!;:)]|$)|(?:the|your|this|these|those) (?:changes?|fix|feature|pr|patch|branch)\b|(?:this|these|those|your) (?:commits?|diff)\b)`,
+  String.raw`\b(?:${VERB}|see|saw|seen|watch(?:ed)?|load(?:ed)?|open(?:ed)?|exercised?) (?:(?:this|it|these|that)(?= (?:in|on|at|with|against|out|yourself|manually|locally|by|before|after|or|and|actually|works?|working|running|end to end)\b|[?.,!;:)]|$)|(?:the|your|this|these|those) (?:changes?|fix|feature|pr|patch|branch)\b|(?:this|these|those|your) (?:commits?|diff)\b|(?:this|your) code\b(?! (?:path|block|style|sample|example|comment)))`,
 );
+/** "did you review it?", "have you reviewed the diff yourself?": asked of the author, about their own change. */
+const REVIEWED_IT =
+  /\b(?:did|have) you (?:\w+ ){0,2}?review(?:ed)? (?:it|this|these|(?:the|this|your)(?: own)? (?:code|changes?|diff|output))\b/;
+/** "did you verify that this works?" */
+const THAT_IT_WORKS = new RegExp(String.raw`\b(?:${VERB}|see|seen|sure) that (?:this|it) (?:\w+ )?works?\b`);
+/** Words that try the thing out, or report what it did. "use" and "open" do not: "can you use a dropdown here?" asks for code. */
+const TRIES_IT = new RegExp(
+  String.raw`\b(?:${VERB}|${THROUGH}|load(?:ed)?|install(?:ed)?|launch(?:ed)?|play(?:ed)?|click(?:ed)?|tap(?:ped)?|watch(?:ed)?|listen(?:ed)?|let me know|tell me)\b`,
+);
+/** "did you look at the page", "have you opened it": what was done, so any verb of {@link CHECK} counts. */
+const WHAT_WAS_DONE = new RegExp(
+  String.raw`\b(?:did|didn't|have|haven't|has|hasn't|had|was|were) ${WHO}\b|\byou(?:'ve| have)\b`,
+);
+/** "check whether Windows needs the same fix" asks about the code, not for a look at it. */
+const CHECK_THE_NEED = /\bcheck (?:whether|if) [^?]{1,60}? (?:needs?|requires?|should)\b/;
 /** "was this tested?", "is this verified in a real browser?" */
 const PASSIVE =
   /\b(?:was|were|has|have|is|are) (?:this|it|these|that|the change|this change)(?: been)? (?:\w+ )?(?:tested|tried|verified|checked)\b/;
@@ -149,7 +164,8 @@ const TOOLING = new RegExp(
   [
     String.raw`\b(?:eslint|prettier|lint\w*|format(?:ter|ting)|ci|tsc|typecheck\w*|types|tests|suite|e2e|jest|vitest|pytest|playwright|cypress|selenium)\b`,
     String.raw`\b(?:(?:ci|build|release|deploy(?:ment)?) pipeline|(?:ci|github|actions?) workflow|workflow (?:run|file)|job|build)\b`,
-    String.raw`\b(?:benchmark\w*|snapshot\w*|rebas\w+|push(?:ed|ing)?|logs?)\b`,
+    // "before pushing it" says when, not what.
+    String.raw`\b(?:benchmark\w*|snapshot\w*|rebas\w+|(?<!\b(?:before|after) (?:you )?)push(?:ed|ing)?|logs?)\b`,
     String.raw`\b(?:r[ua]n|running|tr(?:y|ied)|use[ds]?) (?:the )?codespan\b`,
   ].join('|'),
 );
@@ -184,10 +200,23 @@ function isAboutTooling(sentence: string): boolean {
   return TOOLING.test(topic) || (REFERENCE.test(topic) && !BY_A_PERSON.test(sentence));
 }
 
+/**
+ * A place to look counts only when the sentence is about looking there
+ * (#2132): "can you open an issue for the mobile layout?" is not.
+ */
+function isCheckedOnSurface(sentence: string): boolean {
+  const asked = sentence.replace(CHECK_THE_NEED, ' ');
+  return SURFACE.test(asked) && (TRIES_IT.test(asked) || WHAT_WAS_DONE.test(asked) || OBSERVED.test(asked));
+}
+
 /** Kinds of evidence that a person's hands-on check is meant, less the signs that the sentence is about tooling. */
 function humanCheckScore(sentence: string): number {
-  const isAboutTheChange = (TO_THE_AUTHOR.test(sentence) && THE_CHANGE.test(sentence)) || PASSIVE.test(sentence);
-  const evidence = countMatches(sentence, [BY_A_PERSON, SURFACE, HANDS_ON, REPRODUCED]) + Number(isAboutTheChange);
+  const hasTheChange = countMatches(sentence, [THE_CHANGE, REVIEWED_IT, THAT_IT_WORKS]) > 0;
+  const isAboutTheChange = (TO_THE_AUTHOR.test(sentence) && hasTheChange) || PASSIVE.test(sentence);
+  const evidence =
+    countMatches(sentence, [BY_A_PERSON, HANDS_ON, REPRODUCED]) +
+    Number(isCheckedOnSurface(sentence)) +
+    Number(isAboutTheChange);
   return evidence - Number(isAboutTooling(sentence)) - Number(VARIANT.test(sentence));
 }
 
@@ -233,8 +262,101 @@ export function hasHumanCheckQuestion(commentBody: string): boolean {
   return text.split(SENTENCE_BREAK).some((sentence) => hasHumanCheckAsk(sentence.trim()));
 }
 
+// ── Requests for a demo, tests or docs (#2171) ───────────────────────────
+//
+// A topic word alone is not a request: "the screenshot shows the bug" and
+// "the existing unit tests pass" only mention one. A sentence asks when a
+// request word stands a few words from the topic, on either side.
+
+/** Fenced code only: "please update `README.md`" names its topic in inline code. */
+const FENCED_CODE = /```[\s\S]*?(?:```|$)/g;
+/** Asking for something to be done. "adds" and "added" report it instead. */
+const ACT = 'add|adding|attach|attaching|include|provide|post|share|upload|write|writing|give|supply|put';
+/** The writer's own plan or thanks: "I'll add tests", "thanks for adding tests". */
+const NOT_ASKED_OF_AUTHOR = String.raw`(?<!\b(?:i|i'll|we'll|i will|we will|i can|i could|let me|i'd|for|by|when|while|after) )`;
+const LACKING =
+  'needs?|want|missing|lacks?|requires?|could use|should have|(?:make sure|ensure) there (?:is|are)|(?:like|love|good|great|nice|helpful) to (?:see|have|get)|(?:can|could) (?:i|we) (?:get|have|see)|do you have';
+/** Words after which the topic is no longer what is asked for: "add the padding shown in the screenshot". */
+const NOT_THE_OBJECT =
+  'shown|shows?|from|per|because|since|so|but|if|when|which|that|where|while|after|before|once|see|run|running|pass|passing|failing|as|like|than|via|not|no';
+
+function objectGap(stop = ''): string {
+  return String.raw`(?:(?!(?:${NOT_THE_OBJECT}${stop})\b)[\w'./@#-]+,? ){0,5}?`;
+}
+
+/** The ways a sentence can ask for `topic`; `verbs` are the request verbs only this topic takes. */
+function requestPatterns(topic: string, verbs: string, actStop = ''): RegExp[] {
+  return [
+    // "please add a screenshot", "can you write a few tests"
+    String.raw`${NOT_ASKED_OF_AUTHOR}\b(?:${ACT}|${verbs}) ${objectGap(actStop)}${topic}`,
+    // "this needs tests", "missing docs", "would love to see a video"
+    String.raw`\b(?:${LACKING}) ${objectGap('|to|in|on|follow|read')}${topic}`,
+    // "screenshots, please", "a test for the empty case please"
+    String.raw`${topic}(?: (?:for|of)(?: [\w'-]+){1,4})?,? (?:please|pls)\b`,
+    // "tests are missing", "a demo would help", "the docs should mention this"
+    String.raw`${topic} (?:(?!(?:not|no|\w+n't)\b)[\w'-]+ ){0,4}?(?:needed|required|missing|would (?:help|be (?:\w+ )?(?:great|nice|good|helpful|useful|ideal|appreciated))|needs? (?:to be )?(?:updat|writ|add|chang)\w*|(?:should|must) (?:be (?:added|updated|included)|cover|mention|say|explain))\b`,
+    // "any tests for this?", "is there a recording?"
+    String.raw`^(?:any|got any|is there|are there|where (?:is|are)|do (?:we|you) have) (?:(?:an?|any|the|some) )?(?:\w+ )?${topic}[^?]{0,100}\?`,
+  ].map((source) => new RegExp(source, 'g'));
+}
+
+const DEMO = String.raw`\b(?:screen ?shots?|(?:screen ?)?recordings?|screen ?casts?|demos?|gifs?|videos?|before(?:/| and |-and-)after)\b(?! (?:players?|elements?|tags?|files?|formats?|components?|codecs?|apps?|pages?|projects?|servers?|data|sites?|links?|modes?|hooks?|class|repo|directory|folder|code|tests?|scripts?|account)\b)`;
+const TESTS = String.raw`\b(?:tests?(?: (?:cases?|coverage))?|coverage)\b(?! (?:output|logs?|suite|runs?|data|failures?|results?|env\w*|servers?|plan|pass(?:es)?|fail\w*)\b)`;
+const DOCS = String.raw`\b(?:documentation|readmes?(?:\.md)?|jsdocs?|docstrings?|docs?)\b`;
+
+const DEMO_REQUESTS = [
+  ...requestPatterns(DEMO, 'show|record|paste|drop', '|in|on|to'),
+  /\bshow (?:me|us)\b|\b(?:can|could) you show\b/g,
+];
+const TEST_REQUESTS = requestPatterns(TESTS, 'update|extend|expand|cover', '|to|in');
+const DOCS_REQUESTS = [
+  ...requestPatterns(DOCS, 'update|extend|expand|improve|mention|describe|explain|note|fix|correct'),
+  /(?<!\b(?:the|this|that|an?|in|to) )\bdocument (?:this|it|these|that|the|how|why|what|your)\b/g,
+  /\bneeds? to be documented\b/g,
+];
+/** "there are no tests for the parser", "I can't merge this without tests": the lack itself is the request. */
+const NO_TESTS =
+  /\b(?:no|without|lacks?) (?:any )?(?:\w+ )?tests?(?: coverage)?(?=[?.,!;]|$| (?:for|here|covering|yet)\b)/;
+
 /**
- * Extract action hints from maintainer comments using keyword matching.
+ * What stands before `at` negates it ("don't add tests", "no need to add a
+ * test"), unless a clause boundary sits between them ("no blockers, add tests").
+ */
+function isNegatedBefore(sentence: string, at: number): boolean {
+  const lead = sentence.slice(Math.max(0, at - 40), at);
+  const before = /(?:\b(?:no|not|dont|without|unnecessary|skip)|n't)\b([^.!?,;:]{0,20})$/.exec(lead);
+  return before !== null && !/\b(?:and|but|until|then|so)\b/.test(before[1]);
+}
+
+/** `sentence` matches `pattern` somewhere nothing negates it. */
+function hasRequest(sentence: string, pattern: RegExp): boolean {
+  for (const match of sentence.matchAll(pattern)) {
+    if (!isNegatedBefore(sentence, match.index)) return true;
+  }
+  return false;
+}
+
+function isRequested(sentences: readonly string[], patterns: readonly RegExp[]): boolean {
+  return sentences.some((sentence) => patterns.some((pattern) => hasRequest(sentence, pattern)));
+}
+
+/** The maintainer's own sentences, lowercased: no quoted lines or code blocks. */
+function requestSentences(commentBody: string): string[] {
+  return commentBody
+    .replaceAll(QUOTED_LINE, ' ')
+    .replaceAll(FENCED_CODE, '\n')
+    .replaceAll('`', '')
+    .toLowerCase()
+    .replaceAll('’', "'")
+    .replaceAll(ABBREVIATION, '$1')
+    .replaceAll(/[ \t]+/g, ' ')
+    .split(SENTENCE_BREAK)
+    .map((sentence) => sentence.trim().replace(LIST_MARKER, ''));
+}
+
+/**
+ * Extract action hints from a maintainer comment. Pass the whole body: a
+ * request cut off by a display excerpt is lost (#2171).
  * Returns an array of hints about what the maintainer is asking for.
  */
 export function extractMaintainerActionHints(
@@ -249,59 +371,11 @@ export function extractMaintainerActionHints(
 
   if (!commentBody) return hints;
 
-  const lower = commentBody.toLowerCase();
-
-  // Demo/screenshot requests
-  const demoKeywords = [
-    'screenshot',
-    'demo',
-    'recording',
-    'screen recording',
-    'before/after',
-    'before and after',
-    'gif',
-    'video',
-    'screencast',
-    'show me',
-    'can you show',
-  ];
-  if (demoKeywords.some((kw) => lower.includes(kw))) {
-    hints.push('demo_requested');
-  }
-
-  // Test requests
-  const testKeywords = [
-    'add test',
-    'test coverage',
-    'unit test',
-    'missing test',
-    'add a test',
-    'write test',
-    'needs test',
-    'need test',
-  ];
-  // Skip a keyword preceded by a negation ("don't add tests", "no need to add test"),
-  // unless a clause boundary sits between them ("no blockers, add tests").
-  const negatedBefore = (idx: number) => {
-    const m = /\b(?:no|not|don['’]?t|without|unnecessary|skip)\b([^.!?,;:\n]{0,20})$/.exec(lower.slice(0, idx));
-    return m !== null && !/\b(?:and|but|until|then|so)\b/.test(m[1]);
-  };
-  if (
-    testKeywords.some((kw) => {
-      for (let i = lower.indexOf(kw); i !== -1; i = lower.indexOf(kw, i + 1)) {
-        if (!negatedBefore(i)) return true;
-      }
-      return false;
-    })
-  ) {
-    hints.push('tests_requested');
-  }
-
-  // Documentation requests
-  const docKeywords = ['documentation', 'readme', 'jsdoc', 'docstring', 'add docs', 'update docs', 'document this'];
-  if (docKeywords.some((kw) => lower.includes(kw))) {
-    hints.push('docs_requested');
-  }
+  const sentences = requestSentences(commentBody);
+  if (isRequested(sentences, DEMO_REQUESTS)) hints.push('demo_requested');
+  const isLackingTests = sentences.some((sentence) => NO_TESTS.test(sentence));
+  if (isLackingTests || isRequested(sentences, TEST_REQUESTS)) hints.push('tests_requested');
+  if (isRequested(sentences, DOCS_REQUESTS)) hints.push('docs_requested');
 
   // Asks whether a person checked the change (#2101): an automated run does not answer these.
   if (hasHumanCheckQuestion(commentBody)) {
@@ -314,9 +388,8 @@ export function extractMaintainerActionHints(
   // "after rebasing this was fine" or "I already rebased this" don't trigger
   // a rebase_requested hint (#1057 M30). The other phrases are specific
   // enough that plain substring matching is sufficient.
-  const rebasePhrases = ['merge conflict', 'out of date', 'behind main', 'behind master'];
-  const hasRebaseWord = /\brebase\b/i.test(commentBody);
-  if (hasRebaseWord || rebasePhrases.some((kw) => lower.includes(kw))) {
+  const rebase = /\brebase\b|merge conflict|out of date|behind main|behind master/;
+  if (sentences.some((sentence) => rebase.test(sentence))) {
     hints.push('rebase_requested');
   }
 

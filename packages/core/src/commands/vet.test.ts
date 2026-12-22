@@ -279,6 +279,30 @@ describe('runVet: repo contribution policy (#1953)', () => {
     expect(result.reasonsToSkip.filter((r) => r.includes('does not accept'))).toHaveLength(0);
   });
 
+  it('records a scout keyword match as a caution to review, never as a ban (#2131)', async () => {
+    mockGetState.mockReturnValue({ config: {} });
+    mockVetIssue.mockResolvedValue({
+      ...policyCandidate('AI-assisted code is welcome. Do not use AI to write replies to maintainers.'),
+      recommendation: 'needs_review' as const,
+      reasonsToSkip: ['AI contribution policy in CONTRIBUTING.md'],
+      antiLLMPolicy: { matched: true, matchedKeywords: ['do not use ai to'], sourceFile: 'CONTRIBUTING.md' },
+    });
+
+    const result = await runVet({ issueUrl: TEST_ISSUE_URL });
+
+    const caution = { aiPolicy: 'unknown', aiPolicyCaution: true, reviewedByUser: false };
+    expect(mockSetRepoPolicy).toHaveBeenCalledWith(
+      'owner/repo',
+      expect.objectContaining({
+        ...caution,
+        source: [{ file: 'CONTRIBUTING.md', quotedLine: 'do not use ai to' }],
+      }),
+    );
+    expect(result.policy).toMatchObject(caution);
+    expect(result.recommendation).not.toBe('skip');
+    expect(result.reasonsToSkip.join(' ')).toContain('read it in context, then record the policy');
+  });
+
   it('records nothing when scout returned no anti-LLM scan result', async () => {
     mockGetState.mockReturnValue({ config: {} });
     mockVetIssue.mockResolvedValue({ ...policyCandidate(BAN), antiLLMPolicy: undefined });

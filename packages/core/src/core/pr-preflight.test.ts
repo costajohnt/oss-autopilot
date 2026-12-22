@@ -985,15 +985,47 @@ describe('checkRepoPolicy (#1953)', () => {
     const result = checkRepoPolicy({ ...READY, policy: policy({ aiPolicy: 'banned', reviewedByUser: true }) });
     expect(result.status).toBe('fail');
     expect(result.summary).toBe('up/proj does not accept AI-assisted contributions: do not open this PR');
-    expect(runPreflightChecks({ ...READY, policy: policy({ aiPolicy: 'banned' }) }).verdict).toBe('fail');
+    const reviewed = policy({ aiPolicy: 'banned', reviewedByUser: true });
+    expect(runPreflightChecks({ ...READY, policy: reviewed }).verdict).toBe('fail');
   });
 
-  it('still fails for an unreviewed ban, and says how to lift a misreading', () => {
-    const result = checkRepoPolicy({ ...READY, policy: policy({ aiPolicy: 'banned' }) });
+  it('fails for a repo on the blocklist, whose policy nobody reviewed', () => {
+    const source = [{ file: 'config aiPolicyBlocklist', quotedLine: 'up/proj' }];
+    const result = checkRepoPolicy({ ...READY, policy: policy({ aiPolicy: 'banned', source }) });
     expect(result.status).toBe('fail');
-    expect(result.summary).toContain(
-      '(read from the repo docs, not reviewed: run `oss-autopilot policy set --repo up/proj --ai-policy allowed` if this is a misreading)',
-    );
+    expect(result.summary).toContain('from aiPolicyBlocklist');
+  });
+
+  it('only warns for an unreviewed ban, on every PR, and says how to lift a misreading (#2131)', () => {
+    const unreviewed = policy({ aiPolicy: 'banned' });
+    for (const isFirstContribution of [true, false]) {
+      const result = checkRepoPolicy({ ...READY, isFirstContribution, policy: unreviewed });
+      expect(result.status).toBe('warn');
+      expect(result.summary).toContain("up/proj's docs read as not accepting AI-assisted contributions");
+      expect(result.summary).toContain(
+        '(read from the repo docs, not reviewed: run `oss-autopilot policy set --repo up/proj --ai-policy allowed` if this is a misreading)',
+      );
+    }
+  });
+
+  it('warns for a keyword match nobody reviewed, on every PR, in one ask (#2131)', () => {
+    const cautioned = policy({ aiPolicy: 'unknown', aiPolicyCaution: true });
+    for (const isFirstContribution of [true, false]) {
+      const result = checkRepoPolicy({ ...READY, isFirstContribution, policy: cautioned });
+      expect(result.status).toBe('warn');
+      expect(result.summary).toContain('matched a phrase that may restrict AI-assisted work');
+      expect(result.summary).not.toContain('AI policy is unknown');
+      expect(result.details).toMatchObject({ aiPolicyCaution: true });
+    }
+  });
+
+  it('gives an unreviewed ban and a caution a verdict of their own, so --accept repo-policy:warn covers neither', () => {
+    const verdictFor = (over: Partial<RepoPolicy>) =>
+      checkRepoPolicy({ ...READY, issueUrl: ISSUE_URL, policy: policy({ prGate: 'claim-first', ...over }) }).details
+        ?.verdict;
+    expect(verdictFor({ aiPolicy: 'banned' })).toBe('unreviewed-ban');
+    expect(verdictFor({ aiPolicy: 'unknown', aiPolicyCaution: true })).toBe('ai-caution');
+    expect(verdictFor({})).toBeUndefined();
   });
 
   it('warns with the disclosure text, fenced, for disclosure-required when no body is given', () => {

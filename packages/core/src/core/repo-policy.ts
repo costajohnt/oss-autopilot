@@ -15,6 +15,7 @@
 
 import { findHumanAttestationPolicy, scanAIDisclosureRequirement, scanForAntiLLMPolicy } from './anti-llm-policy.js';
 import { extractRequirements } from './contributing.js';
+import { affirmed, negated } from './negation.js';
 import { POLICY_QUOTE_MAX, RepoPolicySchema, type AgentState, type RepoPolicy } from './state-schema.js';
 import { wrapUntrustedContent } from './untrusted-content.js';
 
@@ -46,6 +47,8 @@ export interface RepoPolicySummary {
   prGate: PrGate;
   commitRules: string[];
   maxOpenAiPRs?: number;
+  /** A keyword scan found a phrase that may restrict AI work; nobody has read it in context (#2131). */
+  aiPolicyCaution?: true;
   reviewedByUser: boolean;
 }
 
@@ -61,25 +64,6 @@ export function quote(text: string): string {
 const BEFORE_PR = /\bbefore\s+(?:opening|submitting|sending|creating|starting|working)\b/i;
 const CLAIM_PHRASE = /\b(?:comment\s+on\s+the\s+issue|ask\s+to\s+be\s+assigned|get\s+assigned|be\s+assigned)\b/i;
 const PR_NOUN = String.raw`(?:pull\s+requests|prs|contributions)`;
-
-/**
- * `keyword` within a few words after a negation: "do not require a CLA", "no
- * need to be assigned". "without" is not a negation here: "merged without a
- * signed CLA" states the rule.
- */
-function negated(keyword: string): RegExp {
-  return new RegExp(String.raw`(?:\bno|\bnot|n't)\s+(?:\w+\s+){0,3}?${keyword}`, 'gi');
-}
-
-/**
- * `line` with the negated spans blanked, so a positive phrase elsewhere on the
- * line still counts. Known over-match: a negated mention plus a bare
- * re-mention ("no CLA needed, see CLA.md") reads as positive. Accepted: the
- * readings it feeds are unreviewed, and those only warn or need confirmation.
- */
-function affirmed(line: string, none: RegExp | undefined): string {
-  return none ? line.replaceAll(none, ' ') : line;
-}
 
 /** A line states the gate when it matches every pattern of `all` and none of `none`. */
 interface LineRule {
@@ -208,6 +192,9 @@ interface Found {
   humanAttestation: Hit | null;
 }
 
+/** `.github/PULL_REQUEST_TEMPLATE.md`, `PULL_REQUEST_TEMPLATE/default.md`. */
+const PR_TEMPLATE = /pull[-_]?request[-_]?template/i;
+
 /** A ban in any doc wins; then a disclosure ask; then an invitation to mention AI reads as `allowed`. */
 function scanAi(doc: PolicyDoc, found: Found): void {
   const ban = scanForAntiLLMPolicy(doc.content).matches.at(0);
@@ -217,7 +204,8 @@ function scanAi(doc: PolicyDoc, found: Found): void {
   }
   const isSettled = found.ai?.policy === 'banned' || found.ai?.policy === 'disclosure-required';
   if (isSettled) return;
-  const disclosure = scanAIDisclosureRequirement(doc.content).matches;
+  const isPrTemplate = PR_TEMPLATE.test(doc.file);
+  const disclosure = scanAIDisclosureRequirement(doc.content, { isPrTemplate }).matches;
   const asked = disclosure.find((m) => m.category !== 'invited');
   if (asked) {
     // The excerpt goes to `source` only: it is a window around the repo's rule, not a line to paste (#2040).
@@ -432,11 +420,43 @@ export function isBlocklisted(state: PolicyState, repo: string): boolean {
   return (state.config.aiPolicyBlocklist ?? []).some((r) => r.toLowerCase() === lower);
 }
 
-/** The record to apply before the blocklist: the user's, a stored ban, a fresh reading, the stored one. */
+/** `policy` with the caution of `other`, and the line it came from, when only `other` has one. */
+function withCautionOf(policy: RepoPolicy, other: RepoPolicy): RepoPolicy {
+  if (policy.aiPolicyCaution || !other.aiPolicyCaution) return policy;
+  return { ...policy, aiPolicyCaution: true, source: [...other.source.slice(0, 1), ...policy.source].slice(0, 10) };
+}
+
+/**
+ * `stored` with a ban turned into a caution when it came from the keyword
+ * match `fresh` has again. Releases before #2131 stored such a match as a ban,
+ * with the same line first in `source`.
+ */
+function withoutKeywordBan(stored: RepoPolicy, fresh: RepoPolicy): RepoPolicy {
+  const [was, now] = [stored.source.at(0), fresh.source.at(0)];
+  const isSameMatch = was !== undefined && was.file === now?.file && was.quotedLine === now.quotedLine;
+  if (stored.aiPolicy !== 'banned' || !fresh.aiPolicyCaution || !isSameMatch) return stored;
+  return { ...stored, aiPolicy: fresh.aiPolicy, aiPolicyCaution: true };
+}
+
+/**
+ * The record to keep of a stored one and a fresh reading of the docs. The
+ * user's record always stays. A ban or a caution an earlier reading recorded
+ * stays until the user says otherwise: a later reading that misses it (a file
+ * that could not be read, say) does not clear it. With `isFillOnly`, for a
+ * reading of fewer docs, the stored record also keeps its other fields.
+ */
+export function readingToKeep(stored: RepoPolicy | null, fresh: RepoPolicy, isFillOnly = false): RepoPolicy {
+  if (!stored) return fresh;
+  if (stored.reviewedByUser) return stored;
+  if (fresh.aiPolicy === 'banned') return fresh;
+  const earlier = withoutKeywordBan(stored, fresh);
+  if (earlier.aiPolicy === 'banned') return earlier;
+  return isFillOnly ? withCautionOf(earlier, fresh) : withCautionOf(fresh, earlier);
+}
+
+/** The record to apply before the blocklist. */
 function basePolicy(stored: RepoPolicy | null, fresh: RepoPolicy | undefined): RepoPolicy | null {
-  // A ban vet recorded stays until the user says otherwise; a later reading that misses it does not clear it.
-  if (stored?.reviewedByUser || stored?.aiPolicy === 'banned') return stored;
-  return fresh ?? stored;
+  return fresh ? readingToKeep(stored, fresh) : stored;
 }
 
 /**
@@ -458,6 +478,12 @@ export function effectivePolicy(state: PolicyState, repo: string, fresh?: RepoPo
 }
 
 const REPO_KEY = /^[^/\s]+\/[^/\s]+$/;
+
+/** A ban the user set, or one on their blocklist: not a reading of the docs that may be wrong. */
+export function isConfirmedBan(policy: RepoPolicy): boolean {
+  const isConfirmed = policy.reviewedByUser || policy.source[0]?.file === BLOCKLIST_SOURCE;
+  return policy.aiPolicy === 'banned' && isConfirmed;
+}
 
 /**
  * Where a ban came from, for the user: nothing for one they confirmed; how to
@@ -501,8 +527,16 @@ export function bannedRepos(state: PolicyState): string[] {
 }
 
 export function summarizePolicy(policy: RepoPolicy): RepoPolicySummary {
-  const { aiPolicy, cla, prGate, commitRules, maxOpenAiPRs, reviewedByUser } = policy;
-  return { aiPolicy, cla, prGate, commitRules, ...(maxOpenAiPRs !== undefined && { maxOpenAiPRs }), reviewedByUser };
+  const { aiPolicy, cla, prGate, commitRules, maxOpenAiPRs, aiPolicyCaution, reviewedByUser } = policy;
+  return {
+    aiPolicy,
+    cla,
+    prGate,
+    commitRules,
+    ...(maxOpenAiPRs !== undefined && { maxOpenAiPRs }),
+    ...(aiPolicyCaution && { aiPolicyCaution }),
+    reviewedByUser,
+  };
 }
 
 /** `{ policy }` with the summary to spread into an output, or `{}` when there is no policy. */

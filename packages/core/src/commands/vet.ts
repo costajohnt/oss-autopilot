@@ -15,6 +15,7 @@ import {
   linkedPolicyDocs,
   policyField,
   quote,
+  readingToKeep,
   storedPolicy,
   type PolicyDoc,
   type RepoPolicy,
@@ -112,6 +113,9 @@ export async function runVet(options: VetOptions): Promise<VetOutput> {
 const BANNED_REASON = 'repo policy: the project does not accept AI-assisted contributions';
 const HUMAN_ATTESTATION_REASON =
   'repo policy: contributors must personally test, review or explain their change (human in the loop); take it only if you will do that yourself';
+/** What to do about a phrase scout's keyword scan matched (#2131). */
+const cautionReason = (repo: string): string =>
+  `repo policy: a keyword scan matched a phrase that may restrict AI-assisted work; read it in context, then record the policy with \`oss-autopilot policy set --repo ${repo} --ai-policy <value>\``;
 /** Linked docs are cut to this many characters before the parsers read them. */
 const LINKED_DOC_MAX_CHARS = 100_000;
 
@@ -136,6 +140,10 @@ export function publicVettingResult(result: ScoutCandidate['vettingResult']): Sc
  * CONTRIBUTING text and `extraDocs` through the policy parsers, plus scout's own
  * anti-LLM scan (which also reads README and CODE_OF_CONDUCT). Null when vet
  * read nothing or the scan result is missing.
+ *
+ * Scout's scan looks for bare phrases ("do not use ai to"), so a match is
+ * recorded as a caution to review and never as a ban (#2131): only a sentence
+ * the policy parsers read as one is.
  */
 export function vetPolicy(candidate: ScoutCandidate, extraDocs: readonly PolicyDoc[] = []): RepoPolicy | null {
   const guidelines = candidate.vettingResult.contributionGuidelines;
@@ -149,7 +157,7 @@ export function vetPolicy(candidate: ScoutCandidate, extraDocs: readonly PolicyD
   if (guidelines?.claRequired) policy.cla = 'required';
   if (!scan.matched || policy.aiPolicy === 'banned') return policy;
   const line = { file: scan.sourceFile ?? 'repo docs', quotedLine: quote(scan.matchedKeywords.join(', ')) };
-  return { ...policy, aiPolicy: 'banned', source: [line, ...policy.source].slice(0, 10) };
+  return { ...policy, aiPolicyCaution: true, source: [line, ...policy.source].slice(0, 10) };
 }
 
 type Octokit = ReturnType<typeof getOctokit>;
@@ -243,9 +251,9 @@ async function recordedPolicyFields(candidate: ScoutCandidate): Promise<Partial<
   const extra = await extraPolicyDocs(repo);
   const derived = vetPolicy(candidate, extra.docs);
   if (derived) await recordVetPolicies([{ repo, policy: derived }], { fillOnly: !extra.complete });
-  // Show what was kept: a partial reading does not override a stored record unless it is a ban.
-  const isKept = extra.complete || derived?.aiPolicy === 'banned' || !storedPolicy(getStateManager().getState(), repo);
-  return policyFields(candidate, isKept ? derived : null);
+  // Show what was kept: a partial reading adds only a ban or a caution to a stored record.
+  const stored = storedPolicy(getStateManager().getState(), repo);
+  return policyFields(candidate, derived && readingToKeep(stored, derived, !extra.complete));
 }
 
 /** The policy that applies to the candidate's repo, with `derived` as the fresh reading; a ban makes the issue a skip. */
@@ -253,8 +261,12 @@ export function policyFields(candidate: ScoutCandidate, derived: RepoPolicy | nu
   const repo = candidate.issue.repo;
   const policy = effectivePolicy(getStateManager().getState(), repo, derived ?? undefined);
   if (policy?.aiPolicy !== 'banned') {
-    if (!policy?.humanAttestation) return policyField(policy);
-    return { ...policyField(policy), reasonsToSkip: [...candidate.reasonsToSkip, HUMAN_ATTESTATION_REASON] };
+    const reasons = [
+      ...(policy?.aiPolicyCaution ? [cautionReason(repo)] : []),
+      ...(policy?.humanAttestation ? [HUMAN_ATTESTATION_REASON] : []),
+    ];
+    if (reasons.length === 0) return policyField(policy);
+    return { ...policyField(policy), reasonsToSkip: [...candidate.reasonsToSkip, ...reasons] };
   }
   // One ban reason: scout's when its scan matched (then ours only adds how to lift it), else ours.
   const note = banNote(policy, repo);

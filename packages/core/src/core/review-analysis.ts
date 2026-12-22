@@ -277,7 +277,10 @@ export function checkUnrespondedComments(
   username: string,
 ): {
   hasUnrespondedComment: boolean;
+  /** For display: the body is cut to 200 characters. */
   lastMaintainerComment?: FetchedPR['lastMaintainerComment'];
+  /** The whole body of `lastMaintainerComment`, for reading what it asks (#2171). */
+  lastMaintainerCommentBody?: string;
   /** Every unanswered maintainer item, oldest first; the last one is `lastMaintainerComment`. */
   unrespondedComments: Array<{ author: string; createdAt: string }>;
 } {
@@ -355,6 +358,7 @@ export function checkUnrespondedComments(
 
   // Find maintainer comments after the user's last comment
   let lastMaintainerComment: FetchedPR['lastMaintainerComment'] | undefined;
+  let lastMaintainerCommentBody: string | undefined;
   const unrespondedComments: Array<{ author: string; createdAt: string }> = [];
 
   for (const item of timeline) {
@@ -377,12 +381,14 @@ export function checkUnrespondedComments(
         body: item.body.slice(0, 200) + (item.body.length > 200 ? '...' : ''),
         createdAt: item.createdAt,
       };
+      lastMaintainerCommentBody = item.body;
     }
   }
 
   return {
     hasUnrespondedComment: !!lastMaintainerComment,
     lastMaintainerComment,
+    lastMaintainerCommentBody,
     unrespondedComments,
   };
 }

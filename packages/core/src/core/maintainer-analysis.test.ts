@@ -3,7 +3,15 @@
  */
 
 import { describe, it, expect } from 'vitest';
+import { MAINTAINER_REQUESTS } from './__fixtures__/maintainer-request-comments.js';
 import { extractMaintainerActionHints } from './maintainer-analysis.js';
+
+describe('labelled demo, tests and docs requests (#2171)', () => {
+  it.each(MAINTAINER_REQUESTS)('%j from %j', (hints, comment) => {
+    const found = extractMaintainerActionHints(comment, 'approved');
+    expect(found.filter((hint) => hint !== 'human_verification_requested')).toEqual(hints);
+  });
+});
 
 describe('extractMaintainerActionHints', () => {
   it('should return changes_requested when reviewDecision is changes_requested', () => {
@@ -94,15 +102,29 @@ describe('extractMaintainerActionHints', () => {
     });
 
     describe('unrelated commentary on hint topics should NOT fire', () => {
-      // These are cases where the substring matcher has a known limitation —
-      // it fires on incidental mentions (e.g. a user saying "the screenshot
-      // shows X" as context, not as a request). They are intentionally kept
-      // here as `.todo` so a future tightening pass (imperative-context
-      // detection) has a regression checkpoint. Removing `.todo` and making
-      // them assert `not.toContain(...)` is the definition of success.
-      it.todo("should not flag demo_requested on 'the screenshot shows the bug'");
-      it.todo("should not flag tests_requested on 'the existing unit tests pass'");
-      it.todo("should not flag docs_requested on 'the documentation confused me'");
+      it.each([
+        ['demo_requested', 'the screenshot shows the bug'],
+        ['tests_requested', 'the existing unit tests pass'],
+        ['docs_requested', 'the documentation confused me'],
+      ] as const)('does not flag %s on %j', (hint, comment) => {
+        expect(extractMaintainerActionHints(comment, 'approved')).not.toContain(hint);
+      });
+    });
+
+    it('ignores what the maintainer quotes, for every hint', () => {
+      const quoted = '> please rebase, add tests, add a screenshot and update the docs\n\nAll done, thanks.';
+      expect(extractMaintainerActionHints(quoted, 'approved')).toEqual([]);
+    });
+
+    it('stays linear on a long comment that keeps restarting a pattern', () => {
+      const started = performance.now();
+      for (const text of ['please add the ', 'tests and tests ', 'needs a', 'document ', "don't add tests "]) {
+        extractMaintainerActionHints(text.repeat(5000), 'approved');
+      }
+      for (const lead of ['tests for ', 'please add ', 'the docs ', 'did you check whether ']) {
+        extractMaintainerActionHints(lead + 'a'.repeat(50_000), 'approved');
+      }
+      expect(performance.now() - started).toBeLessThan(3000);
     });
 
     // Reassure ourselves the tightening didn't break real requests.

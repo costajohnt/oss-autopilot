@@ -27,7 +27,9 @@
  * positive on the anti-LLM side silently shrinks the user's
  * contribution surface; a false positive on the disclosure side tells
  * the user to add attribution that the maintainer didn't actually ask
- * for. Patterns require an explicit verb-phrase + AI/LLM-noun pairing.
+ * for. Patterns (ai-policy-patterns.ts) require an explicit verb-phrase +
+ * AI/LLM-noun pairing, in a sentence that does not negate it or narrow it
+ * to something else (#2131, #2194).
  *
  * **User-facing reference:** `docs/anti-llm-policy.md` — explains the
  * three anti-LLM categories, example phrases per category, and the
@@ -35,11 +37,23 @@
  * end of Q4" does NOT match).
  */
 
-export type AntiLLMCategory = 'explicit_ban' | 'tool_ban' | 'reject_framing';
+import {
+  ENTIRELY,
+  NOT_ASKED,
+  bansIn,
+  disclosureAsk,
+  isTemplateDisclosure,
+  isWelcomingAI,
+  type AIDisclosureCategory,
+  type AntiLLMCategory,
+} from './ai-policy-patterns.js';
+import { affirmed } from './negation.js';
+
+export type { AIDisclosureCategory, AntiLLMCategory } from './ai-policy-patterns.js';
 
 export interface AntiLLMMatch {
   category: AntiLLMCategory;
-  /** The exact substring from the source text that triggered the match. */
+  /** The text that triggered the match, without Markdown emphasis and with whitespace collapsed. */
   phrase: string;
   /** ~80 character window around the match, for surfacing to the user. */
   excerpt: string;
@@ -49,65 +63,6 @@ export interface AntiLLMScanResult {
   matched: boolean;
   matches: AntiLLMMatch[];
 }
-
-interface Pattern {
-  category: AntiLLMCategory;
-  regex: RegExp;
-}
-
-const PATTERNS: Pattern[] = [
-  // Explicit "no X" bans against AI/LLM nouns.
-  { category: 'explicit_ban', regex: /\bno\s+(ai|llm)[\s-](generated|authored|written|assisted|contributions?)/i },
-  { category: 'explicit_ban', regex: /\b(ban|banned|banning)\s+(ai|llm)\b/i },
-
-  // Modal prohibition: "LLMs must not be used", "AI must not be submitted", etc.
-  // Scoped to the noun immediately before "must not" to avoid matching
-  // unrelated prohibitions that happen to mention AI elsewhere in the sentence.
-  { category: 'explicit_ban', regex: /\b(ai|llm)s?\s+must\s+not\b/i },
-
-  // "this is forbidden" or "is forbidden" scoped to a sentence containing an AI/LLM noun.
-  // Use a sentence-fragment bound ([^.!\n?]) to avoid matching "AI is useful. Plagiarism is forbidden."
-  {
-    category: 'explicit_ban',
-    regex:
-      /\b(ai|llm|generative\s+ai)\b[^.!?\n]{1,80}?\bforbidden\b|\bforbidden\b[^.!?\n]{1,80}?\b(ai|llm|generative\s+ai)\b/i,
-  },
-
-  // Named-tool bans. Optionally match a "-generated/-authored/-…"
-  // continuation (clear ban wording), and use a negative lookahead to
-  // reject unrelated hyphen-words like "no copilot-style autocomplete"
-  // (which describes a feature, not a contribution policy).
-  {
-    category: 'tool_ban',
-    regex: /\bno\s+(copilot|chatgpt|claude|cursor)(-(generated|authored|assisted|written))?(?![a-z-])/i,
-  },
-  { category: 'tool_ban', regex: /\bno\s+ai\s+coding\s+tools?\b/i },
-
-  // Rejection framing. To avoid false positives like "AI PRs are closed
-  // to new comments" (closed means something else) or "AI suggestions
-  // from your IDE" (not a contribution), we require both an AI/LLM
-  // qualifier AND a contribution noun AND a rejection verb phrase. The
-  // two patterns cover "AI-generated code will be closed" (with
-  // participle) and "AI contributions will be closed" (without).
-  {
-    category: 'reject_framing',
-    regex:
-      /\b(ai|llm)[\s-](generated|assisted|authored|written)\s+(code|prs?|contributions?)\s+(will\s+be\s+(closed|rejected)|are\s+rejected)/i,
-  },
-  {
-    category: 'reject_framing',
-    regex: /\b(ai|llm)\s+(code|prs?|contributions?)\s+(will\s+be\s+(closed|rejected)|are\s+rejected)/i,
-  },
-  // "do/does not accept AI-{noun}" / "reject AI contributions" — both
-  // require a contribution noun to avoid matching "accept AI suggestions
-  // from your IDE" or similar incidental mentions.
-  {
-    category: 'reject_framing',
-    regex:
-      /\b(do|does)(\s+not|n't)\s+accept\s+(ai|llm)[\s-](generated|assisted|authored|written|contributions?|code|prs?)\b/i,
-  },
-  { category: 'reject_framing', regex: /\breject\s+(ai|llm)\s+contributions?\b/i },
-];
 
 const EXCERPT_RADIUS = 40;
 
@@ -132,28 +87,62 @@ function normalizeText(text: string): string {
     .replaceAll(/[\u2010-\u2015]/g, '-');
 }
 
+/** One sentence, and where it starts in the text it was cut from. */
+interface Sentence {
+  text: string;
+  at: number;
+}
+
+/** `text` as the ban and disclosure patterns read it: no emphasis, straight quotes, wrapped lines joined, single spaces. */
+function policyText(text: string): string {
+  return joinWrappedLines(normalizeText(text))
+    .replaceAll(/[*_]+/g, (run: string, at: number, whole: string) => {
+      const isInsideWord = /\w/.test(whole[at - 1] ?? ' ') && /\w/.test(whole[at + run.length] ?? ' ');
+      return isInsideWord ? run : '';
+    })
+    .replaceAll('’', "'")
+    .replaceAll(/\b(e\.g|i\.e|etc|vs)\./gi, '$1')
+    .replaceAll(/[^\S\n]+/g, ' ');
+}
+
+/** The sentences of `text` that say something, each with its place. */
+function sentencesOf(text: string): Sentence[] {
+  const sentences: Sentence[] = [];
+  let at = 0;
+  for (const sentence of text.split(/(?<=[.!?]) |\n/)) {
+    if (sentence.trim() !== '') sentences.push({ text: sentence, at });
+    at += sentence.length + 1;
+  }
+  return sentences;
+}
+
+/** The matches of one scan, each category and phrase once. */
+function matchCollector<Category extends string>(whole: string) {
+  const seen = new Set<string>();
+  const matches: Array<{ category: Category; phrase: string; excerpt: string }> = [];
+  const add = (category: Category, phrase: string, at: number): void => {
+    const key = `${category}:${phrase.toLowerCase()}`;
+    if (seen.has(key)) return;
+    seen.add(key);
+    matches.push({ category, phrase, excerpt: makeExcerpt(whole, at, phrase.length) });
+  };
+  return { matches, add };
+}
+
 export function scanForAntiLLMPolicy(text: string): AntiLLMScanResult {
   if (typeof text !== 'string') {
     throw new TypeError(`scanForAntiLLMPolicy: expected string, received ${typeof text}`);
   }
-  if (text === '') return { matched: false, matches: [] };
+  const whole = policyText(text);
+  const sentences = sentencesOf(whole);
+  const { matches, add } = matchCollector<AntiLLMCategory>(whole);
+  const isWelcoming = sentences.some((sentence) => isWelcomingAI(sentence.text));
 
-  const normalized = normalizeText(text);
-  const seenLabels = new Set<string>();
-  const matches: AntiLLMMatch[] = [];
-
-  for (const pattern of PATTERNS) {
-    const hit = normalized.match(pattern.regex);
-    if (!hit || hit.index === undefined) continue;
-    const phrase = hit[0];
-    const key = `${pattern.category}:${phrase.toLowerCase()}`;
-    if (seenLabels.has(key)) continue;
-    seenLabels.add(key);
-    matches.push({
-      category: pattern.category,
-      phrase,
-      excerpt: makeExcerpt(normalized, hit.index, phrase.length),
-    });
+  for (const { text: sentence, at } of sentences) {
+    if (isWelcoming && ENTIRELY.test(sentence)) continue;
+    for (const { category, index, length } of bansIn(sentence)) {
+      add(category, sentence.slice(index, index + length), at + index);
+    }
   }
 
   return { matched: matches.length > 0, matches };
@@ -286,8 +275,6 @@ export function findHumanAttestationPolicy(text: string): string | null {
 //     knows AI was used) / no-op otherwise
 //   - Neither matched → keep current default (flag attribution as warn)
 
-export type AIDisclosureCategory = 'mandatory' | 'recommended' | 'invited';
-
 export interface AIDisclosureMatch {
   category: AIDisclosureCategory;
   phrase: string;
@@ -357,6 +344,17 @@ const DISCLOSURE_PATTERNS: DisclosurePattern[] = [
   },
 ];
 
+/** "Do not forget to disclose" asks for it: blanked, so it does not read as a negation. */
+const NOT_FORGET = /\b(?:do not|don't|never) forget to\b/gi;
+
+/** What the sentence at `index` asks for, read together with its neighbors, or null. */
+function askAt(sentences: readonly Sentence[], index: number, isPrTemplate: boolean): AIDisclosureCategory | null {
+  const previous = index === 0 ? '' : sentences[index - 1].text;
+  const ask = disclosureAsk(sentences[index].text, previous);
+  if (ask || !isPrTemplate) return ask;
+  return isTemplateDisclosure(sentences.slice(index, index + 3).map((s) => s.text)) ? 'recommended' : null;
+}
+
 /**
  * Scan repo docs for language requiring or inviting AI disclosure (#1269).
  *
@@ -364,30 +362,31 @@ const DISCLOSURE_PATTERNS: DisclosurePattern[] = [
  * same false-positive-resistance discipline, same per-match excerpt for
  * surfacing to the user. Categories are ordered by binding strength —
  * callers that want to avoid false-positive flagging on weak invitations
- * can filter to 'mandatory' / 'recommended' only.
+ * can filter to 'mandatory' / 'recommended' only. With `isPrTemplate`, a
+ * disclosure heading or box is an ask on its own (#2194).
  */
-export function scanAIDisclosureRequirement(text: string): AIDisclosureScanResult {
+export function scanAIDisclosureRequirement(
+  text: string,
+  options: { isPrTemplate?: boolean } = {},
+): AIDisclosureScanResult {
   if (typeof text !== 'string') {
     throw new TypeError(`scanAIDisclosureRequirement: expected string, received ${typeof text}`);
   }
-  if (text === '') return { matched: false, matches: [] };
+  const whole = policyText(text);
+  const sentences = sentencesOf(whole).map(({ text: raw, at }) => ({
+    text: raw.replaceAll(NOT_FORGET, (span) => ' '.repeat(span.length)),
+    at,
+  }));
+  const { matches, add } = matchCollector<AIDisclosureCategory>(whole);
 
-  const normalized = normalizeText(text);
-  const seenLabels = new Set<string>();
-  const matches: AIDisclosureMatch[] = [];
-
-  for (const pattern of DISCLOSURE_PATTERNS) {
-    const hit = normalized.match(pattern.regex);
-    if (!hit || hit.index === undefined) continue;
-    const phrase = hit[0];
-    const key = `${pattern.category}:${phrase.toLowerCase()}`;
-    if (seenLabels.has(key)) continue;
-    seenLabels.add(key);
-    matches.push({
-      category: pattern.category,
-      phrase,
-      excerpt: makeExcerpt(normalized, hit.index, phrase.length),
-    });
+  for (const [index, { text: sentence, at }] of sentences.entries()) {
+    const asked = affirmed(sentence, NOT_ASKED);
+    const hits = DISCLOSURE_PATTERNS.map(({ category, regex }) => ({ category, hit: regex.exec(asked) }));
+    for (const { category, hit } of hits) {
+      if (hit) add(category, hit[0], at + hit.index);
+    }
+    const ask = hits.every(({ hit }) => hit === null) ? askAt(sentences, index, options.isPrTemplate === true) : null;
+    if (ask) add(ask, sentence.trim(), at);
   }
 
   return { matched: matches.length > 0, matches };

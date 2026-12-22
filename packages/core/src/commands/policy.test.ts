@@ -123,6 +123,13 @@ describe('policy set', () => {
     await runPolicySet({ repo: REPO, aiPolicy: 'allowed' });
     expect(fake.state.repoPolicies[REPO]).not.toHaveProperty('humanAttestation');
 
+    // Setting the policy is the review a keyword match asked for (#2131).
+    fake.state.repoPolicies = {};
+    await recordVetPolicy(REPO, vetPolicy({ aiPolicyCaution: true }));
+    const reviewed = await runPolicySet({ repo: REPO, aiPolicy: 'allowed' });
+    expect(reviewed.policy).not.toHaveProperty('aiPolicyCaution');
+    expect(fake.state.repoPolicies[REPO]).not.toHaveProperty('aiPolicyCaution');
+
     fake.state.repoPolicies = {};
     await recordVetPolicy(REPO, vetPolicy({ commitRules: ['dco-signoff'], maxOpenAiPRs: 1 }));
     const kept = await runPolicySet({ repo: REPO, aiPolicy: 'allowed', commitRules: 'dco-signoff', maxOpenAiPRs: 2 });

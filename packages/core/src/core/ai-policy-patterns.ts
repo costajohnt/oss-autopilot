@@ -1,0 +1,356 @@
+/**
+ * The sentence patterns behind the two scans in anti-llm-policy.ts: what a ban
+ * on AI-written contributions looks like (#2131), and what a request to
+ * disclose AI use looks like (#2194).
+ *
+ * Every pattern reads one sentence, with Markdown emphasis removed and
+ * whitespace collapsed to single spaces. The nouns the rules are about (AI,
+ * a contribution, an image or a reply) come in many spellings, so
+ * {@link withNouns} first turns each into one symbol of the same length: the
+ * patterns stay small, which matters because they compile on first use, and
+ * offsets into the sentence stay right. Gaps are a bounded number of words, so
+ * a long sentence stays linear.
+ *
+ * The labelled sentences the patterns are held to are in
+ * `__fixtures__/ai-policy-sentences.json`.
+ */
+
+import { affirmed, negated, SAME_CLAUSE } from './negation.js';
+
+export type AntiLLMCategory = 'explicit_ban' | 'tool_ban' | 'reject_framing';
+export type AIDisclosureCategory = 'mandatory' | 'recommended' | 'invited';
+
+// ── Nouns as symbols ─────────────────────────────────────────────────────
+
+/** Private-use characters: no document text collides with them, and none is a `\w`. */
+const SYMBOL = {
+  /** "AI", "LLMs", "large language models". */
+  ai: '\u{E000}',
+  /** "Copilot", "ChatGPT or Claude": named tools only. */
+  tool: '\u{E001}',
+  /** What a contributor sends in: "pull requests", "code". */
+  work: '\u{E002}',
+  /** Work that can also be prose: "content", "submissions". */
+  vagueWork: '\u{E003}',
+  /** What a rule can be about instead of code: images, prose, translations. */
+  other: '\u{E004}',
+  /** Fills a symbol up to the length of the noun it stands for. */
+  rest: '\u{E00F}',
+} as const;
+
+function phrase(source: string, flags = 'i'): RegExp {
+  return new RegExp(source, flags);
+}
+
+const GENERIC_AI = '(?:(?:generative |gen ?)?ai|llms?|large language models?|artificial intelligence)';
+const ONE_AI = `(?:${GENERIC_AI}|copilot|chatgpt|claude|gpt)`;
+const NAMES_GENERIC_AI = phrase(String.raw`\b${GENERIC_AI}\b`);
+/** One AI noun or a list of them: "AI/LLM", "ChatGPT, Copilot, or Claude". */
+const AI_NOUNS = phrase(String.raw`\b${ONE_AI}(?:(?:/|, or |, and |, | or | and )${ONE_AI}){0,3}\b`, 'gi');
+/** Not "PR description" or "code review": those are prose about the work. */
+const WORK_NOUNS = phrase(
+  String.raw`\b(?:(?:pull|merge) requests?|prs?|mrs?|contributions?|code|patch|patches|commits?|changes)\b(?! (?:of conduct|descriptions?|titles?|comments?|messages?|reviews?|body|bodies|summary|summaries|templates?)\b)`,
+  'gi',
+);
+const VAGUE_WORK_NOUNS = /\b(?:content|submissions?)\b/gi;
+const OTHER_NOUNS = phrase(
+  String.raw`\b(?:images?|artwork|art|graphics|logos?|icons?|illustrations?|translations?|reply|replies|responses?|comments?|descriptions?|messages?|reviews?|issues?|reports?|discussions?|documentation|docs|prose|posts?|emails?)\b`,
+  'gi',
+);
+
+function symbol(sign: string, noun: string): string {
+  return sign + SYMBOL.rest.repeat(noun.length - 1);
+}
+
+/** `sentence` with its nouns as symbols; every character keeps its place. */
+export function withNouns(sentence: string): string {
+  return sentence
+    .replaceAll(AI_NOUNS, (noun) => symbol(NAMES_GENERIC_AI.test(noun) ? SYMBOL.ai : SYMBOL.tool, noun))
+    .replaceAll(WORK_NOUNS, (noun) => symbol(SYMBOL.work, noun))
+    .replaceAll(VAGUE_WORK_NOUNS, (noun) => symbol(SYMBOL.vagueWork, noun))
+    .replaceAll(OTHER_NOUNS, (noun) => symbol(SYMBOL.other, noun));
+}
+
+/** The rest of a symbol, all of it: a pattern must not stop halfway through a noun. */
+const REST = `${SYMBOL.rest}*(?!${SYMBOL.rest})`;
+const ANY_AI = `[${SYMBOL.ai}${SYMBOL.tool}]${REST}`;
+const WORK = `[${SYMBOL.work}${SYMBOL.vagueWork}]${REST}`;
+const OTHER = `${SYMBOL.other}${REST}`;
+
+// ── Phrases ──────────────────────────────────────────────────────────────
+
+const MADE =
+  '(?:generated|authored|written|assisted|created|produced|made|coded|implemented|built|developed|aided|drafted)';
+/** The rest of the tool's name: "AI coding assistants", "AI-powered tools (Copilot, ChatGPT)". */
+const TOOLS = String.raw`(?:[ -](?:(?:coding|writing|based|powered|${WORK})[ -])?(?:tools?|tooling|assistants?|agents?|models?|bots?|chatbots?|systems?|assistance|help)\b)?(?: \([^()]{0,80}\))?`;
+/** Words that open a new clause, so a gap must not run over them. */
+const CLAUSE = 'is|are|was|were|will|which|who|if|unless|until|when|while|without|but|because|not|must|should|can|may';
+/** The characters of a gap word: a plain word or a {@link WORK} symbol. */
+const WORD = String.raw`[\w/'${SYMBOL.work}${SYMBOL.vagueWork}${SYMBOL.rest}-]+`;
+
+/** Up to `max` words of the same phrase: none of `stop`, and no image or prose noun, so what follows is the object. */
+function filler(max: number, stop: string): string {
+  return String.raw`(?:(?!(?:${stop})\b)${WORD},? ){0,${max}}`;
+}
+
+const AI_MADE = `${ANY_AI}[ -]${MADE}(?:(?:/| or | and )(?:${ANY_AI}[ -])?${MADE})?`;
+const ADJECTIVES = filler(2, 'in|for|to|on|that|with|' + CLAUSE);
+/** "AI-generated issues or pull requests", "LLM contributions", "vibe-coded PRs". */
+const AI_WORK = String.raw`(?:(?:${AI_MADE}|\bvibe[ -]coded) (?:${OTHER}(?:/|, or |, and |, | or | and )){0,3}${ADJECTIVES}${WORK}|${ANY_AI} ${WORK})`;
+/** "pull requests generated by AI", "content created with large language models". A quoted fragment may leave the noun out. */
+const WORK_BY_AI = String.raw`(?:${WORK}|${OTHER}|\b(?:anything|features?|fix|fixes|solutions?|material|those|these)\b|^)(?: (?:that|which))?(?: (?:is|are|was|were|has been|have been))?(?: \w+ly)? ?${MADE}(?:(?:/| or )${MADE})?(?: \w+ly)? (?:by|with|using|via|from)(?: the (?:help|use|aid|assistance) of)?(?: (?:an?|any|other))? ${ANY_AI}${TOOLS}`;
+/** "PRs that are AI-generated", "pull requests that appear to be AI-written". */
+const WORK_THAT_IS_AI = String.raw`${WORK} (?:that|which) (?:are|is|were|was|(?:appears?|seems?) to be|looks?) (?:\w+ )?${AI_MADE}`;
+const AI_WORKS = `(?:${AI_WORK}|${WORK_BY_AI}|${WORK_THAT_IS_AI})`;
+const USE_OF_AI = String.raw`\b(?:use|usage|using)(?: of)?(?: (?:an?|any|all|the))? ${ANY_AI}${TOOLS}`;
+/** AI itself, or using it. */
+const AI_ITSELF = `(?:${USE_OF_AI}|${ANY_AI}${TOOLS})`;
+
+// ── Bans ─────────────────────────────────────────────────────────────────
+
+const BAN_WORD = String.raw`(?:ban(?:s|ned|ning)?|prohibit(?:s|ed|ing)?|forbid(?:s|den|ding)?|disallow(?:s|ed|ing)?|reject(?:s|ed|ing)?|refus(?:e|es|ed|ing)|declin(?:e|es|ed|ing)|clos(?:e|es|ed|ing))\b`;
+/** "We do not reject AI contributions", "AI is not forbidden". */
+const NOT_BANNED = negated(BAN_WORD, SAME_CLAUSE);
+
+/** "is strictly prohibited", "will be closed". Not "are closed to new comments" or "after 30 days". */
+const PROHIBITED = String.raw`(?:is|are|will be|get) (?:\w+ ){0,2}?(?:prohibited|forbidden|banned|disallowed|rejected|refused|declined|unwelcome|unacceptable|closed)\b(?! (?:to|after|once)\b)`;
+/** "will not be accepted", "aren't allowed". Not "is not allowed to push to main". */
+const NOT_ACCEPTED = String.raw`(?:(?:is|are|will|must|should|shall|can|may) ?not|(?:is|are|wo|must|should|ca)n't)(?: be)?(?: \w+)? (?:accepted|allowed|permitted|welcome|merged|considered|reviewed|tolerated|wanted)\b(?! to (?!contribute\b|submit\b|open\b|write\b|be used\b))`;
+/** "must not be used". Not "is not used", which reports, or "must not be used as a shortcut". */
+const NOT_TO_BE_USED = String.raw`(?:(?:must|should|shall|can|may) ?not|(?:must|should|ca)n't) be (?:\w+ )?(?:used|submitted)\b(?! as\b)`;
+const REFUSED = `(?:${PROHIBITED}|${NOT_ACCEPTED}|${NOT_TO_BE_USED})`;
+/** Between the subject and its verdict: "to this repository", "and tests", "to produce code or documentation for it". */
+const WHERE = String.raw`,? (?:(?:in|on|for|to|at|of|from|by|and|or|anywhere|here)\b ?(?:(?!(?:that|with|${CLAUSE})\b)(?:${WORD}|${OTHER}),? ){0,7})?`;
+/** The phrase ends here: "do not use AI." and not "does not accept AI suggestions". */
+const END = String.raw`(?= ?(?:$|[.,;:!?)]|(?:at all|here|please|in this (?:repo\w*|project|codebase))\b))`;
+const NOT_DOING = String.raw`(?:\bnot|n't|\bnever|\bcannot|\bno longer|\brefrain from) (?:(?!(?:hesitate|afraid|worry|need|have|required|discourage|mind|stop)\b)\w+ ){0,3}?`;
+const TAKING =
+  '(?:accept|merg|allow|permit|tak|welcom|want|consider|submit|open|send|contribut|post|includ|contain)(?:e|t?ing|t?ed)?';
+/** An order or a rule, not a report ("I did not use AI", "if you do not use AI"). */
+const MUST_NOT_USE = String.raw`(?:(?<!\b(?:i|you|they|we) )\b(?:do not|don't|never)|\b(?:must|may|should|shall|can) not|\bcannot|\b(?:must|should|ca)n't|\brefrain from|\bnot (?:allowed|permitted) to)(?: \w+)? (?:use|using|rely on)(?: (?:an?|any))?`;
+/** Between a verb and the work it takes: "accept any", "submit pull requests with", "ban all". */
+const TAKEN_GAP = filler(5, 'to|which|who|if|unless|until|when|without|but|because|not');
+const BANNED_GAP = filler(4, 'to|on|' + CLAUSE);
+const FORBIDDEN_GAP = filler(5, 'on|for|' + CLAUSE);
+const OBJECT_GAP = filler(3, 'in|to|for|on|' + CLAUSE);
+const TO_WRITE = 'write|generate|create|author|implement|produce|submit|open|make|develop|build|prepare';
+/** "to write code", "to fix issues", "when contributing", "in this project". */
+const FOR_CODE = String.raw` (?:to (?:contribute\b|(?:${TO_WRITE}) ${OBJECT_GAP}${WORK}|(?:solve|fix|resolve|address|complete) ${OBJECT_GAP}(?:issues?\b|bugs?\b|tasks?\b|${OTHER}))|(?:for|when|while|in|on) (?:[\w-]+ ){0,3}?(?:${WORK}|contributing\b|coding\b|programming\b|development\b|this (?:repo\w*|project|codebase)\b))`;
+const NO = String.raw`(?<!\b(?:contains?|includes?|has|have|uses?|used|using|requires?|needs?|with|are) )\bno (?:(?:use|usage) of )?`;
+/** "no AI-generated code was used" reports, "no AI contributions policy" names a document. */
+const NOT_A_REPORT = String.raw`(?! (?:(?:was|were|is|has been|have been) )?(?:used|included|present|policy|policies|guidelines?|rules?)\b)`;
+const NO_END = String.raw`(?= ?(?:$|[.,;:!?)]|(?:allowed|accepted|permitted|please|at all|or (?:similar|other))\b|for (?:\w+ )?${WORK}))`;
+
+function ban(category: AntiLLMCategory, source: string): { category: AntiLLMCategory; regex: RegExp } {
+  return { category, regex: phrase(source) };
+}
+
+const BAN_PATTERNS: ReadonlyArray<{ category: AntiLLMCategory; regex: RegExp }> = [
+  // "no AI-generated code", "no LLM contributions", "no AI."
+  ban('explicit_ban', `${NO}(?=${SYMBOL.ai})(?:${AI_WORK}${NOT_A_REPORT}|${AI_MADE}${NO_END}|${ANY_AI}${NO_END})`),
+  // "no Copilot", "no ChatGPT-generated PRs", "no AI coding tools". Not "no copilot-style autocomplete".
+  ban(
+    'tool_ban',
+    String.raw`${NO}(?:(?:${SYMBOL.tool}${REST}|cursor)(?:-${MADE}\b(?: ${WORK})?)?|${SYMBOL.ai}${REST}${TOOLS})${NO_END}`,
+  ),
+  // "the use of AI tools is prohibited", "LLMs must not be used".
+  ban('explicit_ban', `${AI_ITSELF}${WHERE}${REFUSED}`),
+  // "AI-generated pull requests will be closed", "content created with AI is not accepted".
+  ban('reject_framing', `${AI_WORKS}${WHERE}${REFUSED}`),
+  // "we do not accept pull requests generated by AI", "must not include AI-generated code", "we don't allow AI".
+  ban(
+    'reject_framing',
+    `${NOT_DOING}${TAKING} (?:${TAKEN_GAP}${AI_WORKS}|(?:(?:the|any) )?${AI_ITSELF}(?:${END}|${FOR_CODE}))`,
+  ),
+  // "we will not review AI-generated pull requests".
+  // ("review" is a noun of its own here, so it arrives as a symbol.)
+  ban('reject_framing', String.raw`\b(?:will not|won't)(?: \w+)? ${OTHER} ${TAKEN_GAP}${AI_WORKS}`),
+  // "if your PR was generated by AI, it will be closed".
+  ban(
+    'reject_framing',
+    String.raw`\b(?:if|when) (?:\w+ )?(?:${WORK_BY_AI}|${WORK} (?:is|was|are|were) (?:\w+ )?${AI_MADE}), (?:it|they|we)(?: ${REFUSED}| will (?:\w+ )?(?:close|reject)\b)`,
+  ),
+  // "we have a strict no-AI policy".
+  ban('explicit_ban', String.raw`\bno-${ANY_AI} (?:policy|rule)\b`),
+  // "do not use AI to write code for this project", "never use LLMs."
+  ban('explicit_ban', `${MUST_NOT_USE} ${ANY_AI}${TOOLS}(?:${END}|${FOR_CODE})`),
+  // "reject LLM-generated contributions", "banned: AI-assisted contributions", "a ban on AI".
+  ban(
+    'explicit_ban',
+    String.raw`(?:(?<!\b(?:be|is|are|was|were|nor) )\b${BAN_WORD}(?<!\bclos\w+)|\b(?:we|maintainers)(?: \w+){0,2} close):?(?: on)? ${BANNED_GAP}(?:${AI_WORKS}|(?:the )?${AI_ITSELF}(?:${END}|${FOR_CODE}))`,
+  ),
+  // "it is forbidden to contribute content created with AI tools".
+  ban(
+    'explicit_ban',
+    String.raw`\b(?:forbidden|prohibited|not (?:allowed|permitted|acceptable)) to (?:contribute|submit|open|post|send|include) ${FORBIDDEN_GAP}${AI_WORKS}`,
+  ),
+  // "contributions must not be created using AI".
+  ban(
+    'explicit_ban',
+    String.raw`${WORK}(?: \w+){0,3}? (?:must|should|shall|can|may) ?not be (?:\w+ )?${MADE} (?:by|with|using|via) (?:an? |any )?${ANY_AI}`,
+  ),
+  // "AI agents may not open pull requests here".
+  ban(
+    'explicit_ban',
+    String.raw`${ANY_AI}${TOOLS} (?:must|may|should|shall|can) ?not (?:\w+ )?(?:contribute\b|(?:${TO_WRITE}) ${OBJECT_GAP}(?:${WORK}|${OTHER}))`,
+  ),
+  // "human-authored contributions only", "all code must be written by humans".
+  ban(
+    'explicit_ban',
+    String.raw`\bhuman[ -]${MADE}(?: ${WORD})? only\b|\bonly (?:accepts? |merges? )?human[ -]${MADE}\b|${WORK}(?: \w+){0,3}? must be (?:\w+ )?${MADE} (?:\w+ )?by (?:an? )?(?:actual |real )?(?:humans?|people|person)\b`,
+  ),
+];
+
+/** Why AI work is refused is not a condition on it: "because we cannot verify its licence". */
+const REASON = /\b(?:because|since|due to|so that)\b.*/i;
+/** "closed without review" says what happens to the PR, not which PRs. */
+const WITHOUT_REVIEW =
+  /\b(?:closed|rejected|removed|deleted|declined)(?: \w+)? without (?:\w+ )?(?:review|notice|comment|warning|discussion|explanation)\b/gi;
+/** "even if disclosed", "whether or not you reviewed it": the ban holds all the same. */
+const CONCESSION = /\b(?:even if|even when|whether or not|regardless of)\b[^,;]*/gi;
+/** "Unreviewed AI-generated code", "low-quality AI PRs": read on the symbols. */
+const KIND_OF_AI_WORK = phrase(
+  String.raw`\b(?:unreviewed|untested|unverified|unchecked|unedited|unattended|unsupervised|low[ -](?:quality|effort)|sloppy|careless|spammy|large|big|bulk|mass)\b,?(?: [\w-]+,?){0,3} ${ANY_AI}`,
+);
+/**
+ * The rule refuses a kind of AI use, not AI: undisclosed work, code the author
+ * does not understand, one directory, one issue label.
+ */
+const CONDITIONS: readonly RegExp[] = [
+  /\bdisclos|\bundisclosed/i,
+  /\b(?:blindly|just|simply|merely|only) (?:submit|copy|paste|use|open|send|post)/i,
+  // "that you do not understand", "that have not been tested". Not "will not be reviewed", which is the ban.
+  phrase(
+    String.raw`(?<!\bwill |\bwo)(?:\bnot|n't|\bcannot|\bnever)(?: \w+){0,3}? (?:understand|understood|explain|review(?:ed)?|test(?:ed)?|verify|verified|check(?:ed)?|read|follow|meet|pass|compile|work)\b`,
+  ),
+  phrase(
+    String.raw`\bwithout(?: [\w-]+){0,3}? (?:review\w*|understanding|test\w*|humans?|verif\w*|check\w*|permission|approval|discuss\w*|supervision|oversight|explanation)\b`,
+  ),
+  /\bunless\b|\buntil (?!further)|\bas an? (?:substitute|replacement|crutch)\b/i,
+  /\b(?:if|whether)(?: [\w'/-]+){0,5} (?:not|no|\w+n't)\b/i,
+  /\bgood[ -]first\b|\bfirst[ -]time\b|\blabell?ed (?:as |with )?["'`]/i,
+  /\b(?:issues?|tasks?|tickets?) (?:[\w-]+ ){0,3}?(?:label|labell?ed|tagged|marked)\b/i,
+  /\bin (?!this\b|our\b)(?:the )?[\w/`.-]+ (?:directory|folder|module|package|subsystem)\b/i,
+];
+/** "Comments must not include AI-generated content" names prose, and code nowhere. */
+const NAMES_CODE = phrase(String.raw`${SYMBOL.work}|\b(?:bugs?|features?|fix|fixes)\b`);
+
+/** The rule in `sentence` is about something narrower than AI-written code. */
+function isNarrowRule(sentence: string): boolean {
+  const rule = sentence.replace(REASON, '').replaceAll(WITHOUT_REVIEW, ' ').replaceAll(CONCESSION, ' ');
+  if (CONDITIONS.some((condition) => condition.test(rule))) return true;
+  const nouns = withNouns(rule);
+  if (KIND_OF_AI_WORK.test(nouns)) return true;
+  return nouns.includes(SYMBOL.other) && !NAMES_CODE.test(nouns);
+}
+
+/** Every ban names one of these. Most sentences of a document do not, and stop here. */
+const MAY_BAN = phrase(String.raw`\b(?:${ONE_AI}|cursor|vibe|humans?|people|person)\b`);
+
+/** Where `sentence` bans AI-written contributions: one entry for each pattern that matches, or none. */
+export function bansIn(sentence: string): Array<{ category: AntiLLMCategory; index: number; length: number }> {
+  if (!MAY_BAN.test(sentence)) return [];
+  const rule = withNouns(affirmed(sentence, NOT_BANNED));
+  const hits = BAN_PATTERNS.flatMap(({ category, regex }) => {
+    const hit = regex.exec(rule);
+    return hit ? { category, index: hit.index, length: hit[0].length } : [];
+  });
+  return hits.length > 0 && isNarrowRule(sentence) ? [] : hits;
+}
+
+/** "PRs written entirely by AI": no ban where the same text welcomes AI-assisted work ({@link isWelcomingAI}). */
+export const ENTIRELY = /\b(?:entirely|fully|wholly|purely|solely|completely|exclusively|mostly|primarily)\b|\b100%/i;
+const WELCOME = '(?:welcome|allow|allowed|fine|ok|okay|permitted|accept|accepted|acceptable|encouraged?)';
+const NOT_WELCOME = negated(String.raw`${WELCOME}\b`, SAME_CLAUSE);
+const AI_IS_WELCOME = phrase(
+  [
+    String.raw`(?:${AI_WORKS}|${AI_ITSELF})${WHERE}(?:is|are) (?:\w+ )?${WELCOME}\b`,
+    String.raw`\b(?:may|can|(?:free|welcome|allowed) to) (?!not\b)(?:\w+ )?use (?:\w+ )?${ANY_AI}`,
+    String.raw`\b(?:welcome|allow|accept|encourage) ${AI_WORK}`,
+  ].join('|'),
+);
+
+export function isWelcomingAI(sentence: string): boolean {
+  if (!MAY_BAN.test(sentence)) return false;
+  return AI_IS_WELCOME.test(withNouns(affirmed(sentence, NOT_WELCOME)));
+}
+
+// ── Disclosure ───────────────────────────────────────────────────────────
+
+const DISCLOSE = String.raw`\b(?:disclos(?:e|ed|es|ing|ures?)|declar(?:e|ed|ing|ations?))\b`;
+const OBLIGED = String.raw`\b(?:must|shall|required?|requires|mandatory|ha(?:ve|s) to|needs? to|obligated|expected to|not optional)\b`;
+const NAMES_AI = phrase(ANY_AI);
+const NAMES_DISCLOSURE = phrase(DISCLOSE);
+/** "must be disclosed", "you are required to declare", "Disclosure (REQUIRED)", "disclosing it is mandatory". */
+const MUST_DISCLOSE = phrase(
+  String.raw`${OBLIGED}[^;]{0,60}?${DISCLOSE}|\b(?:disclos(?:ures?|ing)|declarations?)\b[^;]{0,60}?${OBLIGED}`,
+);
+/** "please disclose", "if you used AI, disclose it", "- Disclose AI use". */
+const ASKED_TO_DISCLOSE = phrase(
+  String.raw`\b(?:should|please|kindly|we (?:\w+ )?(?:ask|encourage|recommend|appreciate|expect)|be sure to|make sure)\b[^;]{0,60}?${DISCLOSE}|(?:^\W*|[,:] |\bthen |\band )(?:always |clearly |just )?(?:disclose|declare)\b`,
+);
+/** "AI-assisted PRs must be clearly labeled", "the use of AI must be stated in the PR". */
+const MUST_BE_MARKED = phrase(
+  String.raw`(?:${AI_MADE}|${USE_OF_AI}|${ANY_AI} (?:use|usage|assistance|involvement)\b)[^,;]{0,80}? must (?:\w+ )?be (?:\w+ )?(?:labell?ed|marked|tagged|identified|noted|flagged|indicated|acknowledged|stated|mentioned|credited|attributed)\b`,
+);
+/** "If you used AI, please mention it", "if you use AI, you must say so". */
+const SAY_SO =
+  /\bif (?:you|ai)\b[^;]{0,80}?(?:, |\bplease |\bmust |\bshould )(?:mention|say so|note|state|indicate|tell us|let us know)\b/i;
+/** A declaration is about AI use only when it says so: "AI models must declare their input schema" is not. */
+const ONLY_DECLARES = /^(?!.*\bdisclos).*\bdeclar/i;
+const NAMES_USE = /\b(?:use|used|usage|using|assist\w*|help|helped|generated|written|wrote)\b/i;
+/** "Undisclosed AI PRs will be closed", "PRs that do not disclose AI use are rejected". */
+const UNDISCLOSED = /\bundisclosed\b|(?:\bnot|n't|\bwithout|\bfail(?:s|ing|ure)? to)(?: \w+){0,2}? disclos/i;
+const CONSEQUENCES: readonly RegExp[] = [
+  /\b(?:closed?|reject(?:ed)?|ban(?:ned)?|removed|reverted)\b/i,
+  /\bnot (?:be )?(?:accepted|allowed|merged|reviewed)\b/i,
+  /(?:\bnot|n't|\bnever) (?:submit|open|send|post)\b/i,
+];
+/** "it" or a bare "disclosure" points back at the AI use the sentence before named. */
+const POINTS_BACK = /\b(?:it|this|that|so|such|them|usage|tools?|disclosures?)\b/i;
+/** Another kind of disclosure: vulnerabilities, conflicts of interest. Not "use AI responsibly and disclose it". */
+const OTHER_DISCLOSURE =
+  /\b(?:vulnerabilit\w*|security (?:issues?|bugs?|holes?|problems?|reports?)|secrets?|embargo\w*|responsible disclosure|conflicts? of interest|financial|confidential)\b/i;
+const OPTIONAL = /(?<!\bnot )\boptional(?:ly)?\b|\b(?:feel free|welcome to|if you (?:like|want|wish))\b/i;
+/** "You are not required to disclose", "disclosure is not mandatory": blanked before the patterns run. */
+export const NOT_ASKED = negated(
+  String.raw`(?:disclos\w*|declar\w*|require[ds]?|requirement|mandatory|necessary|need(?:ed)?|ha(?:ve|s) to|obligat\w*)\b`,
+  SAME_CLAUSE,
+);
+
+/** `sentence`, or what it points back at in the one before it, is AI use, and no other thing one discloses. */
+function isAboutAIUse(sentence: string, previous: string): boolean {
+  if (OTHER_DISCLOSURE.test(sentence) || (ONLY_DECLARES.test(sentence) && !NAMES_USE.test(sentence))) return false;
+  if (NAMES_AI.test(withNouns(sentence))) return true;
+  return POINTS_BACK.test(sentence) && NAMES_AI.test(withNouns(previous));
+}
+
+/** What the disclosure rule in `sentence` asks for, or null. `previous` is the sentence before it. */
+export function disclosureAsk(sentence: string, previous: string): AIDisclosureCategory | null {
+  if (!isAboutAIUse(sentence, previous)) return null;
+  if (UNDISCLOSED.test(sentence) && CONSEQUENCES.some((re) => re.test(sentence))) return 'mandatory';
+  const asked = affirmed(sentence, NOT_ASKED);
+  if (OPTIONAL.test(asked)) return null;
+  if (MUST_DISCLOSE.test(asked) || MUST_BE_MARKED.test(withNouns(asked))) return 'mandatory';
+  return ASKED_TO_DISCLOSE.test(asked) || SAY_SO.test(asked) ? 'recommended' : null;
+}
+
+/** "This is not required", "optional": says the section it stands in may be left out. Not "tests are not required". */
+function isWaiver(line: string): boolean {
+  const isAboutTheSection = /\b(?:this|it|section|disclos\w*)\b|^\W*optional\b/i.test(line);
+  return isAboutTheSection && (OPTIONAL.test(line) || affirmed(line, NOT_ASKED) !== line);
+}
+
+/**
+ * The first of `lines` is a PR-template line that names AI and disclosure
+ * ("## AI disclosure", "- [ ] AI use is disclosed below"). It is there to be
+ * filled in, unless it or a line right after it, in the same section, says it
+ * is optional.
+ */
+export function isTemplateDisclosure(lines: readonly string[]): boolean {
+  const [first, ...rest] = lines;
+  if (!NAMES_DISCLOSURE.test(first) || !isAboutAIUse(first, '')) return false;
+  const nextHeading = rest.findIndex((line) => line.trimStart().startsWith('#'));
+  const section = nextHeading === -1 ? rest : rest.slice(0, nextHeading);
+  return ![first, ...section].some((line) => isWaiver(line));
+}
