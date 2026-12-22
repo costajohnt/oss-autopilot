@@ -55,23 +55,29 @@ function isScopeRefusal(err: unknown): boolean {
   return errors.some((e) => e?.type === 'INSUFFICIENT_SCOPES') || /required scopes/i.test(errorMessage(err));
 }
 
-/** The default template the community profile names, in this repo or the organisation's `.github`; null when none. */
-async function profileTemplate(octokit: Octokit, owner: string, repo: string): Promise<PRTemplate | null> {
+/** A community file the profile names, in this repo or the organisation's `.github`; null when none. */
+export async function profileFile(
+  octokit: Octokit,
+  owner: string,
+  repo: string,
+  kind: 'pull_request_template' | 'contributing',
+): Promise<{ repo: string; path: string; text: string } | null> {
   const { data: profile } = await octokit.repos.getCommunityProfileMetrics({ owner, repo });
-  const url = profile.files.pull_request_template?.url ?? '';
+  const url = profile.files[kind]?.url ?? '';
   const [, fileOwner, fileRepo, encodedPath] = /\/repos\/([^/]+)\/([^/]+)\/contents\/([^?#]+)/.exec(url) ?? [];
   if (!encodedPath) return null;
   const path = decodeURIComponent(encodedPath);
   const { data } = await octokit.repos.getContent({ owner: fileOwner, repo: fileRepo, path });
   if (Array.isArray(data) || data.type !== 'file') return null;
-  return { source: path, template: decodeBase64(data.content) };
+  return { path, repo: `${fileOwner}/${fileRepo}`, text: decodeBase64(data.content) };
 }
 
 /** The result for a token that may not read `pullRequestTemplates`. */
 async function fetchWithoutRepoScope(octokit: Octokit, owner: string, repo: string): Promise<PRTemplateResult> {
   let found: PRTemplate | null;
   try {
-    found = await profileTemplate(octokit, owner, repo);
+    const file = await profileFile(octokit, owner, repo, 'pull_request_template');
+    found = file && { source: file.path, template: file.text };
   } catch (err: unknown) {
     if (isRateLimitOrAuthError(err)) throw err;
     if (getHttpStatusCode(err) !== 404) return unread(owner, repo, errorMessage(err));

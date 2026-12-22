@@ -90,7 +90,12 @@ describe('computeRepoVet — verdicts', () => {
   });
 
   it('a repo whose only PR is too new to judge gets caution, not avoid (#2223)', () => {
-    const counts = { openedCount90Days: 1, mergedCount90Days: 0, closedUnmergedCount90Days: 0, settledAgeCount90Days: 0 };
+    const counts = {
+      openedCount90Days: 1,
+      mergedCount90Days: 0,
+      closedUnmergedCount90Days: 0,
+      settledAgeCount90Days: 0,
+    };
     const result = computeRepoVet(input({ ...counts, prMergeTimesDays: [] }));
     expect(result.rubricVerdict).toBe('proceed_with_caution');
     expect(result.mergeRate).toMatchObject({ percent: null, unknownReason: 'too_early' });

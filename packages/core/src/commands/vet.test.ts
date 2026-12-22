@@ -13,6 +13,7 @@ const mockSetRepoPolicy = vi.fn();
 /** The Octokit vet reads the PR template and README-linked docs with (#2013); `{}` makes those reads fail. */
 const mockOctokit: { value: unknown } = { value: {} };
 const mockFetchPRTemplate = vi.fn();
+const mockProfileFile = vi.fn();
 
 vi.mock('./scout-bridge.js', async () => {
   const actual = await vi.importActual<typeof import('./scout-bridge.js')>('./scout-bridge.js');
@@ -46,6 +47,7 @@ vi.mock('../core/index.js', async () => {
 vi.mock('../core/pr-template.js', () => ({
   decodeBase64: (content: string) => content,
   fetchPRTemplate: () => mockFetchPRTemplate(),
+  profileFile: (...args: unknown[]) => mockProfileFile(...args),
 }));
 
 import { readExtraDocs, runVet } from './vet.js';
@@ -79,6 +81,7 @@ describe('runVet: PR template and README-linked docs (#2013)', () => {
     mockGetRepoScore.mockReturnValue(undefined);
     mockGetState.mockReturnValue({ config: {} });
     mockVetIssue.mockResolvedValue(policyCandidate('Thanks for contributing.'));
+    mockProfileFile.mockResolvedValue(null);
     mockFetchPRTemplate.mockResolvedValue({
       template: null,
       source: null,
@@ -140,6 +143,55 @@ describe('runVet: PR template and README-linked docs (#2013)', () => {
       policyPath,
       'docs/contributing-guide.md',
     ]);
+  });
+
+  it.each([
+    ['beside it in .github', 'See [AI rules](AI_POLICY.md).', '.github/AI_POLICY.md'],
+    ['in another folder', 'See [AI rules](../docs/ai-policy.md).', 'docs/ai-policy.md'],
+  ])('finds the AI policy .github/CONTRIBUTING.md links to %s (#2224)', async (_name, rawContent, policyPath) => {
+    getContent.mockImplementation(({ path }: { path: string }) =>
+      path === policyPath ? Promise.resolve(fileResponse('No AI-generated code.')) : Promise.reject(notFound),
+    );
+    mockOctokit.value = { repos: { getContent, getReadme: vi.fn().mockRejectedValue(notFound) } };
+    mockVetIssue.mockResolvedValue(policyCandidate(rawContent));
+
+    const result = await runVet({ issueUrl: TEST_ISSUE_URL });
+
+    expect(result.policy).toMatchObject({ aiPolicy: 'banned' });
+    expect(mockSetRepoPolicy.mock.calls[0][1].source).toContainEqual(expect.objectContaining({ file: policyPath }));
+  });
+
+  it('a linked policy found nowhere makes the reading incomplete; a missing AI_POLICY.md nobody links to does not (#2224)', async () => {
+    getContent.mockRejectedValue(notFound);
+    mockOctokit.value = { repos: { getContent, getReadme: vi.fn().mockRejectedValue(notFound) } };
+
+    expect((await readExtraDocs('owner/repo', 'See [AI rules](AI_POLICY.md).')).complete).toBe(false);
+    expect((await readExtraDocs('owner/repo', 'Thanks for contributing.')).complete).toBe(true);
+  });
+
+  it("reads the organization's CONTRIBUTING when the repo has none (#2224)", async () => {
+    mockVetIssue.mockResolvedValue(policyCandidate());
+    mockProfileFile.mockResolvedValue({
+      repo: 'owner/.github',
+      path: 'CONTRIBUTING.md',
+      text: 'No AI-generated code.',
+    });
+
+    const result = await runVet({ issueUrl: TEST_ISSUE_URL });
+
+    expect(mockProfileFile).toHaveBeenCalledWith(mockOctokit.value, 'owner', 'repo', 'contributing');
+    expect(result.policy).toMatchObject({ aiPolicy: 'banned' });
+    expect(mockSetRepoPolicy.mock.calls[0][1].source).toContainEqual(
+      expect.objectContaining({ file: 'owner/.github/CONTRIBUTING.md' }),
+    );
+
+    mockProfileFile.mockRejectedValue(notFound);
+    expect((await readExtraDocs('owner/repo')).complete).toBe(true);
+    mockProfileFile.mockRejectedValue(Object.assign(new Error('Server Error'), { status: 500 }));
+    expect((await readExtraDocs('owner/repo')).complete).toBe(false);
+    mockProfileFile.mockClear();
+    await readExtraDocs('owner/repo', 'Thanks for contributing.');
+    expect(mockProfileFile).not.toHaveBeenCalled();
   });
 
   it('still vets, from scout alone, when those reads fail', async () => {

@@ -13,6 +13,7 @@
  * nothing stored can lift it ({@link effectivePolicy}).
  */
 
+import { posix } from 'node:path';
 import { findHumanAttestationPolicy, scanAIDisclosureRequirement, scanForAntiLLMPolicy } from './anti-llm-policy.js';
 import { extractRequirements } from './contributing.js';
 import { affirmed, negated } from './negation.js';
@@ -335,6 +336,8 @@ const POLICY_DOC_FOLDER = /(?:^|\/)(?:contribut|guideline|ai[-_]?policy)[^/]*\/(
 const NOT_A_GUIDE = /(?:^|\/)(?:llms(?:-full)?\.txt|contributors\.[^/]*)$/i;
 /** Where scout already reads CONTRIBUTING from. */
 const SCOUT_READ = new Set(['contributing.md', '.github/contributing.md', 'docs/contributing.md']);
+/** The folders of {@link SCOUT_READ}. Its text comes without a path, so a relative link in it is tried from each. */
+const CONTRIBUTING_FOLDERS = ['', '.github', 'docs'];
 
 /**
  * Up to `max` paths in `repo` that its README links to and that look like a
@@ -343,14 +346,22 @@ const SCOUT_READ = new Set(['contributing.md', '.github/contributing.md', 'docs/
  * are dropped, as are the CONTRIBUTING paths scout reads anyway.
  */
 export function linkedPolicyDocs(readme: string, repo: string, max = MAX_LINKED_DOCS): string[] {
-  const escaped = repo.replaceAll('.', '\\.');
+  const paths = linkTargets(readme, repo).map((target) => policyDocPath(target, ''));
+  return [...new Set(paths.filter((path) => path !== null))].slice(0, max);
+}
+
+/** Every link target in `text`, without query and fragment; a blob link to `repo` becomes a path from its root. */
+function linkTargets(text: string, repo: string): string[] {
+  const escaped = repo.replaceAll('.', String.raw`\.`);
   const sameRepo = new RegExp(String.raw`^https?://github\.com/${escaped}/blob/[^/]+/`, 'i');
-  const paths = new Set<string>();
-  for (const [, href] of readme.matchAll(MD_LINK)) {
-    const path = policyDocPath(href.split(/[?#]/, 1)[0].replace(sameRepo, ''));
-    if (path !== null) paths.add(path);
-  }
-  return [...paths].slice(0, max);
+  return Array.from(text.matchAll(MD_LINK), ([, href]) => href.split(/[?#]/, 1)[0].replace(sameRepo, '/'));
+}
+
+/** A doc to read: the first of `paths` that exists. */
+export interface PolicyDocToRead {
+  paths: string[];
+  /** False for the guess made when nothing links to an AI policy: that file missing is no surprise. */
+  isLinked: boolean;
 }
 
 /**
@@ -358,17 +369,31 @@ export function linkedPolicyDocs(readme: string, repo: string, max = MAX_LINKED_
  * policy that CONTRIBUTING or the README links to, or `AI_POLICY.md` when
  * neither links to one, then the README's other guides.
  */
-export function policyDocsToRead(readme: string, contributing: string, repo: string): string[] {
-  const linkedAiDocs = linkedPolicyDocs(`${contributing}\n${readme}`, repo, Infinity).filter((p) => AI_DOC.test(p));
-  const aiDocs = linkedAiDocs.length > 0 ? linkedAiDocs : [DEFAULT_AI_DOC];
-  return [...new Set([...aiDocs, ...linkedPolicyDocs(readme, repo)])].slice(0, MAX_LINKED_DOCS);
+export function policyDocsToRead(readme: string, contributing: string, repo: string): PolicyDocToRead[] {
+  const fromContributing = linkTargets(contributing, repo).map((target) => {
+    const paths = CONTRIBUTING_FOLDERS.map((folder) => policyDocPath(target, folder));
+    return [...new Set(paths.filter((path) => path !== null))].filter((path) => AI_DOC.test(path));
+  });
+  const readmeAiDocs = linkedPolicyDocs(readme, repo, Infinity).filter((path) => AI_DOC.test(path));
+  const linkedAiDocs = [...fromContributing, ...readmeAiDocs.map((path) => [path])].filter((paths) => paths.length > 0);
+  const aiDocs = linkedAiDocs.length > 0 ? linkedAiDocs : [[DEFAULT_AI_DOC]];
+
+  const known = new Set<string>();
+  const docs: PolicyDocToRead[] = [];
+  for (const paths of [...aiDocs, ...linkedPolicyDocs(readme, repo).map((path) => [path])]) {
+    if (paths.every((path) => known.has(path))) continue;
+    for (const path of paths) known.add(path);
+    docs.push({ paths, isLinked: linkedAiDocs.length > 0 || paths[0] !== DEFAULT_AI_DOC });
+  }
+  return docs.slice(0, MAX_LINKED_DOCS);
 }
 
-/** The repo path a link target names when it looks like a contribution doc, else null. */
-function policyDocPath(target: string): string | null {
-  // A scheme means another site (or a blob link to another repo); `..` leaves the repo.
-  if (/^[a-z][\w+.-]*:/i.test(target) || target.split('/').includes('..')) return null;
-  const path = target.replace(/^(?:\.?\/)+/, '');
+/** The repo path a link target in a doc of `folder` names when it looks like a contribution doc, else null. */
+function policyDocPath(target: string, folder: string): string | null {
+  // A scheme means another site (or a blob link to another repo).
+  if (/^[a-z][\w+.-]*:/i.test(target)) return null;
+  const path = posix.join(target.startsWith('/') ? '' : folder, target).replace(/^\/+/, '');
+  if (path.split('/', 1)[0] === '..') return null;
   const isPolicyDoc = (POLICY_DOC_PATH.test(path) || POLICY_DOC_FOLDER.test(path)) && !NOT_A_GUIDE.test(path);
   return isPolicyDoc && !SCOUT_READ.has(path.toLowerCase()) ? path : null;
 }

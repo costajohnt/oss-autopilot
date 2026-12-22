@@ -18,9 +18,10 @@ import {
   readingToKeep,
   storedPolicy,
   type PolicyDoc,
+  type PolicyDocToRead,
   type RepoPolicy,
 } from '../core/repo-policy.js';
-import { decodeBase64, fetchPRTemplate } from '../core/pr-template.js';
+import { decodeBase64, fetchPRTemplate, profileFile } from '../core/pr-template.js';
 import { recordVetPolicies } from './policy.js';
 import { probePath } from './repo-vet.js';
 import {
@@ -232,6 +233,39 @@ async function docText(octokit: Octokit, owner: string, repo: string, path: stri
   return text ?? '';
 }
 
+/** The first of a doc's paths that has text. A linked doc found at none of them is an unread one: `content` is null. */
+async function firstDoc(
+  octokit: Octokit,
+  owner: string,
+  repo: string,
+  { paths, isLinked }: PolicyDocToRead,
+): Promise<{ file: string; content: string | null }> {
+  for (const file of paths) {
+    const content = await docText(octokit, owner, repo, file);
+    if (content !== '') return { file, content };
+  }
+  const file = paths[0];
+  if (!isLinked) return { file, content: '' };
+  warn('vet', `The docs of ${owner}/${repo} link to a policy that was not found (tried ${paths.join(', ')})`);
+  return { file, content: null };
+}
+
+/**
+ * The CONTRIBUTING GitHub shows for a repo that has none where scout looks: usually the one in the organization's
+ * `.github` repo. No docs when there is none, null when the read failed.
+ * shortcut: links in it are not followed, add that when an organization's policy turns up behind one.
+ */
+async function defaultContributing(octokit: Octokit, owner: string, repo: string): Promise<PolicyDoc[] | null> {
+  try {
+    const file = await profileFile(octokit, owner, repo, 'contributing');
+    return file ? [{ file: `${file.repo}/${file.path}`, content: file.text }] : [];
+  } catch (error) {
+    // A 404 is a repo without a community profile, such as a fork.
+    if (getHttpStatusCode(error) === 404) return [];
+    return unreadDoc(error, `the default CONTRIBUTING of ${owner}/${repo}`);
+  }
+}
+
 /** The README's text: '' when there is none, null when the read failed. */
 async function readmeText(octokit: Octokit, owner: string, repo: string): Promise<string | null> {
   let response: Awaited<ReturnType<Octokit['repos']['getReadme']>>;
@@ -251,35 +285,35 @@ interface ExtraDocs {
 
 /**
  * The PR templates, the AI policy (`contributing` is the text of CONTRIBUTING,
- * which may link to it) and the README-linked docs. A failed read leaves its doc out
+ * which may link to it; the organization's default is read when it is empty) and
+ * the README-linked docs. A failed read leaves its doc out
  * and marks the set incomplete. Only the template read throws, and only on a
  * rate-limit or auth error (`fetchPRTemplate`).
  */
 export async function readExtraDocs(repoSlug: string, contributing = ''): Promise<ExtraDocs> {
   const { owner, repo } = splitRepo(repoSlug);
   const octokit = getOctokit(requireGitHubToken());
-  const [template, readme] = await Promise.all([
+  const [template, readme, fallback] = await Promise.all([
     fetchPRTemplate(octokit, owner, repo),
     readmeText(octokit, owner, repo),
+    contributing === '' ? defaultContributing(octokit, owner, repo) : [],
   ]);
   const linked = await Promise.all(
-    policyDocsToRead(readme ?? '', contributing, repoSlug).map(async (file) => ({
-      file,
-      content: await docText(octokit, owner, repo, file),
-    })),
+    policyDocsToRead(readme ?? '', contributing, repoSlug).map((doc) => firstDoc(octokit, owner, repo, doc)),
   );
   const templateDocs = template.templates.map((t) => ({ file: t.source, content: t.template }));
-  const docs = [...templateDocs, ...linked]
+  const docs = [...(fallback ?? []), ...templateDocs, ...linked]
     .filter((d): d is PolicyDoc => d.content !== null)
     .map((d) => ({ file: d.file, content: d.content.slice(0, LINKED_DOC_MAX_CHARS) }));
-  const isComplete = template.error === undefined && readme !== null && linked.every((d) => d.content !== null);
+  const isEveryDocRead = readme !== null && fallback !== null && linked.every((d) => d.content !== null);
+  const isComplete = template.error === undefined && isEveryDocRead;
   return { docs, complete: isComplete };
 }
 
 /**
  * Docs beyond scout's CONTRIBUTING: the PR template and up to two of the AI
- * policy and the contribution guides in the same repo. At most 4 reads
- * (README, the templates, 2 docs). Best effort: a failed
+ * policy and the contribution guides in the same repo, each tried at up to
+ * three paths. Best effort: a failed
  * read leaves docs out and never fails the vet.
  */
 async function extraPolicyDocs(repoSlug: string, contributing: string | undefined): Promise<ExtraDocs> {

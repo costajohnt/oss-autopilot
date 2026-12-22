@@ -242,11 +242,7 @@ function summarizePRs(
   now: Date,
 ): Pick<
   RepoVetInput,
-  | 'prMergeTimesDays'
-  | 'mergedCount90Days'
-  | 'openedCount90Days'
-  | 'closedUnmergedCount90Days'
-  | 'settledAgeCount90Days'
+  'prMergeTimesDays' | 'mergedCount90Days' | 'openedCount90Days' | 'closedUnmergedCount90Days' | 'settledAgeCount90Days'
 > {
   const settledBefore = now.getTime() - PR_SETTLE_DAYS * DAY_MS;
   const byPeople = prs.filter((pr) => !isBotAuthor(pr.user?.login ?? '', pr.user?.type));
