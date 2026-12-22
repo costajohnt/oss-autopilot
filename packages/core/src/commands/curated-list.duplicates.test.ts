@@ -161,14 +161,14 @@ describe('prune and an issue that is listed twice (part 2)', () => {
     'does not finish an issue by the finished chore "%s"',
     (chore) => {
       const entry = `- ${link(3)}\n  - **Score 8/10** — root cause in lexer.ts\n`;
-      expect(pruneIssueList(`${entry}- ${chore.replace('%', link(3))}\n`)).toEqual({ pruned: entry, removedCount: 1 });
+      expect(pruneIssueList(`${entry}- ${chore.replaceAll('%', link(3))}\n`)).toEqual({ pruned: entry, removedCount: 1 });
     },
   );
 
   it.each(['✅ Done: %', 'Done 2026-08-01 — %', '**Done** — %', '[x] **%**', '~~[ ] %~~'])(
     'finishes every copy by the entry "%s"',
     (entry) => {
-      const content = `${other}- ${link(3)}\n- ${entry.replace('%', link(3))}\n`;
+      const content = `${other}- ${link(3)}\n- ${entry.replaceAll('%', link(3))}\n`;
       expect(pruneIssueList(content)).toEqual({ pruned: other, removedCount: 2 });
     },
   );

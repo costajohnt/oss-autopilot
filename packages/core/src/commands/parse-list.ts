@@ -168,7 +168,8 @@ function pruneScore(note: string, minScore: number): number | undefined {
   const score = Math.max(
     ...[...note.matchAll(/(?<![\d.])(\d+(?:\.\d+)?)\/10\b/g)].map((match) => parseFloat(match[1])),
   );
-  const isPinned = /(?<!\p{L}\s+)\bScore\s+[\d.]+\/10|^\*\*[^*]*\([\d.]+\/10\)/iu.test(note);
+  // The lookbehind follows the word: in front of it, Node 22 rescans every run of spaces (quadratic).
+  const isPinned = /\bScore(?<!\p{L}\s+Score)\s+[\d.]+\/10|^\*\*[^*]*\([\d.]+\/10\)/iu.test(note);
   return isPinned || score >= minScore ? score : undefined;
 }
 
