@@ -932,6 +932,12 @@ export const RepoPolicySchema = z.object({
   maxOpenAiPRs: z.number().int().positive().optional(),
   /** The docs ask the contributor to personally test, review or explain the change (#2101). */
   humanAttestation: z.literal(true).optional(),
+  /**
+   * oss-scout's keyword scan matched a phrase that may restrict AI work (#2131), or a doc holds both a ban
+   * and a permission (#2216). A warning to read it in context, never a ban: about half of the keyword
+   * matches are rules about prose. `policy set` clears it.
+   */
+  aiPolicyCaution: z.literal(true).optional(),
   /** Where each rule came from. `quotedLine` is untrusted. */
   source: z.array(PolicySourceSchema).max(10),
   /** True once the user set it with `policy set`; vet never overwrites such a record. */

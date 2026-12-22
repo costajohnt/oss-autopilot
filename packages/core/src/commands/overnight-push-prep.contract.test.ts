@@ -62,6 +62,7 @@ vi.mock('../core/index.js', async () => {
 
 import { runOvernightPushPrep } from './overnight-push-prep.js';
 import { OvernightPushPrepOutputSchema } from '../formatters/json.js';
+import { schemaIssues } from '../core/test-utils.js';
 
 const mockExecFileSync = vi.mocked(execFileSync);
 
@@ -108,13 +109,13 @@ function stable(out: object): string {
 describe('overnight push-prep --json contract', () => {
   it('pushed output matches the golden shape and the Zod schema', async () => {
     const result = await runOvernightPushPrep({ dryRun: false });
-    expect(OvernightPushPrepOutputSchema.safeParse(result).success).toBe(true);
+    expect(schemaIssues(OvernightPushPrepOutputSchema, result)).toEqual([]);
     await expect(stable(result)).toMatchFileSnapshot('./__golden__/overnight.push-prep.pushed.json');
   });
 
   it('dry-run output matches the golden shape and the Zod schema', async () => {
     const result = await runOvernightPushPrep({ dryRun: true });
-    expect(OvernightPushPrepOutputSchema.safeParse(result).success).toBe(true);
+    expect(schemaIssues(OvernightPushPrepOutputSchema, result)).toEqual([]);
     await expect(stable(result)).toMatchFileSnapshot('./__golden__/overnight.push-prep.dry-run.json');
   });
 });

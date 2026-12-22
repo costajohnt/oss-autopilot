@@ -406,6 +406,23 @@ describe('IssueConversationMonitor', () => {
     expect(issues[0].status).toBe('new_response');
   });
 
+  it('does not read a mention of a longer username as one of the user (#2171)', async () => {
+    mockOctokitInstance.search.issuesAndPullRequests.mockResolvedValue({
+      data: { items: [makeSearchItem()], total_count: 1 },
+    });
+    mockOctokitInstance.issues.listComments.mockResolvedValue({
+      data: [
+        makeComment('testuser', 'Working on this', '2026-02-01T10:00:00Z'),
+        makeComment('someone', 'Hey @testuser2 and @testuser-bot, any thoughts?', '2026-02-02T10:00:00Z'),
+      ],
+    });
+
+    const { issues } = await new IssueConversationMonitor('fake-token').fetchCommentedIssues();
+
+    expect(issues).toHaveLength(1);
+    expect(issues[0].status).not.toBe('new_response');
+  });
+
   it('should ignore bot comments', async () => {
     mockOctokitInstance.search.issuesAndPullRequests.mockResolvedValue({
       data: {

@@ -21,6 +21,7 @@ import {
   isUserReviewed,
   quote,
   isSamePolicy,
+  readingToKeep,
   storedPolicy,
   unknownFields,
   summarizePolicy,
@@ -216,6 +217,8 @@ function withoutUnseenFields(stored: RepoPolicy, options: PolicySetOptions): Rep
   const { maxOpenAiPRs, commitRules, ...rest } = stored;
   // humanAttestation has no flag, so the user never confirmed it: drop it like the other unseen fields.
   delete rest.humanAttestation;
+  // Setting --ai-policy is the review the caution asked for.
+  delete rest.aiPolicyCaution;
   return {
     ...rest,
     commitRules: options.commitRules === undefined ? [] : commitRules,
@@ -313,8 +316,8 @@ export async function recordVetPolicy(repo: string, derived: RepoPolicy): Promis
 /**
  * {@link recordVetPolicy} for several repos, with one Gist checkpoint. With
  * `fillOnly` (vet-list, which reads only scout's CONTRIBUTING text) a stored
- * record is replaced only by a ban: a narrower reading must not overwrite one
- * vet took from more docs.
+ * record is replaced only by a ban, and gains a caution: a narrower reading
+ * must not overwrite one vet took from more docs.
  */
 export async function recordVetPolicies(
   readings: ReadonlyArray<{ repo: string; policy: RepoPolicy }>,
@@ -340,8 +343,9 @@ async function writeVetPolicies(
   const write = (): void => {
     written = 0;
     for (const { repo, policy } of perRepo) {
-      if (!shouldWrite(repo, policy, isFillOnly)) continue;
-      sm.setRepoPolicy(repo, policy);
+      const next = recordToWrite(repo, policy, isFillOnly);
+      if (!next) continue;
+      sm.setRepoPolicy(repo, next);
       written++;
     }
   };
@@ -367,14 +371,12 @@ function onePerRepo(
   return kept;
 }
 
-function shouldWrite(repo: string, derived: RepoPolicy, isFillOnly: boolean): boolean {
+/** The record `derived` leaves for `repo` ({@link readingToKeep}), or null when nothing is to be written. */
+function recordToWrite(repo: string, derived: RepoPolicy, isFillOnly: boolean): RepoPolicy | null {
   const state = getStateManager().getState();
   // Never replace the user's record or one a newer release wrote.
-  if (isUserReviewed(state, repo) || isUnreadable(state, repo)) return false;
+  if (isUserReviewed(state, repo) || isUnreadable(state, repo)) return null;
   const stored = storedPolicy(state, repo);
-  if (!stored) return true;
-  if (isSamePolicy(stored, derived)) return false;
-  // A recorded ban stays until the user says otherwise: a later reading that misses it does not lift it.
-  if (stored.aiPolicy === 'banned') return derived.aiPolicy === 'banned';
-  return !isFillOnly || derived.aiPolicy === 'banned';
+  const next = readingToKeep(stored, derived, isFillOnly);
+  return stored && isSamePolicy(stored, next) ? null : next;
 }

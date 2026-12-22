@@ -102,6 +102,12 @@ export function isBotAuthor(author: string, userType?: string | null): boolean {
   return configuredBotAccounts.read().some((name) => name.toLowerCase() === lower);
 }
 
+/** `@login` as a whole token: not inside an email, a longer handle like `@login-bot`, or a path. */
+export function mentionPattern(username: string): RegExp {
+  const escaped = username.replaceAll(/[.*+?^${}()|[\]\\]/g, String.raw`\$&`);
+  return new RegExp(String.raw`(?<![\w-])@${escaped}(?![\w-])`, 'i');
+}
+
 /** What a maintainer thanks for: a closed list, so "thanks for the tests that still fail" is no match. */
 const THANKED_FOR = [
   '(?:the |your |this |these |all the |all your )?(?:quick |nice |great )?' +

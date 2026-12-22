@@ -13,8 +13,9 @@
  *   fresh), plus the 15 comments of the third set that closely resemble one
  *   of these (they share 60% or more of the shorter comment's content words;
  *   mostly stock negatives such as "Please add a unit test for the
- *   empty-array case").
- * - {@link HUMAN_CHECK_HELD_OUT}: the other 85 comments of the third set,
+ *   empty-array case"). The comments of #2132 at its end were not written
+ *   blind: they are the issue's sentences and variations on them.
+ * -{@link HUMAN_CHECK_HELD_OUT}: the other 85 comments of the third set,
  *   which nobody tuned on. The test beside the matcher states the score.
  *
  * Keep the held-out set held out. Do not read its misses to fix them one by
@@ -402,6 +403,39 @@ export const HUMAN_CHECK_TUNED: readonly LabeledComment[] = [
   [false, 'Does the RFC say anything about trailing whitespace in the header value? I thought section 5.5 forbids it.'],
   [false, "Don't worry about verifying on Windows by hand, I have a VM and will do that myself before release."],
   [false, 'Looks good to me. Looping in the infra team for the Terraform part.'],
+  // #2132: the sentences of the issue.
+  [false, 'Can you use a dropdown here?'],
+  [false, 'Can you open an issue for the mobile layout?'],
+  [false, 'Can you check whether Windows needs the same fix?'],
+  [false, 'Could you use the real path here?'],
+  [false, 'Can you look at the Android implementation?'],
+  [true, 'Did you actually run this code?'],
+  [true, 'This looks AI generated, did you review it?'],
+  [true, 'Did you verify that this works?'],
+  // #2132: more of both kinds, written with the matcher in view.
+  [false, 'Should we use a modal here instead?'],
+  [false, 'Would you use the shared sidebar component for this?'],
+  [false, 'Could you open a follow-up for the tablet breakpoint?'],
+  [false, 'Can we start with the desktop layout and leave mobile for later?'],
+  [false, 'Can you use the preview URL from the config instead?'],
+  [false, 'Could you see if the tooltip component already supports this?'],
+  [false, 'Can you check if iOS should get the same default?'],
+  [false, 'Would it make sense to open the dropdown on focus?'],
+  [false, 'Can you look into the Linux version of this function too?'],
+  [false, 'Did you see this code path is never reached?'],
+  [false, 'Could you review the comments I left on the browser module?'],
+  [false, 'Can you use an actual enum here?'],
+  [true, 'Have you reviewed this code yourself before opening the PR?'],
+  [true, 'Did you test this code at all?'],
+  [true, 'Have you confirmed that it works on Windows?'],
+  [true, 'Can you check that this works in Firefox?'],
+  [true, 'Did you open the page on a phone?'],
+  [true, 'Could you try this on Android and tell me what you see?'],
+  [true, 'Did you check that it still works after a restart?'],
+  [true, 'Has anyone looked at the rendered page with this change?'],
+  [true, 'This reads like model output. Have you reviewed the diff?'],
+  [true, 'Can you load the preview and check the dropdown?'],
+  [true, 'Did you run your code before pushing it here?'],
 ];
 
 export const HUMAN_CHECK_HELD_OUT: readonly LabeledComment[] = [
