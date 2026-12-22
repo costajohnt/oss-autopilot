@@ -18,6 +18,8 @@ const mocks = vi.hoisted(() => ({
   markPRLearningsProposed: vi.fn(),
   markGuidelinesReviewed: vi.fn(),
   getGuidelinesReview: vi.fn(),
+  reloadIfChanged: vi.fn(() => false),
+  batch: vi.fn((fn: () => void) => fn()),
   maybeCheckpoint: vi.fn(),
   username: vi.fn(() => 'me'),
 }));
@@ -43,6 +45,8 @@ vi.mock('../core/index.js', async () => {
       markPRLearningsProposed: mocks.markPRLearningsProposed,
       markGuidelinesReviewed: mocks.markGuidelinesReviewed,
       getGuidelinesReview: mocks.getGuidelinesReview,
+      reloadIfChanged: mocks.reloadIfChanged,
+      batch: mocks.batch,
       getState: () => ({ config: { githubUsername: mocks.username() } }),
     }),
     requireGitHubToken: () => 'ghp_test',
@@ -62,6 +66,9 @@ const mockGetClosedPRs = mocks.getClosedPRs;
 const mockMarkPRCommentsFetched = mocks.markPRCommentsFetched;
 const mockMaybeCheckpoint = mocks.maybeCheckpoint;
 
+/** When a mock was first called, for ordering assertions. */
+const firstCallOrder = (fn: { mock: { invocationCallOrder: number[] } }) => fn.mock.invocationCallOrder[0];
+
 import {
   runGuidelinesList,
   runGuidelinesView,
@@ -74,6 +81,7 @@ import {
   guidelineProposalStatus,
 } from './guidelines.js';
 import { GuidelinesNotAvailableError, extractFromFence, getMachineId, wrapUntrustedContent } from '../core/index.js';
+import { ConcurrencyError } from '../core/errors.js';
 import { MAX_DRAFT_AGE_MS } from './draft.js';
 
 beforeEach(() => {
@@ -578,6 +586,57 @@ describe('runFetchCorpus', () => {
     expect(out.bundles).toHaveLength(1);
     expect(out.warnings).toBeUndefined();
     expect(mockMarkPRCommentsFetched).toHaveBeenCalledWith(PR_RECENT, expect.any(String));
+  });
+
+  describe('stamping while another process writes state (#2200)', () => {
+    const bundle = {
+      prUrl: PR_RECENT,
+      prTitle: 't',
+      repo: 'owner/repo',
+      mergedAt: recentTimestamp(),
+      reviews: [],
+      reviewComments: [],
+      issueComments: [],
+    };
+
+    beforeEach(() => {
+      mockGetMergedPRs.mockReturnValue([{ url: PR_RECENT, title: 't', mergedAt: recentTimestamp() }]);
+      mockFetchPRCommentBundlesBatch.mockResolvedValue({ bundles: [bundle], failures: [] });
+      mocks.batch.mockImplementation((fn: () => void) => fn());
+    });
+
+    it('reloads state after the fetch, right before the stamp', async () => {
+      await runFetchCorpus({ repo: 'owner/repo' });
+
+      expect(mocks.reloadIfChanged).toHaveBeenCalledTimes(1);
+      expect(firstCallOrder(mocks.reloadIfChanged)).toBeGreaterThan(firstCallOrder(mockFetchPRCommentBundlesBatch));
+      expect(firstCallOrder(mocks.reloadIfChanged)).toBeLessThan(firstCallOrder(mockMarkPRCommentsFetched));
+    });
+
+    it('returns the bundles with a warning when the stamp still fails, and pushes nothing', async () => {
+      mocks.batch.mockImplementationOnce(() => {
+        throw new ConcurrencyError(1, 2);
+      });
+
+      const out = await runFetchCorpus({ repo: 'owner/repo' });
+
+      expect(out.bundles).toHaveLength(1);
+      expect(out.warnings).toEqual([
+        expect.stringMatching(
+          /commentsFetchedAt was not saved for 1 PR.*mark-proposed and mark-extracted find nothing/,
+        ),
+      ]);
+      expect(out.gistSyncWarning).toBeUndefined();
+      expect(mockMaybeCheckpoint).not.toHaveBeenCalled();
+    });
+
+    it('lets an error that is not a save failure out', async () => {
+      mocks.batch.mockImplementationOnce(() => {
+        throw new TypeError('markPRCommentsFetched is not a function');
+      });
+
+      await expect(runFetchCorpus({ repo: 'owner/repo' })).rejects.toThrow(TypeError);
+    });
   });
 
   it('surfaces a warning for bundles whose comment streams were truncated (#1456)', async () => {

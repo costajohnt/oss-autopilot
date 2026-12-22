@@ -1055,6 +1055,8 @@ export const SearchOutputSchema = z.object({
   // The seen-set did not reach the Gist (#1629), so the listed issues will come back.
   gistSyncWarning: z.string().optional(),
   rateLimitWarning: z.string().optional(),
+  // The seen-set and rotation cursor could not be saved; the candidates are complete (#2200).
+  seenRecordError: z.string().optional(),
   // Scout's explanation when no phase found a candidate (#2139).
   noResultsMessage: z.string().optional(),
   // Skip file unreadable — search ran with an empty skip list (#1448).
@@ -1336,10 +1338,17 @@ const ConfigListKeysOutputSchema = z.object({
   keys: z.array(ConfigKeyDefSchema),
 });
 
+// `config <key>` with no value: one setting, null when unset (#2201).
+const ConfigValueOutputSchema = z.object({
+  key: z.string(),
+  value: z.unknown(),
+});
+
 export const ConfigCommandOutputSchema = z.union([
   ConfigGetOutputSchema,
   ConfigSetOutputSchema,
   ConfigListKeysOutputSchema,
+  ConfigValueOutputSchema,
 ]);
 
 export const MoveOutputSchema = z.object({
@@ -1700,6 +1709,13 @@ export interface SearchOutput {
   gistSyncWarning?: string;
   /** Present when rate limits affected the search — either low pre-flight quota or mid-search rate limit hits (#100). */
   rateLimitWarning?: string;
+  /**
+   * Set when the surfaced issues and the rotation cursor could not be saved
+   * (another process wrote state at that moment, a held lock, a full disk;
+   * #2200). `candidates` is complete all the same; the next search may show
+   * these issues again. Absent when the save worked.
+   */
+  seenRecordError?: string;
   /**
    * Scout's explanation when no phase found a candidate (#2139), including any
    * phase that failed. `candidates` is then empty. When no phase completed

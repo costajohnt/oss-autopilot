@@ -13,7 +13,8 @@ import {
 } from './scout-bridge.js';
 import { SearchStrategySchema, type SearchStrategy } from '@oss-scout/core';
 import { classifyLinkedPR, getStateManager, maybeCheckpoint } from '../core/index.js';
-import { ValidationError } from '../core/errors.js';
+import { ValidationError, errorMessage } from '../core/errors.js';
+import { isSaveFailure } from '../core/state-persistence.js';
 import { type SearchOutput } from '../formatters/json.js';
 import { gradeFromCandidate, reconcileRecommendation } from '../core/issue-grading.js';
 import { computeStrategy } from '../core/strategy.js';
@@ -327,6 +328,7 @@ export async function runSearch(options: SearchOptions): Promise<SearchOutput> {
   // the next search rotates past it (#1528). Done before the own-PR filter so
   // hidden-but-surfaced issues also rotate out. Persists to AgentState.
   let gistSyncWarning: string | null = null;
+  let seenRecordError: string | undefined;
   if (options.record !== false) {
     const record = (): void => {
       recordSearchSeen(
@@ -338,11 +340,23 @@ export async function runSearch(options: SearchOptions): Promise<SearchOutput> {
       // language slice instead of offset 0 every time (#1630).
       stateManager.setSearchRotation(scout.getState().searchRotation);
     };
-    record();
+    try {
+      // The search took a while: a `dismiss` run meanwhile has written state,
+      // and saving over the copy loaded before the search would fail (#2200).
+      stateManager.reloadIfChanged();
+      // One save for both writes, so a failure leaves neither half behind.
+      stateManager.batch(record);
+    } catch (error) {
+      // The candidates cost API quota; a lost seen-set only repeats them next
+      // time. Only a failure of the save itself is kept quiet this way.
+      if (!isSaveFailure(error)) throw error;
+      seenRecordError = `Could not save the surfaced issues and the rotation cursor, so the next search may show these issues again: ${errorMessage(error)}`;
+      warn(MODULE, seenRecordError);
+    }
     // In Gist mode setSearchSeen only writes the local cache; without a
     // checkpoint the seen-set never reaches the Gist and the next startup's
     // Gist refetch overwrites the cache with the empty remote copy (#1629).
-    gistSyncWarning = await maybeCheckpoint(stateManager, MODULE, record);
+    if (seenRecordError === undefined) gistSyncWarning = await maybeCheckpoint(stateManager, MODULE, record);
   }
 
   // #1354: never surface issues the user already has an open PR for. Uses
@@ -433,6 +447,9 @@ export async function runSearch(options: SearchOptions): Promise<SearchOutput> {
   };
   if (gistSyncWarning) {
     searchOutput.gistSyncWarning = gistSyncWarning;
+  }
+  if (seenRecordError !== undefined) {
+    searchOutput.seenRecordError = seenRecordError;
   }
   // Unreviewed bans stay searchable (#1953); list them so the agent sees them.
   const policyBannedRepos = storedBans(stateManager.getState());

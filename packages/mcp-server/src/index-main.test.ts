@@ -61,7 +61,8 @@ vi.mock('@modelcontextprotocol/server/stdio', () => ({
 // Mock HTTP server
 const mockListen = vi.fn((_port: number, _host: string, cb: () => void) => cb());
 const mockClose = vi.fn();
-const mockHttpServer = { listen: mockListen, close: mockClose };
+const mockOn = vi.fn();
+const mockHttpServer = { listen: mockListen, close: mockClose, on: mockOn };
 
 vi.mock('node:http', async (importOriginal) => {
   const original = await importOriginal<typeof import('node:http')>();
@@ -99,7 +100,16 @@ vi.mock('./auth.js', () => ({
   ),
 }));
 
-import { main, ENTRY_SUFFIXES, isEntryPoint } from './index.js';
+import { main, ENTRY_SUFFIXES, isEntryPoint, requestPath } from './index.js';
+
+/** The 'error' listener main() put on the HTTP server, which Node calls when the bind fails (#2201). */
+async function errorListener(): Promise<(err: NodeJS.ErrnoException) => void> {
+  process.argv = ['node', 'test', '--http', '--port=3001'];
+  await main();
+  const registration = mockOn.mock.calls.find(([event]) => event === 'error');
+  expect(registration).toBeDefined();
+  return registration![1] as (err: NodeJS.ErrnoException) => void;
+}
 
 // Sentinel error for mocked process.exit
 class ExitError extends Error {
@@ -196,6 +206,35 @@ describe('main() in-process', () => {
     });
   });
 
+  describe('HTTP mode - port in use (#2201)', () => {
+    it('prints one line naming the port and exits 1 when the port is in use', async () => {
+      const onError = await errorListener();
+      const consoleError = vi.spyOn(console, 'error').mockImplementation(() => {});
+
+      expect(() =>
+        onError(Object.assign(new Error('listen EADDRINUSE: address already in use'), { code: 'EADDRINUSE' })),
+      ).toThrow(ExitError);
+
+      expect(mockExit).toHaveBeenCalledWith(1);
+      expect(consoleError).toHaveBeenCalledTimes(1);
+      expect(consoleError).toHaveBeenCalledWith(expect.stringContaining('Port 3001 on 127.0.0.1 is already in use'));
+      expect(consoleError).not.toHaveBeenCalledWith(expect.objectContaining({ stack: expect.anything() }));
+      consoleError.mockRestore();
+    });
+
+    it('prints the message of any other bind failure and exits 1', async () => {
+      const onError = await errorListener();
+      const consoleError = vi.spyOn(console, 'error').mockImplementation(() => {});
+
+      expect(() => onError(Object.assign(new Error('listen EACCES: permission denied'), { code: 'EACCES' }))).toThrow(
+        ExitError,
+      );
+
+      expect(consoleError).toHaveBeenCalledWith('Could not listen on 127.0.0.1:3001: listen EACCES: permission denied');
+      consoleError.mockRestore();
+    });
+  });
+
   describe('HTTP mode - request handling', () => {
     // Structural stand-in for http.IncomingMessage; the handler only reads
     // url, method, and headers.
@@ -240,6 +279,47 @@ describe('main() in-process', () => {
 
       expect(res.writeHead).toHaveBeenCalledWith(404);
       expect(res.end).toHaveBeenCalledWith('Not Found');
+    });
+
+    it.each(['/mcp/', '/mcp?x=1', '/mcp/?x=1'])(
+      'serves %s as the endpoint: only the path is compared (#2201)',
+      async (url) => {
+        const handler = await setupHttpHandler();
+
+        const req = withAuthHeaders({ url, method: 'POST' });
+        const res = { writeHead: vi.fn(), end: vi.fn(), headersSent: false };
+        await handler(req, res);
+
+        expect(res.writeHead).not.toHaveBeenCalled();
+        expect(mockHandleRequest).toHaveBeenCalledWith(req, res);
+      },
+    );
+
+    it('still answers 404 for a path under /mcp', async () => {
+      const handler = await setupHttpHandler();
+
+      const res = { writeHead: vi.fn(), end: vi.fn(), headersSent: false };
+      await handler(withAuthHeaders({ url: '/mcp/extra', method: 'POST' }), res);
+
+      expect(res.writeHead).toHaveBeenCalledWith(404);
+    });
+
+    it('answers 411 Length Required for a body with no Content-Length, such as a chunked one (#2201)', async () => {
+      const handler = await setupHttpHandler();
+
+      const res = { writeHead: vi.fn(), end: vi.fn(), headersSent: false };
+      await handler(
+        {
+          url: '/mcp',
+          method: 'POST',
+          headers: { host: '127.0.0.1:3001', authorization: `Bearer ${TEST_TOKEN}`, 'transfer-encoding': 'chunked' },
+        },
+        res,
+      );
+
+      expect(res.writeHead).toHaveBeenCalledWith(411);
+      expect(res.end).toHaveBeenCalledWith('Length Required');
+      expect(mockHandleRequest).not.toHaveBeenCalled();
     });
 
     it('returns 405 for non-POST to /mcp', async () => {
@@ -349,6 +429,24 @@ describe('main() in-process', () => {
       expect(res.writeHead).toHaveBeenCalledWith(413);
       expect(res.end).toHaveBeenCalledWith('Payload Too Large');
     });
+  });
+});
+
+describe('requestPath (#2201)', () => {
+  it.each([
+    ['/mcp', '/mcp'],
+    ['/mcp/', '/mcp'],
+    ['/mcp?x=1', '/mcp'],
+    ['/mcp/?x=1#frag', '/mcp'],
+    ['/mcp/extra', '/mcp/extra'],
+    ['/', '/'],
+    [undefined, '/'],
+  ])('%s compares as %s', (url, expected) => {
+    expect(requestPath(url)).toBe(expected);
+  });
+
+  it('compares an unparseable URL as nothing', () => {
+    expect(requestPath('//[::1')).toBeNull();
   });
 });
 

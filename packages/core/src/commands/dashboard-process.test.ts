@@ -19,6 +19,7 @@ const mockHttpGet = vi.fn();
 vi.mock('node:http', () => ({ get: (...args: unknown[]) => mockHttpGet(...args) }));
 
 const {
+  claimDashboardServerInfo,
   writeDashboardServerInfo,
   readDashboardServerInfo,
   recordBrowserOpened,
@@ -206,6 +207,100 @@ describe('liveness probe (#1927)', () => {
     removeOwnDashboardServerInfo();
 
     expect(readDashboardServerInfo()).toBeNull();
+  });
+});
+
+describe('claimDashboardServerInfo (#2201)', () => {
+  let tmpDir: string;
+  const otherPid = process.pid + 1;
+  const mine = { pid: process.pid, port: 3001, startedAt: '2026-05-09T12:30:00.000Z', version: '3.46.0' };
+  const theirs = { pid: otherPid, port: 3000, startedAt: '2026-05-09T12:00:00.000Z', version: '3.46.0' };
+
+  beforeEach(() => {
+    tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'oss-pidtest-'));
+    process.env.__OSS_TEST_DATA_DIR = tmpDir;
+    mockHttpGet.mockReset();
+  });
+
+  afterEach(() => {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+    delete process.env.__OSS_TEST_DATA_DIR;
+  });
+
+  it('records this server when no PID file exists, leaving no file of its own behind', async () => {
+    expect(await claimDashboardServerInfo(mine)).toBeNull();
+
+    expect(readDashboardServerInfo()).toEqual(mine);
+    expect(fs.readdirSync(tmpDir)).toEqual(['dashboard-server.pid']);
+    expect(mockHttpGet).not.toHaveBeenCalled();
+  });
+
+  it('rewrites a record whole, leaving no file of its own behind', () => {
+    // A record written in place was empty for a moment, and a second server
+    // read that as no record (#2201).
+    writeDashboardServerInfo(mine);
+    writeDashboardServerInfo({ ...mine, lastBrowserOpenedAt: '2026-05-09T13:00:00.000Z' });
+
+    expect(readDashboardServerInfo()?.lastBrowserOpenedAt).toBe('2026-05-09T13:00:00.000Z');
+    expect(fs.readdirSync(tmpDir)).toEqual(['dashboard-server.pid']);
+  });
+
+  it('yields to a recorded server that answers /api/health as ours, and leaves its record', async () => {
+    writeDashboardServerInfo(theirs);
+    stubProbe(JSON.stringify({ ok: true, pid: otherPid }));
+
+    expect(await claimDashboardServerInfo(mine)).toEqual({ port: 3000, url: 'http://127.0.0.1:3000' });
+
+    expect(readDashboardServerInfo()).toEqual(theirs);
+  });
+
+  it('replaces the record of a server that does not answer', async () => {
+    writeDashboardServerInfo(theirs);
+    stubProbe(null);
+
+    expect(await claimDashboardServerInfo(mine)).toBeNull();
+
+    expect(readDashboardServerInfo()).toEqual(mine);
+    expect(fs.readdirSync(tmpDir)).toEqual(['dashboard-server.pid']);
+  });
+
+  it('replaces a PID file that is not a record', async () => {
+    fs.writeFileSync(getDashboardPidPath(), 'not json');
+
+    expect(await claimDashboardServerInfo(mine)).toBeNull();
+
+    expect(readDashboardServerInfo()).toEqual(mine);
+    expect(mockHttpGet).not.toHaveBeenCalled();
+  });
+
+  it('keeps the record of a server that claimed the file while the dead one was being probed', async () => {
+    writeDashboardServerInfo(theirs);
+    const newcomer = { ...theirs, pid: otherPid + 1, port: 3002 };
+    let probes = 0;
+    mockHttpGet.mockImplementation((_url: string, _options: unknown, onResponse: (res: unknown) => void) => {
+      probes++;
+      if (probes === 1) {
+        // Another server took the file in the time the probe of the dead one ran.
+        writeDashboardServerInfo(newcomer);
+        return {
+          destroy: vi.fn(),
+          on: (event: string, listener: () => void) => {
+            if (event === 'error') queueMicrotask(listener);
+          },
+        };
+      }
+      // The second round probes the newcomer, which answers.
+      const res = new PassThrough();
+      queueMicrotask(() => onResponse(res));
+      res.end(JSON.stringify({ ok: true, pid: newcomer.pid }));
+      return { destroy: vi.fn(), on: vi.fn() };
+    });
+
+    expect(await claimDashboardServerInfo(mine)).toEqual({ port: 3002, url: 'http://127.0.0.1:3002' });
+
+    expect(probes).toBe(2);
+    expect(readDashboardServerInfo()).toEqual(newcomer);
+    expect(fs.readdirSync(tmpDir)).toEqual(['dashboard-server.pid']);
   });
 });
 

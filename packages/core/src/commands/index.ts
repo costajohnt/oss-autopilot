@@ -206,7 +206,7 @@ export type {
   WorkListOutput,
 } from './work.js';
 export type { InitOutput } from './init.js';
-export type { ConfigSetOutput, ConfigCommandOutput } from './config.js';
+export type { ConfigSetOutput, ConfigValueOutput, ConfigCommandOutput } from './config.js';
 export type {
   SetupSetOutput,
   SetupCompleteOutput,
