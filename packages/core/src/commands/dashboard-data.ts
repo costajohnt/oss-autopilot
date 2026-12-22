@@ -165,7 +165,17 @@ function isShelvedForDisplay(pr: ShelvePartitionPR, config: ShelveConfig): boole
 }
 
 type ShelvePartitionPR = Pick<FetchedPR, 'url'> &
-  Partial<Pick<FetchedPR, 'stalenessTier' | 'status' | 'actionReason' | 'actionReasons' | 'lastMaintainerActivityAt'>>;
+  Partial<
+    Pick<
+      FetchedPR,
+      | 'stalenessTier'
+      | 'status'
+      | 'actionReason'
+      | 'actionReasons'
+      | 'lastMaintainerActivityAt'
+      | 'lastMaintainerComment'
+    >
+  >;
 type ShelveConfig = Pick<AgentState['config'], 'shelvedPRUrls' | 'shelvedPRInfo'>;
 
 /**
@@ -463,7 +473,10 @@ export async function fetchDashboardData(token: string): Promise<DashboardFetchR
   }
 
   if (failures.length > 0) {
-    warn(MODULE, `${failures.length} PR fetch(es) failed`);
+    // The cause goes on the banner too: for a used-up quota it says when to try again (#2180).
+    const message = `${failures.length} open PR(s) could not be checked and are missing: ${failures[0].error}`;
+    partialFailures.push(message);
+    warn(MODULE, message);
   }
 
   // Surface search-API truncation warnings (#1057 M25) into the dashboard's
