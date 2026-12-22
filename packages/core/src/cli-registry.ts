@@ -1873,7 +1873,7 @@ export const commands: CLICommandDef[] = [
               } else if (data.error) {
                 console.error(`\nWarning: Could not check for PR template: ${data.error}`);
               } else if (data.templates.length > 0) {
-                console.log('\nThis repository has several PR templates and no default one:');
+                console.log('\nThis repository has no default PR template; pick one of these when it fits:');
                 for (const t of data.templates) console.log(`\n--- ${t.source}\n${t.template}`);
               } else {
                 console.log('\nNo PR template found for this repository.');
@@ -2026,7 +2026,7 @@ export const commands: CLICommandDef[] = [
         )
         .option(
           '--template-file <path>',
-          "The repo's PR template (a file in the draft directory); body lines copied from it are not a description",
+          "The repo's PR template (a file in the draft directory); body lines copied from it are not a description, as far as the repo's own templates have them",
         )
         .option('--dir <path>', 'Local clone or worktree with the head branch checked out (default: current directory)')
         .option('--base <branch>', 'Branch the PR will target (default: the upstream default branch)')
@@ -2034,7 +2034,7 @@ export const commands: CLICommandDef[] = [
         .option('--allow-script-mismatch', ALLOW_SCRIPT_MISMATCH_HELP)
         .option(
           '--accept <keys>',
-          "Comma-separated <id>:<state> keys the user agreed to: each check's acceptKeys, as a refusal prints them in brackets (repo-cap:warn, repo-policy:cla, competing-work:at-risk); a competing-work fail only by its exact verdict",
+          "Comma-separated <id>:<state> keys the user agreed to: each check's acceptKeys, as a refusal prints them in brackets (repo-cap:at-cap, repo-policy:cla, competing-work:at-risk); a competing-work fail only by its exact verdict",
         )
         .option('--json', 'Output as JSON')
         .action(async (issue: string | undefined, options: PrCreateCliOptions) => {

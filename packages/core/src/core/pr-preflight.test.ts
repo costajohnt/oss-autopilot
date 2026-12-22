@@ -53,7 +53,9 @@ const READY: PreflightFacts = {
   ahead: 1,
   mergeBase: SHA,
   overlappingCommits: [],
+  uncomparedFiles: 0,
   branchCommits: [],
+  uncheckedCommits: 0,
   fetchError: null,
   login: 'me',
   pushRemote: 'origin',
@@ -206,7 +208,7 @@ describe('checkDrift', () => {
       status: 'warn',
       summary: 'upstream/main is not fetched locally; run again with --fetch',
     });
-    expect(result.details).toBeUndefined();
+    expect(result.details).toEqual({ states: ['stale'] });
   });
 
   it('reports a failed fetch whether or not an older ref exists', () => {
@@ -1203,5 +1205,76 @@ describe('acceptKeys: what an acceptance covers (#2130)', () => {
     expect(keysOf({ ...READY, dirtyCount: 1 }, 'working-tree')).toEqual(['working-tree:warn']);
     expect(keysOf({ ...READY, branch: null }, 'head-branch')).toBeUndefined();
     expect(keysOf(READY, 'working-tree')).toBeUndefined();
+  });
+
+  const STALE = { github: { ...GITHUB, baseHeadSha: 'b'.repeat(40) } };
+  const OVERLAP = { behind: 1, overlappingCommits: ['abc1234 fix the same crash'] };
+  const BEHIND = { behind: BEHIND_WARN_THRESHOLD + 1 };
+  const FORK_ONLY = { remote: 'origin', remoteRepo: 'me/proj' };
+
+  it.each<[string, string[], Partial<PreflightFacts>]>([
+    ['upstream-drift', ['behind'], BEHIND],
+    ['upstream-drift', ['overlap'], OVERLAP],
+    ['upstream-drift', ['stale'], STALE],
+    ['upstream-drift', ['stale'], { fetchError: 'timeout' }],
+    ['upstream-drift', ['stale'], { remoteRefSha: null, behind: null }],
+    ['upstream-drift', ['no-remote'], { remote: null }],
+    ['upstream-drift', ['no-remote'], FORK_ONLY],
+    ['upstream-drift', ['no-base'], { base: null }],
+    // Several at once: each is named and needs its own key.
+    ['upstream-drift', ['overlap', 'behind'], { ...OVERLAP, ...BEHIND }],
+    ['upstream-drift', ['stale', 'overlap'], { ...OVERLAP, ...STALE }],
+    ['upstream-drift', ['no-remote', 'overlap'], { ...OVERLAP, ...FORK_ONLY }],
+    ['repo-cap', ['excluded'], { cap: { ...CAP, excluded: true, reason: 'x' } }],
+    ['repo-cap', ['at-cap'], { cap: { ...CAP, atCap: true, reason: 'x' } }],
+    ['repo-cap', ['excluded', 'at-cap'], { cap: { ...CAP, excluded: true, atCap: true, reason: 'x' } }],
+    ['base-branch', ['not-default'], { base: 'develop' }],
+    ['base-branch', ['fork'], { github: { ...GITHUB, parent: 'up/original' } }],
+    ['base-branch', ['renamed-default'], { localDefault: 'master' }],
+    ['base-branch', ['not-default', 'fork'], { base: 'develop', github: { ...GITHUB, parent: 'up/original' } }],
+    ['head-branch', ['default-branch'], { branch: 'main', base: 'develop' }],
+    ['head-branch', ['no-username'], { login: null }],
+    ['head-branch', ['no-fork'], { pushRemote: null }],
+    [
+      'commit-rules',
+      ['dco-signoff', 'no-closing-keyword-in-commit'],
+      {
+        branchCommits: ['fix: x\n\nFixes #7'],
+        policy: policy({ commitRules: ['conventional-commits', 'dco-signoff', 'no-closing-keyword-in-commit'] }),
+      },
+    ],
+  ])('%s has one key per state: %j', (id, states, facts) => {
+    expect(keysOf({ ...READY, ...facts }, id)).toEqual(states.map((state) => `${id}:${state}`));
+  });
+
+  it('names every state it lists in the summary', () => {
+    const drift = checkDrift({ ...READY, ...OVERLAP, ...BEHIND, ...STALE });
+    for (const text of ['is stale', 'the same fix may have landed', 'commits behind']) {
+      expect(drift.summary).toContain(text);
+    }
+    const base = checkBaseBranch({ ...READY, base: 'develop', github: { ...GITHUB, parent: 'up/original' } });
+    expect(base.summary).toMatch(/would target develop.*; up\/proj is a fork of up\/original/);
+  });
+});
+
+describe('a check that hit its limit warns and says what it did not look at', () => {
+  it('files past the pathspec limit were not compared', () => {
+    const [drift] = runPreflightChecks({ ...READY, behind: 1, uncomparedFiles: 12 }).checks;
+    expect(drift).toMatchObject({ status: 'warn', acceptKeys: ['upstream-drift:partial'] });
+    expect(drift.summary).toContain('12 of the files this branch changes were not compared with upstream/main');
+  });
+
+  it('commits past the log limit were not checked, whatever the newest ones look like', () => {
+    const facts = { ...READY, uncheckedCommits: 3, policy: rules(['dco-signoff']) };
+    const clean = checkCommitRules({ ...facts, branchCommits: ['fix: x\n\nSigned-off-by: T <t@example.com>'] });
+    expect(clean).toMatchObject({ status: 'warn', details: { states: ['partial'] } });
+    expect(clean.summary).toContain('3 older commit(s) on this branch were not checked');
+
+    const broken = checkCommitRules({ ...facts, branchCommits: ['fix: x'] });
+    expect(broken.status).toBe('fail');
+    expect(broken.summary).toContain('3 older commit(s) on this branch were not checked');
+
+    const unreviewed = { ...facts, branchCommits: ['fix: x'], policy: policy({ commitRules: ['dco-signoff'] }) };
+    expect(checkCommitRules(unreviewed).details?.states).toEqual(['dco-signoff', 'partial']);
   });
 });

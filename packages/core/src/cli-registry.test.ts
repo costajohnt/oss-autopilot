@@ -2525,7 +2525,9 @@ describe('pr-template command', () => {
     ];
     mockRunPRTemplate.mockResolvedValueOnce({ templates, template: null });
     await buildProgram('pr-template').parseAsync(['node', 'cli', 'pr-template', 'octo/alpha']);
-    expect(consoleLogSpy).toHaveBeenCalledWith('\nThis repository has several PR templates and no default one:');
+    expect(consoleLogSpy).toHaveBeenCalledWith(
+      '\nThis repository has no default PR template; pick one of these when it fits:',
+    );
     expect(consoleLogSpy).toHaveBeenCalledWith('\n--- feature.md\nFeature text');
 
     mockRunPRTemplate.mockResolvedValueOnce({ template: null, templates: [], error: '404' });

@@ -42,7 +42,7 @@ vi.mock('@oss-autopilot/core/commands', () => ({
   runPost: vi.fn(),
   runClaim: vi.fn(),
   DEFAULT_CLAIM_MESSAGE: 'default claim text',
-  planPrCreate: vi.fn(async () => ({ checks: [] })),
+  planPrCreate: vi.fn(async () => ({ dir: '/work/wt', checks: [] })),
   runPrCreate: vi.fn(),
   runConfig: vi.fn(),
   runInit: vi.fn(),

@@ -171,13 +171,13 @@ The draft protocol, "Before drafting a comment" and "Approval to post" live in [
 <prefix> work claim <url> --kind <implementation|pr> --session <name> [--branch <b>] [--worktree <path>] [--run-id <id>] [--ttl <hours>] [--takeover] --json
 <prefix> work finish <issue-url> --session <name> --json      # branch ready to collect; refused if another session holds it; claim: null = not recorded
 <prefix> work release <url> --json                            # drop one claim
-<prefix> work release <url> --pr <pr-url> --json             # after pr-create: also record the PR for the pacing caps
+<prefix> work release <url> --pr <pr-url> --json             # also record the PR for the pacing caps (pr-create does it too; needed after its recordWarning)
 <prefix> work release --session <name> [--kind pr] --json     # drop a session's claims (Session End)
 <prefix> work list --json                                     # live claims (Gist mode: refreshed first, throttled; warnings[] when the refresh failed and the list may be stale)
 
 # Fetch the target repo's PR description templates (used by the draft-first workflow). templates[] has every one
-# (source, template), wherever the repo or its organisation keeps them; template is the default one, null when there
-# is none or several without a default. error set: they could not be read, so "none" is not known.
+# (source, template), wherever the repo or its organisation keeps them; template is the default one, null when no
+# template has the default name (then pick from templates[], if any). error set: they could not be read, so "none" is not known.
 <prefix> pr-template <owner/repo> --json
 
 # Check owner/repo against the per-repo open-PR cap (maxOpenPRsColdRepo / maxOpenPRsPerRepo)
@@ -211,6 +211,8 @@ The draft protocol, "Before drafting a comment" and "Approval to post" live in [
 # pr-description comes back skipped without --title-file and --body-file: the gate did not run.
 # pacing fails with "deferred:" at a maxNewPrsPerDay / maxNewForksPerDay cap. The fork cap is a soft limit: it counts a repo's
 # first known PR as a new fork and gates only a PR from a clone with no fork remote of the user's.
+# upstream-drift compares the first 500 changed files and commit-rules the newest 200 commits: past that they warn
+# (state partial) and say how many were not looked at.
 # pr-language fails when the staged title or body (scored apart) is mostly in a non-Latin script the repo's docs do
 # not use (#1909). The title drops its Conventional Commits prefix and fails only when over two thirds of its letters
 # are foreign, so `Add 微信支付 support` passes. --allow-script-mismatch makes it a warning.
@@ -218,8 +220,14 @@ The draft protocol, "Before drafting a comment" and "Approval to post" live in [
 
 # The only way to open a PR (#2085): fetches the target branch and runs the preflight checks on the staged title and
 # body (pr-description, repo-cap and pacing always run). It creates nothing on a failed GitHub read, a fail, or a warn
-# whose <id>:<state> keys are not all in --accept (a check's acceptKeys: one per rule for repo-policy, competing-work's
-# verdict, else the status; a refusal prints them in brackets); competing-work is the only fail --accept can pass.
+# whose <id>:<state> keys are not all in --accept (a check's acceptKeys, one per reason it warns; a refusal prints them
+# in brackets); competing-work is the only fail --accept can pass. States: upstream-drift overlap, behind, stale,
+# no-remote, no-base, partial; base-branch not-default, fork, renamed-default; head-branch default-branch, no-username,
+# no-fork; repo-cap excluded, at-cap; repo-policy one per rule; commit-rules the broken rule ids, partial;
+# competing-work its verdict, other-issues; working-tree and pr-language warn.
+# --template-file: only its lines that the repo's own templates have (read from GitHub) are exempt from the
+# description check; templateNote says how many, or that the read failed and none is.
+# The new PR is recorded for the pacing caps; recordWarning set: the PR is open, but record it with work release --pr.
 # --expect-title-sha256 and --expect-body-sha256 are the hashes draft show returned for the text the user approved; a
 # file changed since is refused. --head defaults to the checked-out branch in the repo origin points at (#2142); given,
 # it is <fork-owner>:<branch> (owner: you or the target repo's owner). The head must be the branch checked out in --dir

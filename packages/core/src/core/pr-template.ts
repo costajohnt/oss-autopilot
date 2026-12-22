@@ -35,11 +35,11 @@ export interface PRTemplate {
 }
 
 export interface PRTemplateResult {
-  /** The template a new PR starts from, or null when there is none or several to choose from. */
+  /** The template a new PR starts from, or null when none has the default name. */
   template: string | null;
   /** The file name of `template`. */
   source: string | null;
-  /** Every template with text. More than one with `template` null: the contributor picks one. */
+  /** Every template with text. Not empty with `template` null: the contributor picks one. */
   templates: PRTemplate[];
   /** Set when the read failed or saw only the default template: there may be others than those in `templates`. */
   error?: string;
@@ -89,11 +89,6 @@ async function fetchWithoutRepoScope(octokit: Octokit, owner: string, repo: stri
 /** The file GitHub fills a new PR with: `pull_request_template`, any casing and extension. */
 const DEFAULT_TEMPLATE = /(?:^|\/)pull_request_template(?:\.[^/.]+)?$/i;
 
-/** The default template: the only one, else the one with the default name. */
-function defaultTemplate(templates: readonly PRTemplate[]): PRTemplate | undefined {
-  return templates.length === 1 ? templates[0] : templates.find((t) => DEFAULT_TEMPLATE.test(t.source));
-}
-
 /**
  * Fetch a repository's PR templates. Rate limit and auth errors propagate to
  * the caller (consistent with project error strategy); any other failure comes
@@ -114,7 +109,8 @@ export async function fetchPRTemplate(octokit: Octokit, owner: string, repo: str
     .map((t) => ({ source: t.filename ?? 'PULL_REQUEST_TEMPLATE', template: t.body ?? '' }))
     .filter((t) => t.template.trim() !== '');
   debug(MODULE, `${owner}/${repo} has ${templates.length} PR template(s)`);
-  const found = defaultTemplate(templates);
+  // A lone template with another name comes from a folder: GitHub fills no new PR with it.
+  const found = templates.find((t) => DEFAULT_TEMPLATE.test(t.source));
   return { template: found?.template ?? null, source: found?.source ?? null, templates };
 }
 

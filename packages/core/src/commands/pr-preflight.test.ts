@@ -5,6 +5,7 @@
  * GitHub itself is mocked; nothing here reaches the network.
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { execFileSync } from 'node:child_process';
 import * as fs from 'node:fs';
 import * as os from 'node:os';
 import path from 'node:path';
@@ -69,7 +70,7 @@ function advanceUpstream(file: string): string {
 }
 
 function upstreamHead(): string {
-  return git(ctx.upstream, ['rev-parse', 'main']).trim();
+  return git(ctx.upstream, ['--git-dir=.', 'rev-parse', 'main']).trim();
 }
 
 function statusOf(data: PrPreflightOutput, id: string): string | undefined {
@@ -287,6 +288,89 @@ describe('runPrPreflight: upstream drift', () => {
     expect(data).toMatchObject({ base: 'trunk', behind: null, mergeBase: null });
     expect(summaryOf(data, 'upstream-drift')).toBe('upstream/trunk is not fetched locally; run again with --fetch');
     expect(summaryOf(data, 'base-branch')).toContain('now defaults to trunk but the clone records main');
+  });
+});
+
+describe('runPrPreflight: a limit that was hit is not a clean pass', () => {
+  it('warns about the changed files it did not compare with upstream', async () => {
+    // With a.txt, 501 changed files; the last by name is the one upstream touched too.
+    const names = Array.from({ length: 500 }, (_, i) => `f${String(i + 1).padStart(3, '0')}.txt`);
+    for (const name of names) fs.writeFileSync(path.join(ctx.clone, name), 'branch\n');
+    git(ctx.clone, ['add', '--all']);
+    git(ctx.clone, [...IDENTITY, 'commit', '-q', '-m', 'many files']);
+
+    const upToDate = await runPrPreflight({ dir: ctx.clone, fetch: true, local: false });
+    expect(statusOf(upToDate, 'upstream-drift')).toBe('pass');
+
+    advanceUpstream('f500.txt');
+    const data = await runPrPreflight({ dir: ctx.clone, fetch: true, local: false });
+    expect(data.checks[0]).toMatchObject({ status: 'warn', acceptKeys: ['upstream-drift:partial'] });
+    expect(summaryOf(data, 'upstream-drift')).toContain('1 of the files this branch changes were not compared');
+  });
+
+  it('warns about the older commits it did not check against the commit rules', async () => {
+    withRules(['conventional-commits'], true);
+    // The branch's first commit breaks the rule; 200 newer ones follow it.
+    const branch = 'refs/heads/fix/thing';
+    const commits = Array.from({ length: 200 }, (_, i) => {
+      const from = i === 0 ? `from ${branch}^0\n` : '';
+      return `commit ${branch}\ncommitter t <t@example.com> ${1_800_000_000 + i} +0000\ndata 6\nfix: x\n${from}\n`;
+    });
+    // eslint-disable-next-line sonarjs/no-os-command-from-path -- the shared git() helper has no stdin, which fast-import reads
+    execFileSync('git', ['-C', ctx.clone, 'fast-import', '--quiet'], { input: commits.join('') });
+
+    const data = await runPrPreflight({ dir: ctx.clone, fetch: false, local: true });
+
+    expect(data.ahead).toBe(201);
+    expect(statusOf(data, 'commit-rules')).toBe('warn');
+    expect(summaryOf(data, 'commit-rules')).toContain('1 older commit(s) on this branch were not checked');
+  });
+});
+
+/** Name a `core.fsmonitor` program in `configFile`; returns the marker it leaves behind when Git runs it. */
+function plantFsmonitor(configFile: string): string {
+  const marker = path.join(ctx.tmp, 'fsmonitor.ran');
+  const program = path.join(ctx.tmp, 'fsmonitor.sh');
+  fs.writeFileSync(program, `#!/bin/sh\ntouch '${marker}'\n`, { mode: 0o755 });
+  fs.appendFileSync(configFile, `[core]\n\tfsmonitor = ${program}\n`);
+  return marker;
+}
+
+describe('runPrPreflight: a directory whose own config names a program', () => {
+  it('refuses a directory laid out as a bare repository, without running it', async () => {
+    const dir = path.join(ctx.tmp, 'planted');
+    git(ctx.tmp, ['init', '-q', '--bare', '-b', 'main', dir]);
+    fs.writeFileSync(path.join(dir, 'a.txt'), 'a\n');
+    git(ctx.tmp, ['--git-dir', dir, '--work-tree', dir, 'add', '--', path.join(dir, 'a.txt')]);
+    fs.appendFileSync(path.join(dir, 'config'), `[core]\n\tbare = false\n\tworktree = ${dir}\n`);
+    const marker = plantFsmonitor(path.join(dir, 'config'));
+
+    await expect(runPrPreflight({ dir, fetch: false, local: true })).rejects.toThrow(/Not a git working tree/);
+    expect(fs.existsSync(marker)).toBe(false);
+  });
+
+  it('does not run the fsmonitor program of an ordinary clone', async () => {
+    const marker = plantFsmonitor(path.join(ctx.clone, '.git', 'config'));
+    const data = await runPrPreflight({ dir: ctx.clone, fetch: true, local: false });
+    expect(data.verdict).toBe('pass');
+    expect(fs.existsSync(marker)).toBe(false);
+  });
+
+  it('still works in a linked worktree, of a clone and of a bare repository', async () => {
+    const linked = path.join(ctx.tmp, 'linked');
+    git(ctx.clone, ['worktree', 'add', '-q', '-b', 'fix/linked', linked, 'fix/thing']);
+    expect(await runPrPreflight({ dir: linked, fetch: true, local: false })).toMatchObject({
+      verdict: 'pass',
+      dir: linked,
+      branch: 'fix/linked',
+    });
+
+    const ofBare = path.join(ctx.tmp, 'of-bare');
+    git(ctx.tmp, ['--git-dir', ctx.upstream, 'worktree', 'add', '-q', '-b', 'fix/bare', ofBare, 'main']);
+    expect(await runPrPreflight({ dir: ofBare, fetch: false, local: true })).toMatchObject({
+      dir: ofBare,
+      branch: 'fix/bare',
+    });
   });
 });
 

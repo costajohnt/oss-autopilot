@@ -204,7 +204,17 @@ export function compareUrlFor(target: RemoteOwnerRepo, prHead: string, prepBranc
   return `https://github.com/${target.owner}/${target.repo}/compare/${prHead}...${prepBranch}`;
 }
 
-/** Run `git -C <worktree> <args>` and return its stdout. Also the runner `cleanup` uses. */
+/**
+ * Before every command: the directory can be one a caller named and nobody vetted. One laid out as a bare
+ * repository is not taken as a repository (a linked worktree still is), and no repository's config names an
+ * fsmonitor program to run.
+ */
+const UNTRUSTED_DIR = ['-c', 'safe.bareRepository=explicit', '-c', 'core.fsmonitor=false'];
+
+/**
+ * Run `git -C <worktree> <args>` and return its stdout. Also the runner `cleanup` and `pr-preflight` use.
+ * To run in a bare repository, name it in `GIT_DIR` through `extraEnv`.
+ */
 export function git(
   worktree: string,
   args: string[],
@@ -212,7 +222,7 @@ export function git(
   extraEnv: Record<string, string> = {},
 ): string {
   const inherited = Object.entries(process.env).filter(([name]) => !GIT_REDIRECTS.has(name));
-  return execFileSync('git', ['-C', worktree, ...args], {
+  return execFileSync('git', [...UNTRUSTED_DIR, '-C', worktree, ...args], {
     encoding: 'utf8',
     timeout: timeoutMs,
     maxBuffer: GIT_MAX_BUFFER,
@@ -501,7 +511,9 @@ export async function runOvernightPushPrep(options: OvernightPushPrepOptions): P
       return notPushed('failed', entry, `${what} failed: ${errorMessage(err)}`, target, ref);
     }
     try {
-      git(source.repo, ['push', '--no-follow-tags', '--', pushUrl, `refs/heads/${entry.branch}:${ref}`]);
+      const refspec = `refs/heads/${entry.branch}:${ref}`;
+      // The private repo is bare, so it has to be named.
+      git(source.repo, ['push', '--no-follow-tags', '--', pushUrl, refspec], GIT_TIMEOUT_MS, { GIT_DIR: source.repo });
     } catch (err) {
       return isNonFastForward(err)
         ? skip(

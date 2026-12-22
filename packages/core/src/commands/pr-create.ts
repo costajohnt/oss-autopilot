@@ -10,17 +10,28 @@
  */
 
 import type { Octokit } from '@octokit/rest';
-import { errorMessage, getHttpStatusCode, getOctokit, requireGitHubToken, splitRepo } from '../core/index.js';
+import {
+  errorMessage,
+  fetchPRTemplate,
+  getHttpStatusCode,
+  getOctokit,
+  requireGitHubToken,
+  splitRepo,
+  type PRTemplateResult,
+} from '../core/index.js';
 import { ValidationError, assertAttended } from '../core/errors.js';
 import {
   ACCEPTABLE_FAIL,
+  runPreflightChecks,
   type PreflightCheck,
   type PreflightFacts,
   type PreflightVerdict,
 } from '../core/pr-preflight.js';
+import { quote } from '../core/repo-policy.js';
 import { parseRemoteOwner, type GitRemote } from './overnight-push-prep.js';
 import { runPreflightOnText, type PreflightRun } from './pr-preflight.js';
 import { BRANCH_NAME_PATTERN, validateMessage, validatePrBody } from './validation.js';
+import { runWorkRelease } from './work.js';
 
 export interface PrCreateOptions {
   /** Local clone or worktree whose checked-out branch is the PR's head; defaults to the current directory. */
@@ -36,7 +47,7 @@ export interface PrCreateOptions {
   head?: string;
   title: string;
   body: string;
-  /** The repo's PR template text; body lines copied from it are not a description. */
+  /** The PR template the body was written from. Its lines are exempt only where the repo's own templates have them too. */
   template?: string;
   draft: boolean;
   allowScriptMismatch?: boolean;
@@ -60,6 +71,8 @@ export interface PrCreatePlan {
   checks: PreflightCheck[];
   /** The `<id>:<state>` keys of the warn and fail checks the caller accepted. */
   accepted: string[];
+  /** What the given template exempted from the description check; null when none was given. */
+  templateNote: string | null;
 }
 
 export interface PrCreateOutput {
@@ -75,6 +88,10 @@ export interface PrCreateOutput {
   /** The `<id>:<state>` keys of the warn and fail checks the user accepted. */
   accepted: string[];
   checks: PreflightCheck[];
+  /** What the given template exempted from the description check; null when none was given. */
+  templateNote: string | null;
+  /** Set when the PR is open but was not fully recorded for the pacing caps. */
+  recordWarning?: string;
 }
 
 const HEAD_PATTERN = /^(?:([\w-]+):)?([^:]+)$/;
@@ -105,15 +122,49 @@ function blindSpots(facts: PreflightFacts): string[] {
   return spots;
 }
 
+/**
+ * The lines of the given template that the repo's own templates have, and a note saying what was used. The
+ * template is the caller's text, so a line only it has (a ticked attestation, say) exempts nothing.
+ */
+async function repoTemplateLines(octokit: Octokit, target: Repo, given: string | undefined) {
+  if (given === undefined) return { lines: null, note: null };
+  let found: PRTemplateResult;
+  try {
+    found = await fetchPRTemplate(octokit, target.owner, target.repo);
+  } catch (err) {
+    found = { template: null, source: null, templates: [], error: errorMessage(err) };
+  }
+  if (found.templates.length === 0) {
+    const why =
+      found.error === undefined
+        ? `${fullName(target)} has no template`
+        : `the repo's template could not be read (${found.error})`;
+    return { lines: null, note: `given, but ${why}: no line is exempt from the description check` };
+  }
+  const real = new Set(found.templates.flatMap((t) => t.template.split('\n')).map((line) => line.trim()));
+  const lines = given.split('\n').filter((line) => line.trim() !== '');
+  const exempt = lines.filter((line) => real.has(line.trim()));
+  // File names are the target repo's text: quoted, so one cannot read as part of the note.
+  const sources = found.templates.map((t) => JSON.stringify(quote(t.source))).join(', ');
+  const partial = found.error === undefined ? '' : `; ${found.error}`;
+  const note = `given; ${exempt.length} of its ${lines.length} line(s) are in ${sources} and exempt from the description check${partial}`;
+  return { note, lines: exempt.join('\n') };
+}
+
 /** The accepted `id:state` keys; throws naming every check that is neither passing nor accepted. */
-function gateChecks(checks: readonly PreflightCheck[], accept: ReadonlySet<string>): string[] {
+function gateChecks(
+  checks: readonly PreflightCheck[],
+  accept: ReadonlySet<string>,
+  templateNote: string | null,
+): string[] {
   const isAccepted = (c: PreflightCheck) => c.acceptKeys?.every((key) => accept.has(key)) === true;
   const open = checks.filter((c) => (c.status === 'fail' || c.status === 'warn') && !isAccepted(c));
   if (open.length > 0) {
     const keysOf = (c: PreflightCheck) => (c.acceptKeys ? ` [${c.acceptKeys.join(',')}]` : '');
     const listed = open.map((c) => `${c.id} (${c.status}): ${c.summary}${keysOf(c)}`).join('; ');
+    const template = templateNote === null ? '' : `. Template: ${templateNote}`;
     throw new ValidationError(
-      `Preflight did not pass, no PR was created: ${listed}. A warn, or a ${ACCEPTABLE_FAIL} fail, needs the user's agreement; then pass --accept with every key in brackets`,
+      `Preflight did not pass, no PR was created: ${listed}${template}. A warn, or a ${ACCEPTABLE_FAIL} fail, needs the user's agreement; then pass --accept with every key in brackets`,
     );
   }
   return checks.filter((c) => isAccepted(c)).flatMap((c) => c.acceptKeys ?? []);
@@ -198,13 +249,31 @@ interface CreateRequest {
 type PullRequest = Awaited<ReturnType<Octokit['pulls']['create']>>['data'];
 type OpenPullRequest = Awaited<ReturnType<Octokit['pulls']['list']>>['data'][number];
 
+/**
+ * Record the open PR for the pacing caps (#1911), as `work release --pr` does. Never throws: the PR exists, and the
+ * MCP server re-runs the whole call on a ConcurrencyError, which would open a second one. Returns the warning, if any.
+ */
+async function recordForPacing(prUrl: string): Promise<string | undefined> {
+  let cause: string | undefined;
+  try {
+    ({ gistSyncWarning: cause } = await runWorkRelease({ pr: prUrl }));
+  } catch (err) {
+    cause = errorMessage(err);
+  }
+  // The cause can say "re-run the command", so what to run and what not to comes first.
+  return cause === undefined
+    ? undefined
+    : `The PR is open, do not create it again. Recording it for the pacing caps did not finish; in a terminal, run: work release --pr ${prUrl} (cause: ${cause})`;
+}
+
 /** The created PR is from the checked repo at the checked commit; else say loudly that a PR exists and differs. */
-function assertOpenedAsChecked(data: PullRequest, request: CreateRequest): void {
+function assertOpenedAsChecked(data: PullRequest, request: CreateRequest, recordWarning: string | undefined): void {
   const from = data.head.repo?.full_name ?? 'an unknown repo';
   if (data.head.sha === request.sha && isSameName(from, fullName(request.source))) return;
+  const unrecorded = recordWarning === undefined ? '' : `. ${recordWarning}`;
   throw new Error(
     `PR #${data.number} was created at ${data.html_url}, but GitHub opened it from ${from} at ${data.head.sha.slice(0, 7)}, ` +
-      `not the checked ${fullName(request.source)} at ${request.sha.slice(0, 7)}. The PR exists: check it now and close it if it is wrong`,
+      `not the checked ${fullName(request.source)} at ${request.sha.slice(0, 7)}. The PR exists: check it now and close it if it is wrong${unrecorded}`,
   );
 }
 
@@ -244,7 +313,10 @@ async function existingPr(octokit: Octokit, request: CreateRequest, createError:
   return { prUrl: found.html_url, number: found.number, draft: found.draft === true, alreadyExisted: true };
 }
 
-/** Open the PR, or find it when the call failed after GitHub made it (already exists, timeout, 5xx). */
+/**
+ * Open the PR, or find it when the call failed after GitHub made it (already exists, timeout, 5xx). Either way it is
+ * recorded for the pacing caps, also when it then turns out not to be the PR that was checked.
+ */
 async function createOrFind(octokit: Octokit, request: CreateRequest) {
   assertAttended('create a pull request');
   const { target, source, title, body, head, base, draft } = request;
@@ -253,10 +325,18 @@ async function createOrFind(octokit: Octokit, request: CreateRequest) {
   try {
     ({ data } = await octokit.pulls.create({ ...target, ...crossRepo, title, body, head, base, draft }));
   } catch (err) {
-    return existingPr(octokit, request, err);
+    const found = await existingPr(octokit, request, err);
+    return { ...found, recordWarning: await recordForPacing(found.prUrl) };
   }
-  assertOpenedAsChecked(data, request);
-  return { prUrl: data.html_url, number: data.number, draft: data.draft === true, alreadyExisted: false };
+  const recordWarning = await recordForPacing(data.html_url);
+  assertOpenedAsChecked(data, request, recordWarning);
+  return {
+    recordWarning,
+    prUrl: data.html_url,
+    number: data.number,
+    draft: data.draft === true,
+    alreadyExisted: false,
+  };
 }
 
 /** The trimmed title and the head's owner and branch (null when no head was given); throws on what can be refused before any read. */
@@ -301,12 +381,15 @@ async function prepare(options: PrCreateOptions) {
   const octokit = getOctokit(requireGitHubToken());
   const run = await runPreflightOnText(
     { ...options, fetch: true, local: false },
-    { prTitle: title, prBody: options.body, prTemplate: options.template ?? null },
+    { prTitle: title, prBody: options.body, prTemplate: null },
   );
   const { repo, base, head: from, sha } = checkedTarget(run, options, given);
-  const accepted = gateChecks(run.output.checks, new Set(options.accept));
-
   const target = splitRepo(repo);
+  const template = await repoTemplateLines(octokit, target, options.template);
+  // The run names the target repo, so its template comes after; the checks are pure, so they are judged again with it.
+  const result = runPreflightChecks({ ...run.facts, prTemplate: template.lines });
+  const accepted = gateChecks(result.checks, new Set(options.accept), template.note);
+
   const { login } = run.facts;
   const source = headRepo(from, target, login, run.remotes);
   const head = `${source.owner}:${from.headBranch}`;
@@ -317,7 +400,7 @@ async function prepare(options: PrCreateOptions) {
   await assertForkOf(octokit, source, target);
   await assertPushed(octokit, source, from.headBranch, sha);
   const request = { body: options.body, draft: options.draft, target, source, login, title, head, base, sha };
-  return { octokit, request, accepted, repo, pin, output: run.output };
+  return { octokit, request, accepted, repo, pin, templateNote: template.note, output: { ...run.output, ...result } };
 }
 
 /**
@@ -326,7 +409,7 @@ async function prepare(options: PrCreateOptions) {
  * accepted key no current check needs: it would accept a state that may only come up after the user approved.
  */
 export async function planPrCreate(options: PrCreateOptions): Promise<PrCreatePlan> {
-  const { request, accepted, repo, pin, output } = await prepare(options);
+  const { request, accepted, repo, pin, templateNote, output } = await prepare(options);
   const unused = (options.accept ?? []).filter((key) => !accepted.includes(key));
   if (unused.length > 0) {
     throw new ValidationError(
@@ -334,15 +417,15 @@ export async function planPrCreate(options: PrCreateOptions): Promise<PrCreatePl
     );
   }
   const { dir, issueUrl, checks } = output;
-  return { dir, repo, pin, issueUrl, checks, accepted, base: request.base, head: request.head };
+  return { dir, repo, pin, issueUrl, checks, accepted, templateNote, base: request.base, head: request.head };
 }
 
 /** Check the staged PR and the pushed commit, then open the PR with exactly the checked title, body and draft value. */
 export async function runPrCreate(options: PrCreateOptions): Promise<PrCreateOutput> {
-  const { octokit, request, accepted, repo, output } = await prepare(options);
+  const { octokit, request, accepted, repo, templateNote, output } = await prepare(options);
   const created = await createOrFind(octokit, request);
   const { verdict, checks } = output;
-  return { ...created, verdict, checks, repo, accepted, head: request.head, base: request.base };
+  return { ...created, verdict, checks, repo, accepted, templateNote, head: request.head, base: request.base };
 }
 
 /** Text mode: the new PR, then every check that did not pass, the skipped ones included (#2130). */
@@ -352,4 +435,6 @@ export function printPrCreate(data: PrCreateOutput): void {
   for (const check of data.checks) {
     if (check.status !== 'pass') console.log(`  [${check.status}] ${check.id}: ${check.summary}`);
   }
+  if (data.templateNote !== null) console.log(`  Template: ${data.templateNote}`);
+  if (data.recordWarning !== undefined) console.log(`  Warning: ${data.recordWarning}`);
 }

@@ -121,7 +121,7 @@ const configKeySchema = KNOWN_CONFIG_KEYS.length > 0 ? z.enum(KNOWN_CONFIG_KEYS 
 const acceptedKeySchema = z
   .string()
   .regex(/^[a-z-]+:[a-z-]+$/, 'Must be <id>:<state>, e.g. competing-work:at-risk')
-  .describe('The check key as a refusal prints it in brackets, e.g. repo-cap:warn');
+  .describe('The check key as a refusal prints it in brackets, e.g. repo-cap:at-cap');
 
 /** Text an approval form shows on a line of its own: a line break could add a line that looks like the form's (#2145). */
 const singleLineSchema = z
@@ -331,6 +331,10 @@ async function prCreateForm(options: PrCreateOptions): Promise<Preview> {
   const degradedCause = await ensureGistInit();
   await reloadExternalState();
   const plan = await runBody(() => planPrCreate(options));
+  // Git's resolved path, not the argument: a symlink can lead to a directory whose name has a line break.
+  if (!singleLineSchema.safeParse(plan.dir).success) {
+    throw new Error(`The checkout is at ${JSON.stringify(plan.dir)}. Must be a single line`);
+  }
   // The caps and the policy come from local state: say when that may be old or incomplete.
   const staleness = getStateManager().getStateStaleness();
   const warnings = [
@@ -344,6 +348,7 @@ async function prCreateForm(options: PrCreateOptions): Promise<Preview> {
     `Issue: ${plan.issueUrl ?? 'none'}`,
     'Checks:',
     ...plan.checks.map((c) => `  [${statusLabel(c.status)}] ${c.id}: ${c.summary.replaceAll(/\s+/g, ' ')}`),
+    `Template: ${plan.templateNote?.replaceAll(/\s+/g, ' ') ?? 'none given'}`,
     ...warnings.map((warning) => `Warning: ${warning.replaceAll(/\s+/g, ' ')}`),
     '',
     framed('title', options.title),
@@ -857,7 +862,9 @@ export function registerTools(server: McpServer): void {
         template: z
           .string()
           .optional()
-          .describe("The repo's PR template; body lines copied from it are not a description"),
+          .describe(
+            "The repo's PR template the body was written from; its lines are not a description. Only lines the repo's own templates have count, and the form says how many did",
+          ),
         draft: z.boolean().optional().describe('Open the PR as a draft, which may keep a WIP title'),
         accept: z
           .array(acceptedKeySchema)

@@ -109,7 +109,8 @@ const PLAN = {
   head: 'me:fix',
   pin: 'me:fix@abc123',
   issueUrl: ISSUE,
-  accepted: ['repo-cap:warn'],
+  accepted: ['repo-cap:at-cap'],
+  templateNote: null as string | null,
   checks: [
     { id: 'repo-cap', status: 'warn', summary: 'owner/repo has 2 open PR(s), at the cap of 2' },
     { id: 'commit-rules', status: 'skipped', summary: 'no commit rules recorded for this repo' },
@@ -419,7 +420,7 @@ describe('user approval before a GitHub write (#1936)', () => {
         title: 'fix: handle empty input',
         body: 'Fixes #1.',
         draft: true,
-        accept: ['repo-cap:warn'],
+        accept: ['repo-cap:at-cap'],
       },
       run: mockRunPrCreate,
       pin: PLAN.pin,
@@ -790,6 +791,27 @@ describe('the pr-create form comes from the checks, not from the caller (#2145)'
       expect(asked).toEqual([]);
     }
     expect(mockPlanPrCreate).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ['a line break', '/work/wt\nIssue: none', 'Must be a single line'],
+    ['a carriage return', '/work/wt\r\nIssue: none', 'Must be a single line'],
+    ['a control character', '/work/\u{1B}[2Kwt', 'invisible formatting characters (first: U+001B)'],
+  ])('refuses a checkout path that resolves to one with %s', async (_label, dir, message) => {
+    mockPlanPrCreate.mockResolvedValue({ ...PLAN, dir });
+    const { asked, result } = await create({});
+    expect(result.isError).toBe(true);
+    expect(text(result)).toContain(message);
+    expect(asked).toEqual([]);
+    expect(mockRunPrCreate).not.toHaveBeenCalled();
+  });
+
+  it('says whether a template was used, on one line', async () => {
+    const without = await create({});
+    expect(without.asked[0].message).toContain('\nTemplate: none given\n');
+    mockPlanPrCreate.mockResolvedValue({ ...PLAN, templateNote: 'given; 2 of its 3 line(s) are in a\nb.md' });
+    const { asked } = await create({ template: '## Summary' });
+    expect(asked[0].message).toContain('\nTemplate: given; 2 of its 3 line(s) are in a b.md\n');
   });
 
   it('says when the caps and policy come from state that could not be refreshed', async () => {

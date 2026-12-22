@@ -507,7 +507,7 @@ If a template is returned (`data.template` is non-null), the template body is th
    - Otherwise, prepend a `## Summary` block at the very top with your summary text, leaving the template intact below.
 4. **If the template has a testing heading** (e.g. `## Testing`, `## How was this tested?`), fill it in one line. Otherwise add nothing: do not append a `## Test plan` block the template does not ask for. Leave any test-related checklist items in the template untouched. Exception: when a maintainer asked for a story, demo page or manual repro, the testing section gives step-by-step instructions for using it (where to open it, what to do, what you should see), not only the automated test commands (#2101).
 
-If `data.template` is null and `data.templates` has entries, the repo has several templates and no default: pick the one whose `source` matches the change (bug fix, feature, docs), ask the user when none clearly does, and treat its `template` as the template everywhere below.
+If `data.template` is null and `data.templates` has entries, the repo has one or more templates and none is the default: pick the one whose `source` matches the change (bug fix, feature, docs), ask the user when none clearly does, and treat its `template` as the template everywhere below.
 
 If `data.templates` is empty and there is no `data.error`, the repo has no template: use the default format below. If `data.template` is set together with `data.error`, use it and tell the user, with the error, that the repo may have others. If the command fails, or `data.error` is set with no template, the repo may have one nobody has seen: tell the user so with the error, and ask "Retry" / "Continue without a template" / "Stop here" before using the default format.
 
@@ -553,7 +553,7 @@ Leave out `--template-file "<pr-template-path>"` when the repo has no template.
 
 **`warn`:** show the `summary` of every `warn` entry and continue only if the user agrees. A `competing-work` warn that says "the body also closes" lists issues nothing has checked: check each one with the `verify-issue` command and show the user the verdicts before asking. A `repo-policy` warn names the action each rule needs (put the disclosure line from `details.disclosureText` in the staged body; with no recorded line, write a disclosure that meets the rule quoted in `details.sources` and offer to record it with the `policy set` command the summary names; get assigned first; for a maintainer-label gate, check the issue's labels in `details.issueLabels` against the rule in `details.sources`: preflight passes it only when the issue carries the exact label the user recorded, so with none recorded ask the user which label is the gate and offer the `policy set --gate-label` command the summary names, and never treat a label that only looks like acceptance as the gate; sign the CLA; or record the policy). Do it before continuing: after editing the staged body, show the user the change and re-run this step. Use AskUserQuestion: "Open the PR anyway?"
 
-1. "Continue": add every key in the `acceptKeys` of every `warn` entry to the keys the user accepted (step 6 passes them with `--accept`), exactly as printed, for example `competing-work:at-risk`, `repo-cap:warn`, or one per rule for `repo-policy` (`repo-policy:cla`, `repo-policy:claim-first`). Then continue to "3. Show PR Summary".
+1. "Continue": add every key in the `acceptKeys` of every `warn` entry to the keys the user accepted (step 6 passes them with `--accept`), exactly as printed, for example `competing-work:at-risk`, `repo-cap:at-cap`, or several when a check has several reasons (`upstream-drift:overlap` and `upstream-drift:behind`, `repo-policy:cla` and `repo-policy:claim-first`). Then continue to "3. Show PR Summary".
 2. "Stop here": Report: "Branch `{branchName}` stays local." Return to the core router. Do NOT push or create a PR.
 3. Only when `upstream-drift` warns with `details.overlapCount` above 0 (upstream commits since the branch point that touch the same files, so the same fix may have merged; list them): "Re-vet the issue": run the issue-scout vet again on `{issueContext.url}`. If the vet returns "already fixed" / "closed", handle as "Abandon this branch" above; otherwise re-prompt.
 4. Only when `upstream-drift` warns: "Rebase first": `git rebase "{data.remote}/{data.base}"`, then re-run this step. On conflicts, `git rebase --abort` and re-prompt.
@@ -634,9 +634,9 @@ Options:
 
 `pr-create` fetches the target branch and runs the preflight checks of "2. Preflight Gate" again on the staged files, with the title and body always checked. It creates nothing when a GitHub read fails, when a check fails, when a check warns and its keys are not all accepted, when the title or body file is not the text the hashes name, or when the pushed branch is not the commit it checked. Otherwise it opens the PR with exactly the title, body and draft value it checked. Never create the PR any other way.
 
-- Leave out `--template-file "<pr-template-path>"` when the repo has no template, and the issue URL when there is no issue, as in step 2.
+- Leave out `--template-file "<pr-template-path>"` when the repo has no template, and the issue URL when there is no issue, as in step 2. `pr-create` reads the repo's templates itself and exempts only the lines of the file that they have, so a body that passed step 2 can fail `pr-description` here: the error's `Template:` part says why.
 - `<title-sha256>` and `<body-sha256>` are the hashes `draft show` returned in step 3 for the text the user saw. Never compute one another way.
-- Add `--accept "<key>,<key>"` with every key the user agreed to in step 2: the `acceptKeys` of each `warn` they continued past, and of `competing-work` when they chose "Open anyway". A key covers only the state it names: when the check now reports another state, or `repo-policy` asks for something new, `pr-create` refuses and prints the keys in brackets. `competing-work` is the only `fail` that `--accept` can pass. Never add a key the user did not agree to.
+- Add `--accept "<key>,<key>"` with every key the user agreed to in step 2: the `acceptKeys` of each `warn` they continued past, and of `competing-work` when they chose "Open anyway". A key covers only the state it names: when the check now reports another state or one more, `pr-create` refuses and prints the keys in brackets. `competing-work` is the only `fail` that `--accept` can pass. Never add a key the user did not agree to.
 - Add `--allow-script-mismatch` when step 2 needed it.
 
 **If user chose "Create as ready for review":**
@@ -654,7 +654,7 @@ node "${CLAUDE_PLUGIN_ROOT}/packages/core/dist/cli.bundle.cjs" pr-create "{issue
 - `prUrl` — `data.prUrl`
 - `baseBranch` — `data.base`
 
-Name every `data.checks` entry that is `skipped`, with its `summary`, next to the PR link.
+Name every `data.checks` entry that is `skipped`, with its `summary`, next to the PR link. When `data.recordWarning` is set, show it: the PR is open, so never run `pr-create` again; the `work release --pr` command below records it.
 
 If created as ready:
 > "PR #{prNumber} created and ready for review: {prUrl}"
@@ -664,7 +664,7 @@ If created as draft:
 
 **Start the background CI watch** for the new PR, ready or draft, as in "After Each Action" (`commands/oss.md`). Do not wait for it: continue with Steps 9 and 10.
 
-**Release the implementation claim (#1856) and record the new PR (#1911).** The issue now has a linked PR, which keeps search and vet away from it on its own. `--pr` records the PR for the user's pacing caps; with no issue, run `work release --pr "{prUrl}" --json`:
+**Release the implementation claim (#1856) and record the new PR (#1911).** The issue now has a linked PR, which keeps search and vet away from it on its own. `--pr` records the PR for the user's pacing caps, which `pr-create` has already done unless it gave a `recordWarning` (a second record changes nothing); with no issue, run `work release --pr "{prUrl}" --json`:
 
 ```bash
 node "${CLAUDE_PLUGIN_ROOT}/packages/core/dist/cli.bundle.cjs" work release "{issueContext.url}" --pr "{prUrl}" --json

@@ -18,13 +18,21 @@ const mocks = vi.hoisted(() => ({
   search: vi.fn(),
   pullsCreate: vi.fn(),
   pullsList: vi.fn(),
+  recordNewPR: vi.fn(),
+  isGistMode: vi.fn(),
+  checkpoint: vi.fn(),
 }));
 
 vi.mock('../core/index.js', async () => {
   const actual = await vi.importActual<typeof import('../core/index.js')>('../core/index.js');
   return {
     ...actual,
-    getStateManager: () => ({ getState: mocks.getState }),
+    getStateManager: () => ({
+      getState: mocks.getState,
+      recordNewPR: mocks.recordNewPR,
+      isGistMode: mocks.isGistMode,
+      checkpoint: mocks.checkpoint,
+    }),
     getGitHubTokenAsync: mocks.token,
     requireGitHubToken: () => 'token',
     getOctokit: () => ({
@@ -42,7 +50,8 @@ vi.mock('../core/prose-script.js', async () => {
   return { ...actual, readRepoScripts: () => Promise.resolve({ scripts: ['Latin'], isDefault: false }) };
 });
 
-import { UNATTENDED_ENV } from '../core/errors.js';
+import { ConcurrencyError, UNATTENDED_ENV } from '../core/errors.js';
+import { StateManager } from '../core/state.js';
 import { PrCreateOutputSchema } from '../formatters/json.js';
 import { git } from './overnight-push-prep.js';
 import { planPrCreate, printPrCreate, runPrCreate, type PrCreateOptions } from './pr-create.js';
@@ -123,7 +132,7 @@ function setUpClone(): void {
   git(clone, ['remote', 'set-head', 'upstream', 'main']);
   git(clone, ['checkout', '-q', '-b', 'fix/thing', 'upstream/main']);
   commitFile(clone, 'a fixed\n');
-  ctx.upstreamHead = git(upstream, ['rev-parse', 'main']).trim();
+  ctx.upstreamHead = git(clone, ['rev-parse', 'upstream/main']).trim();
   ctx.localHead = git(clone, ['rev-parse', 'HEAD']).trim();
   ctx.pushedHead = ctx.localHead;
 }
@@ -155,6 +164,8 @@ function withPolicy(overrides: Record<string, unknown>, rest: Record<string, unk
 
 beforeEach(() => {
   vi.clearAllMocks();
+  mocks.recordNewPR.mockReset();
+  mocks.isGistMode.mockReset().mockReturnValue(false);
   setUpClone();
   mocks.token.mockResolvedValue('token');
   withState();
@@ -253,7 +264,7 @@ describe('runPrCreate (#2085)', () => {
     await expect(runPrCreate(options({ accept: ['competing-work'] }))).rejects.toThrow(/competing-work \(warn\)/);
     expect(mocks.pullsCreate).not.toHaveBeenCalled();
 
-    const data = await runPrCreate(options({ accept: ['competing-work:own-open-pr', 'repo-cap:warn'] }));
+    const data = await runPrCreate(options({ accept: ['competing-work:own-open-pr', 'repo-cap:at-cap'] }));
     expect(data.accepted).toEqual(['competing-work:own-open-pr']);
     expect(mocks.pullsCreate).toHaveBeenCalledTimes(1);
   });
@@ -282,7 +293,7 @@ describe('runPrCreate (#2085)', () => {
       mergedPRs: [{ url: 'https://github.com/up/proj/pull/1' }],
     });
     // The head-branch warn about the same setting is accepted, so only the blind cap is left to block.
-    const accept = ['repo-cap:skipped', 'head-branch:warn'];
+    const accept = ['repo-cap:skipped', 'head-branch:no-username'];
     await expect(runPrCreate(options({ accept, head: 'fix/thing' }))).rejects.toThrow(
       /No PR was created: githubUsername is not configured, so the open-PR cap was not checked/,
     );
@@ -393,6 +404,7 @@ describe('runPrCreate: the head and the create call (#2085)', () => {
       state: 'open',
     });
     expect(data).toMatchObject({ prUrl: 'https://github.com/up/proj/pull/11', number: 11, alreadyExisted: true });
+    expect(mocks.recordNewPR).toHaveBeenCalledWith(data.prUrl, expect.any(Number));
   });
 
   it.each([
@@ -474,7 +486,8 @@ describe('runPrCreate: the head and the create call (#2085)', () => {
       draft: true,
       alreadyExisted: false,
       verdict: 'warn',
-      accepted: ['upstream-drift'],
+      accepted: ['upstream-drift:behind'],
+      templateNote: 'given; 1 of its 1 line(s) are in a.md',
       checks: [
         { id: 'upstream-drift', status: 'warn', summary: '3 behind' },
         { id: 'pr-description', status: 'pass', summary: 'ready' },
@@ -485,6 +498,7 @@ describe('runPrCreate: the head and the create call (#2085)', () => {
       'Draft PR #12 created: https://github.com/up/proj/pull/12',
       '  [warn] upstream-drift: 3 behind',
       '  [skipped] competing-work: no issue given',
+      '  Template: given; 1 of its 1 line(s) are in a.md',
     ]);
   });
 
@@ -527,16 +541,20 @@ describe('runPrCreate: the gates on a PR with no issue given (#2130)', () => {
     expect(mocks.graphql).not.toHaveBeenCalled();
   });
 
-  it.each(['Fixes #7', 'fixes up/proj#7', 'Closes https://github.com/Up/Proj/issues/7'])(
-    'checks the issue the body closes for competing work: %s',
-    async (ref) => {
-      mocks.graphql.mockResolvedValue(issueResponse('rival'));
-      await expect(runPrCreate(options({ issue: undefined, body: `Handles blank input.\n\n${ref}` }))).rejects.toThrow(
-        /competing-work \(fail\): taken/,
-      );
-      expect(mocks.pullsCreate).not.toHaveBeenCalled();
-    },
-  );
+  it.each([
+    'Fixes #7',
+    'fixes up/proj#7',
+    'Closes https://github.com/Up/Proj/issues/7',
+    'Fixes GH-7',
+    `Fixes [#7](${ISSUE_URL})`,
+    `Fixes [up/proj#7](${ISSUE_URL})`,
+  ])('checks the issue the body closes for competing work: %s', async (ref) => {
+    mocks.graphql.mockResolvedValue(issueResponse('rival'));
+    await expect(runPrCreate(options({ issue: undefined, body: `Handles blank input.\n\n${ref}` }))).rejects.toThrow(
+      /competing-work \(fail\): taken/,
+    );
+    expect(mocks.pullsCreate).not.toHaveBeenCalled();
+  });
 
   it('asks about every other issue the body closes, given an issue or not', async () => {
     const body = 'Handles blank input.\n\nFixes #7, fixes #8, closes other/x#3. Fixes #7.';
@@ -576,6 +594,127 @@ describe('runPrCreate: the gates on a PR with no issue given (#2130)', () => {
     const data = await runPrCreate(options({ accept: [...accept, 'repo-policy:claim-first'] }));
     expect(data.accepted).toEqual(['repo-policy:claim-first', 'repo-policy:cla']);
     expect(mocks.pullsCreate).toHaveBeenCalledTimes(2);
+  });
+});
+
+describe('runPrCreate: the new PR counts toward the pacing cap at once (#1911)', () => {
+  it('a second PR past the cap is deferred without a daily run in between', async () => {
+    const sm = new StateManager(true);
+    sm.updateConfig({ githubUsername: 'me', maxNewPrsPerDay: 1 });
+    const mergedPRs = [{ url: 'https://github.com/up/proj/pull/1' }];
+    mocks.getState.mockImplementation(() => ({ ...sm.getState(), mergedPRs }));
+    mocks.recordNewPR.mockImplementation((url: string) => sm.recordNewPR(url));
+
+    const { recordWarning } = await runPrCreate(options());
+    expect(recordWarning).toBeUndefined();
+    await expect(runPrCreate(options())).rejects.toThrow(/pacing \(fail\): deferred: 1 new PRs/);
+    expect(mocks.pullsCreate).toHaveBeenCalledTimes(1);
+  });
+
+  it('a state conflict after the create is a warning: thrown, the MCP wrapper would run the create again', async () => {
+    mocks.recordNewPR.mockImplementation(() => {
+      throw new ConcurrencyError(1, 2);
+    });
+    const data = await runPrCreate(options());
+
+    expect(data).toMatchObject({ number: 12, alreadyExisted: false });
+    expect(data.recordWarning).toMatch(
+      /^The PR is open, do not create it again\..*work release --pr https:\/\/github.com\/up\/proj\/pull\/12 \(cause: /,
+    );
+    expect(PrCreateOutputSchema.parse(data).recordWarning).toBe(data.recordWarning);
+    expect(mocks.pullsCreate).toHaveBeenCalledTimes(1);
+
+    const log = vi.spyOn(console, 'log').mockImplementation(() => {});
+    printPrCreate(data);
+    expect(log).toHaveBeenCalledWith(`  Warning: ${data.recordWarning}`);
+    log.mockRestore();
+  });
+
+  it('a record that did not reach the Gist gives the same warning, not only the advice to re-run', async () => {
+    mocks.isGistMode.mockReturnValue(true);
+    mocks.checkpoint.mockResolvedValue(false);
+    const { recordWarning } = await runPrCreate(options());
+    expect(recordWarning).toMatch(/^The PR is open, do not create it again\..*\(cause: Gist checkpoint push failed/);
+  });
+
+  it('a PR GitHub opened from another commit is counted too, and a failed record is in the error', async () => {
+    const opened = { html_url: 'https://github.com/up/proj/pull/12', number: 12, draft: false };
+    const head = { sha: 'e'.repeat(40), repo: { full_name: 'me/proj-fork' } };
+    mocks.pullsCreate.mockResolvedValue({ data: { ...opened, head } });
+    await expect(runPrCreate(options())).rejects.toThrow(/close it if it is wrong$/);
+    expect(mocks.recordNewPR).toHaveBeenCalledWith(opened.html_url, expect.any(Number));
+
+    mocks.recordNewPR.mockImplementation(() => {
+      throw new ConcurrencyError(1, 2);
+    });
+    await expect(runPrCreate(options())).rejects.toThrow(/close it if it is wrong\. The PR is open, do not create it/);
+  });
+
+  it('planning records nothing', async () => {
+    await planPrCreate(options());
+    expect(mocks.recordNewPR).not.toHaveBeenCalled();
+  });
+});
+
+/** GitHub answers the template query with `reply` and every other one with the issue. */
+function withRepoTemplates(reply: () => Promise<unknown>): void {
+  mocks.graphql.mockImplementation((query: string) =>
+    query.includes('pullRequestTemplates') ? reply() : Promise.resolve(issueResponse(null)),
+  );
+}
+
+function templates(...nodes: Array<[filename: string, body: string]>): void {
+  const pullRequestTemplates = nodes.map(([filename, body]) => ({ filename, body }));
+  withRepoTemplates(() => Promise.resolve({ repository: { pullRequestTemplates } }));
+}
+
+describe("runPrCreate: only the repo's own template exempts a body line", () => {
+  const TICKED = '- [x] I tested this change locally';
+  const body = `The parser now returns an empty list for blank input.\n\n${TICKED}\n\nFixes #7`;
+
+  it('a ticked attestation only the supplied template has is refused', async () => {
+    templates(['PULL_REQUEST_TEMPLATE.md', TEMPLATE]);
+    const template = `${TEMPLATE}\n${TICKED}\n`;
+    await expect(runPrCreate(options({ body, template }))).rejects.toThrow(
+      /pr-description \(fail\): ticked attestation.*Template: given; 4 of its 5 line\(s\) are in "PULL_REQUEST_TEMPLATE.md"/,
+    );
+    expect(mocks.pullsCreate).not.toHaveBeenCalled();
+  });
+
+  it("a box one of the repo's own templates ships ticked passes, and the plan and the result say so", async () => {
+    templates(['bug.md', 'Bug\n'], ['feature.md', `Feature\r\n${TICKED}\r\n`]);
+    const template = `Feature\n${TICKED}\n`;
+    const templateNote =
+      'given; 2 of its 2 line(s) are in "bug.md", "feature.md" and exempt from the description check';
+    expect(await planPrCreate(options({ body, template }))).toMatchObject({ templateNote });
+    const data = await runPrCreate(options({ body, template }));
+    expect(data).toMatchObject({ templateNote, verdict: 'pass' });
+    expect(PrCreateOutputSchema.parse(data).templateNote).toBe(templateNote);
+  });
+
+  it.each([
+    ['fails', () => Promise.reject(new Error('Server Error')), /could not be read \(Server Error\)/],
+    [
+      'is rate limited',
+      () => Promise.reject(Object.assign(new Error('slow down'), { status: 429 })),
+      /could not be read \(slow down\)/,
+    ],
+    ['finds none', () => Promise.resolve({ repository: { pullRequestTemplates: [] } }), /up\/proj has no template/],
+  ])('exempts nothing and says why when the read %s', async (_label, reply, why) => {
+    withRepoTemplates(reply);
+    const template = `${TICKED}\n`;
+    await expect(runPrCreate(options({ body, template }))).rejects.toThrow(/ticked attestation/);
+    await expect(runPrCreate(options({ body, template }))).rejects.toThrow(why);
+
+    const data = await runPrCreate(options({ template }));
+    expect(data.templateNote).toMatch(why);
+    expect(data.templateNote).toContain('no line is exempt from the description check');
+  });
+
+  it('reads no template when none is given', async () => {
+    const data = await runPrCreate(options());
+    expect(data.templateNote).toBeNull();
+    expect(mocks.graphql).not.toHaveBeenCalledWith(expect.stringContaining('pullRequestTemplates'), expect.anything());
   });
 });
 
@@ -702,7 +841,7 @@ describe('runPrCreate: the default head is the repo origin names (#2142)', () =>
       }),
     );
     // Without a fork of the user's own, the head-branch check asks first.
-    await runPrCreate(options({ head: undefined, accept: ['head-branch:warn'] }));
+    await runPrCreate(options({ head: undefined, accept: ['head-branch:no-fork'] }));
     expect(mocks.getBranch).toHaveBeenCalledWith({ owner: 'up', repo: 'proj-fork', branch: 'fix/thing' });
     expect(mocks.pullsCreate).toHaveBeenCalledWith(
       expect.objectContaining({ head: 'up:fix/thing', head_repo: 'up/proj-fork' }),

@@ -988,6 +988,8 @@ export const PrCreateOutputSchema = z.object({
   verdict: z.enum(['pass', 'warn', 'fail']),
   accepted: z.array(z.string()),
   checks: z.array(PrPreflightCheckSchema),
+  templateNote: z.string().nullable(),
+  recordWarning: z.string().optional(),
 });
 
 const ForkOwnBranchSchema = z.object({ name: z.string(), prStates: z.array(z.string()) });

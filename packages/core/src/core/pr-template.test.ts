@@ -25,8 +25,17 @@ describe('fetchPRTemplate (#2133)', () => {
     });
   });
 
-  it.each(['PULL_REQUEST_TEMPLATE.md', 'pull_request_template', 'docs/PULL_REQUEST_TEMPLATE.txt', 'feature.md'])(
-    'returns the only template whatever its name or casing: %s',
+  it('does not take the only template as the default when it has another name', async () => {
+    const result = await fetchFrom(withTemplates([{ filename: 'feature.md', body: 'feature' }]));
+    expect(result).toEqual({
+      template: null,
+      source: null,
+      templates: [{ source: 'feature.md', template: 'feature' }],
+    });
+  });
+
+  it.each(['PULL_REQUEST_TEMPLATE.md', 'pull_request_template', 'docs/PULL_REQUEST_TEMPLATE.txt'])(
+    'returns the only template under any casing or extension of the default name: %s',
     async (filename) => {
       const result = await fetchFrom(withTemplates([{ filename, body: '## Summary\n' }]));
       expect(result).toEqual({

@@ -99,16 +99,24 @@ export interface PrPreflightOutput {
 
 type DriftFacts = Pick<
   PreflightFacts,
-  'remoteRefSha' | 'behind' | 'ahead' | 'mergeBase' | 'overlappingCommits' | 'branchCommits' | 'fetchError'
+  | 'remoteRefSha'
+  | 'behind'
+  | 'ahead'
+  | 'mergeBase'
+  | 'overlappingCommits'
+  | 'uncomparedFiles'
+  | 'branchCommits'
+  | 'uncheckedCommits'
+  | 'fetchError'
 >;
 
 type FetchMode = 'fetch' | 'no-fetch';
 
 const ISSUE_NUMBER = /^#?(\d+)$/;
 const MAX_OVERLAP_LINES = 20;
-// ponytail: a branch with more commits than this has only its newest 200 checked against the commit rules.
+// ponytail: a branch with more commits than this has only its newest 200 checked, and the commit-rules check warns.
 const MAX_BRANCH_COMMITS = 200;
-// ponytail: argv ceiling. A branch touching more files than this is checked on the first 500 only.
+// ponytail: argv ceiling. A branch touching more files than this is checked on the first 500, and the drift check warns.
 const MAX_PATHSPECS = 500;
 
 /** Output of a command that may legitimately fail (missing ref, unborn HEAD); null when it does. */
@@ -279,12 +287,20 @@ async function gatherNetworkFacts(
   };
 }
 
-/** `git log --oneline` lines for commits in `mergeBase..upstream` touching files changed in `mergeBase..HEAD`. */
-function overlappingCommits(dir: string, mergeBase: string, upstream: string): string[] {
+/**
+ * `git log --oneline` lines for commits in `mergeBase..upstream` touching files changed in `mergeBase..HEAD`,
+ * and how many of those files were past the limit.
+ */
+function overlapFacts(
+  dir: string,
+  mergeBase: string,
+  upstream: string,
+): Pick<PreflightFacts, 'overlappingCommits' | 'uncomparedFiles'> {
   const files = git(dir, ['diff', '--name-only', '-z', mergeBase, 'HEAD'])
     .split('\0')
     .filter((file) => file !== '');
-  if (files.length === 0) return [];
+  // With no upstream commit since the merge base there is nothing to compare a file with.
+  if (mergeBase === upstream || files.length === 0) return { overlappingCommits: [], uncomparedFiles: 0 };
   const range = `${mergeBase}..${upstream}`;
   const limit = `--max-count=${MAX_OVERLAP_LINES}`;
   const log = git(dir, [
@@ -296,22 +312,24 @@ function overlappingCommits(dir: string, mergeBase: string, upstream: string): s
     '--',
     ...files.slice(0, MAX_PATHSPECS),
   ]);
-  return log.split('\n').filter((line) => line !== '');
+  return {
+    overlappingCommits: log.split('\n').filter((line) => line !== ''),
+    uncomparedFiles: Math.max(0, files.length - MAX_PATHSPECS),
+  };
 }
 
-/** Full messages of the branch's own non-merge commits since `mergeBase`, newest first. */
-function branchCommits(dir: string, mergeBase: string): string[] {
-  const log = git(dir, [
-    'log',
-    '--no-merges',
-    `--max-count=${MAX_BRANCH_COMMITS}`,
-    '--format=%B%x00',
-    `${mergeBase}..HEAD`,
-  ]);
-  return log
-    .split('\0')
-    .map((message) => message.trim())
-    .filter((message) => message !== '');
+/** Full messages of the branch's own non-merge commits since `mergeBase`, newest first, and how many were past the limit. */
+function commitFacts(dir: string, mergeBase: string): Pick<PreflightFacts, 'branchCommits' | 'uncheckedCommits'> {
+  const range = `${mergeBase}..HEAD`;
+  const log = git(dir, ['log', '--no-merges', `--max-count=${MAX_BRANCH_COMMITS}`, '--format=%B%x00', range]);
+  const total = Number(git(dir, ['rev-list', '--count', '--no-merges', range]));
+  return {
+    branchCommits: log
+      .split('\0')
+      .map((message) => message.trim())
+      .filter((message) => message !== ''),
+    uncheckedCommits: Math.max(0, total - MAX_BRANCH_COMMITS),
+  };
 }
 
 /**
@@ -334,7 +352,9 @@ function gatherDriftFacts(dir: string, remote: string | null, base: string | nul
     ahead: null,
     mergeBase: null,
     overlappingCommits: [],
+    uncomparedFiles: 0,
     branchCommits: null,
+    uncheckedCommits: 0,
   };
   if (!remote || !base) return { ...none, fetchError: null };
   const fetchError = mode === 'fetch' ? fetchBase(dir, remote, base) : null;
@@ -343,15 +363,9 @@ function gatherDriftFacts(dir: string, remote: string | null, base: string | nul
   if (!remoteRefSha || !counts) return { ...none, remoteRefSha, fetchError };
   const [behind, ahead] = counts.split(/\s+/).map(Number);
   const mergeBase = tryGit(dir, ['merge-base', remoteRefSha, 'HEAD']);
-  return {
-    remoteRefSha,
-    behind,
-    ahead,
-    mergeBase,
-    fetchError,
-    overlappingCommits: mergeBase ? overlappingCommits(dir, mergeBase, remoteRefSha) : [],
-    branchCommits: mergeBase ? branchCommits(dir, mergeBase) : null,
-  };
+  const measured = { ...none, remoteRefSha, behind, ahead, mergeBase, fetchError };
+  if (!mergeBase) return measured;
+  return { ...measured, ...overlapFacts(dir, mergeBase, remoteRefSha), ...commitFacts(dir, mergeBase) };
 }
 
 /**

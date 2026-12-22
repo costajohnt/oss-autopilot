@@ -225,11 +225,12 @@ export function stripNonProse(markdown: string): string {
 /**
  * GitHub's closing keyword (close, closes, closed, fix, fixes, fixed, resolve,
  * resolves, resolved; any case), an optional colon, then one ref: `#12`,
- * `owner/repo#12` or an issue URL. Each ref needs its own keyword, as on
- * GitHub, so `Fixes #1, #2` closes only #1.
+ * `GH-12`, `owner/repo#12` or an issue URL, also as the text of a Markdown
+ * link (`[#12](url)`). Each ref needs its own keyword, as on GitHub, so
+ * `Fixes #1, #2` closes only #1.
  */
 const CLOSING_REF_RE =
-  /\b(?:close[sd]?|fix(?:e[sd])?|resolve[sd]?)(?::\s*|\s+)(?:https?:\/\/github\.com\/([\w.-]+\/[\w.-]+)\/issues\/(\d+)|([\w.-]+\/[\w.-]+)?#(\d+))\b/gi;
+  /\b(?:close[sd]?|fix(?:e[sd])?|resolve[sd]?)(?::\s*|\s+)\[?(?:https?:\/\/github\.com\/([\w.-]+\/[\w.-]+)\/issues\/(\d+)|(?:([\w.-]+\/[\w.-]+)?#|gh-)(\d+))\b/gi;
 
 /** One closing reference: `repo` is the `owner/repo` the text names, null for a bare `#N`. */
 export interface ClosingRef {
