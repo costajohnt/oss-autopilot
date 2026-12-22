@@ -9,8 +9,8 @@
  *
  * `batchFetchPRDetails` collapses that into a handful of aliased GraphQL queries
  * (one per batch of {@link BATCH_SIZE} PRs) drawn from GitHub's SEPARATE GraphQL
- * point bucket (5000 points/hr; a multi-alias PR query costs ~1 point). Each PR's
- * data is mapped back into the same REST-equivalent shapes the shared
+ * point bucket (5000 points/hr; a 10-PR batch query measured 16 points). Each
+ * PR's data is mapped back into the same REST-equivalent shapes the shared
  * {@link PRSignals} pipeline consumes, so status determination is unchanged.
  *
  * Fallbacks (all route the affected PR back to the REST path):
@@ -36,7 +36,8 @@ import { sleep } from './concurrency.js';
 const MODULE = 'pr-graphql';
 
 /** PRs per aliased GraphQL query. GitHub recommends modest batch sizes; ~10 keeps
- *  each query cheap (~1 point) and well under node/complexity limits. */
+ *  each query cheap (a 10-PR batch measured 16 points) and well under
+ *  node/complexity limits. */
 export const BATCH_SIZE = 10;
 
 /** Connection page caps requested per PR. A PR exceeding any of these is sent to
@@ -49,12 +50,18 @@ export const THREAD_COMMENTS_CAP = 20;
  *  contexts than this is sent to REST so a failing check beyond the cap can't be
  *  silently dropped and mislabel the PR as passing. */
 export const CI_CONTEXTS_CAP = 100;
-/** Newest timeline events (commits, force-pushes, review requests, labels)
- *  requested per PR. Only the newest non-contributor event matters for the
- *  dormancy clock, and only the contributor's newest commit for whether
- *  feedback was addressed, so overflow is not routed to REST. A contributor
- *  commit past the cap leaves the feedback open, which is the safe side. */
+/** Newest timeline events (commits, review requests, labels) requested per
+ *  PR. Only the newest non-contributor event matters for the dormancy clock,
+ *  and only the contributor's newest commit for whether feedback was
+ *  addressed, so overflow is not routed to REST. A contributor commit past the
+ *  cap leaves the feedback open, which is the safe side. Force-pushes are not
+ *  in this window: a busy branch would push them out, and a force-push that
+ *  went unseen made a rebase read as an answer, which is the unsafe side. */
 export const TIMELINE_CAP = 50;
+/** Newest force-pushes requested per PR, in their own window. One past the
+ *  cap is reported as unfetched, and feedback older than every fetched one is
+ *  then compared on author dates, which keeps it open across a rewrite. */
+export const FORCE_PUSH_CAP = 20;
 /** Wait before the single re-query of PRs whose mergeability GitHub had not
  *  computed yet. The first query starts the computation; it usually lands
  *  within a couple of seconds. */
@@ -203,13 +210,26 @@ function toBranchCommit(c: GraphQLCommitFields): BranchCommit {
   };
 }
 
+/** Records the first parent of a commit feedback was given on, by SHA. */
+type RecordParent = (commit: GraphQLCommitRef | undefined) => void;
+
+/** The listed force-pushes, oldest first, each recording the parent of the HEAD it replaced. */
+function toForcePushes(events: GraphQLTimelineNode[], recordParent: RecordParent): BranchHistory['forcePushes'] {
+  const forcePushes: NonNullable<BranchHistory['forcePushes']> = [];
+  for (const event of events) {
+    if (event.__typename !== 'HeadRefForcePushedEvent') continue;
+    recordParent(event.beforeCommit);
+    forcePushes.push({ at: event.createdAt, beforeSha: event.beforeCommit?.oid });
+  }
+  return forcePushes;
+}
+
 /** The branch's commits, HEAD last, and what the date rules need to tell a rebase from an amend (#2042, #2135). */
-function toBranchHistory(node: GraphQLPullRequestNode): BranchHistory {
+function toBranchHistory(node: GraphQLPullRequestNode, forcePushes: GraphQLForcePushes): BranchHistory {
   const head = node.commits.nodes[0]?.commit;
   const commits: BranchCommit[] = [];
   const reviewedParents = new Map<string, string>();
-  const forcePushes: NonNullable<BranchHistory['forcePushes']> = [];
-  const recordParent = (commit: GraphQLCommitRef | undefined) => {
+  const recordParent: RecordParent = (commit) => {
     const parent = commit?.parents.nodes[0]?.oid;
     if (commit && parent) reviewedParents.set(commit.oid, parent);
   };
@@ -219,13 +239,14 @@ function toBranchHistory(node: GraphQLPullRequestNode): BranchHistory {
     if (event.__typename === 'PullRequestCommit' && event.commit && event.commit.oid !== head?.oid) {
       commits.push(toBranchCommit(event.commit));
     }
-    if (event.__typename === 'HeadRefForcePushedEvent') {
-      recordParent(event.beforeCommit);
-      forcePushes.push({ at: event.createdAt, beforeSha: event.beforeCommit?.oid });
-    }
   }
   if (head) commits.push(toBranchCommit(head));
-  return { commits, reviewedParents, forcePushes };
+  return {
+    commits,
+    reviewedParents,
+    forcePushes: toForcePushes(forcePushes.nodes, recordParent),
+    hasOlderForcePushes: forcePushes.pageInfo?.hasPreviousPage ?? false,
+  };
 }
 
 interface GraphQLCheckRunNode {
@@ -308,6 +329,18 @@ interface GraphQLPullRequestNode {
   };
   /** Optional so nodes from older fixtures/producers still normalize. */
   timelineItems?: { nodes: GraphQLTimelineNode[] } | null;
+  /**
+   * The newest {@link FORCE_PUSH_CAP} force-pushes; `hasPreviousPage` says
+   * older ones exist. Null when a field error dropped it from a partial
+   * response, which routes the PR to REST: without it a rewrite would read as
+   * an answer to a comment.
+   */
+  forcePushes: GraphQLForcePushes | null;
+}
+
+interface GraphQLForcePushes {
+  pageInfo: { hasPreviousPage: boolean } | null;
+  nodes: GraphQLTimelineNode[];
 }
 
 /** Shape of the aliased batch response: `{ pr0: { pullRequest }, pr1: { ... }, ... }`. */
@@ -355,13 +388,19 @@ const PR_FIELDS = `
       }
     }
   }
-  timelineItems(last: ${TIMELINE_CAP}, itemTypes: [PULL_REQUEST_COMMIT, HEAD_REF_FORCE_PUSHED_EVENT, REVIEW_REQUESTED_EVENT, LABELED_EVENT]) {
+  timelineItems(last: ${TIMELINE_CAP}, itemTypes: [PULL_REQUEST_COMMIT, REVIEW_REQUESTED_EVENT, LABELED_EVENT]) {
     nodes {
       __typename
       ... on PullRequestCommit { commit {${COMMIT_FIELDS} } }
-      ... on HeadRefForcePushedEvent { createdAt actor { login __typename } beforeCommit { oid parents(first: 1) { nodes { oid } } } }
       ... on ReviewRequestedEvent { createdAt actor { login __typename } }
       ... on LabeledEvent { createdAt actor { login __typename } }
+    }
+  }
+  forcePushes: timelineItems(last: ${FORCE_PUSH_CAP}, itemTypes: [HEAD_REF_FORCE_PUSHED_EVENT]) {
+    pageInfo { hasPreviousPage }
+    nodes {
+      __typename
+      ... on HeadRefForcePushedEvent { createdAt actor { login __typename } beforeCommit { oid parents(first: 1) { nodes { oid } } } }
     }
   }
   commits(last: 1) {
@@ -456,10 +495,16 @@ type NormalizeOutcome = { kind: 'ok'; data: NormalizedPRData } | { kind: 'overfl
 /**
  * Normalize a single GraphQL pull-request node into {@link NormalizedPRData},
  * or signal that it must fall back to REST (`overflow` — a connection cap was
- * hit; `missing` — the node was absent, inaccessible, or lacked a database id).
+ * hit; `missing` — the node was absent, inaccessible, lacked a database id, or
+ * lost its force-push window to a field error).
  */
 export function normalizePRNode(node: GraphQLPullRequestNode | null | undefined): NormalizeOutcome {
   if (!node || node.databaseId == null) return { kind: 'missing' };
+  // The force-pushes decide whether a rewrite answered a comment; without them
+  // (or without the flag that says whether older ones exist) a rebase would
+  // read as an answer. REST lists them all.
+  const { forcePushes } = node;
+  if (!forcePushes?.pageInfo) return { kind: 'missing' };
 
   // Any connection that hit its cap means data is incomplete — REST paginates fully.
   const rollupTotal = node.commits.nodes[0]?.commit?.statusCheckRollup?.contexts.totalCount ?? 0;
@@ -521,9 +566,9 @@ export function normalizePRNode(node: GraphQLPullRequestNode | null | undefined)
       comments,
       reviews,
       reviewComments,
-      activityEvents: toActivityEvents(node.timelineItems?.nodes ?? []),
+      activityEvents: toActivityEvents([...(node.timelineItems?.nodes ?? []), ...forcePushes.nodes]),
       ciStatus: toCIStatus(commit),
-      branchHistory: toBranchHistory(node),
+      branchHistory: toBranchHistory(node, forcePushes),
     },
   };
 }

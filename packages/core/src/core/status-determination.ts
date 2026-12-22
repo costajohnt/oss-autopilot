@@ -11,30 +11,22 @@ import type { ActionReason, DetermineStatusInput, DetermineStatusResult, Stalene
 /** Days of inactivity after which an actionable CI failure is demoted to stale_ci_failure (#675). */
 export const STALE_CI_DEMOTION_DAYS = 5;
 
-/**
- * CI-fix bots that push commits as a direct result of the contributor's push (#568).
- * Their commits represent contributor work and should count as addressing feedback.
- * This is intentionally an allowlist — not all `[bot]` accounts are CI-fix bots
- * (e.g. dependabot[bot] and renovate[bot] open their own PRs).
- * Values must be lowercase — lookup uses .toLowerCase() for case-insensitive matching.
- */
-export const CI_FIX_BOTS: ReadonlySet<string> = new Set(['autofix-ci[bot]', 'prettier-ci[bot]', 'pre-commit-ci[bot]']);
-
 /** Minimum gap (ms) between maintainer comment and contributor commit for
  *  the commit to count as "addressing" the feedback (#547). Prevents false
  *  positives from race conditions, clock skew, and in-flight pushes. */
 export const MIN_RESPONSE_GAP_MS = 2 * 60 * 1000; // 2 minutes
 
 /**
- * Check whether a commit was authored by the contributor (#547).
- * Returns true when the author matches, when the author is a known CI-fix
- * bot (#568), or when author info is unavailable (graceful degradation).
+ * Whether a commit with this author login is the contributor's (#547), by
+ * login alone. A commit with no login (its author email is linked to no
+ * GitHub account) is not theirs by this test; the caller decides from the
+ * rest of the branch whether it can be anyone else's. A CI-fix bot's commit
+ * (#568) is not theirs either: the whole branch is read now (#2135), so the
+ * contributor's own push is visible when there is one, and a bot's commit on
+ * top of a base merge is not an answer to feedback.
  */
-export function isContributorCommit(commitAuthor?: string, contributorUsername?: string): boolean {
-  if (!commitAuthor || !contributorUsername) return true; // degrade gracefully
-  const author = commitAuthor.toLowerCase();
-  if (CI_FIX_BOTS.has(author)) return true; // CI-fix bots act on behalf of the contributor (#568)
-  return author === contributorUsername.toLowerCase();
+export function isContributorCommit(commitAuthor: string | undefined, contributorUsername: string): boolean {
+  return !!commitAuthor && commitAuthor.toLowerCase() === contributorUsername.toLowerCase();
 }
 
 /**

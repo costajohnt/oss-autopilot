@@ -52,6 +52,7 @@ function makeNode(overrides: Record<string, unknown> = {}): any {
     comments: { totalCount: 0, nodes: [] },
     reviews: { totalCount: 0, nodes: [] },
     reviewThreads: { totalCount: 0, nodes: [] },
+    forcePushes: { pageInfo: { hasPreviousPage: false }, nodes: [] },
     commits: {
       nodes: [
         {
@@ -299,14 +300,19 @@ describe('normalizePRNode', () => {
             },
           },
           {
-            __typename: 'HeadRefForcePushedEvent',
-            createdAt: '2026-02-05T00:00:00Z',
-            actor: { login: 'maintainer', __typename: 'User' },
-          },
-          {
             __typename: 'LabeledEvent',
             createdAt: '2026-02-06T00:00:00Z',
             actor: { login: 'labeler', __typename: 'Bot' },
+          },
+        ],
+      },
+      forcePushes: {
+        pageInfo: { hasPreviousPage: false },
+        nodes: [
+          {
+            __typename: 'HeadRefForcePushedEvent',
+            createdAt: '2026-02-05T00:00:00Z',
+            actor: { login: 'maintainer', __typename: 'User' },
           },
         ],
       },
@@ -320,9 +326,11 @@ describe('normalizePRNode', () => {
     expect(outcome.data.activityEvents).toEqual([
       { login: 'maintainer', at: '2026-02-02T00:00:00Z', isPush: true },
       { login: undefined, at: '2026-02-03T00:00:00Z', isPush: true },
-      { login: 'maintainer', type: 'User', at: '2026-02-05T00:00:00Z', isPush: true },
       { login: 'labeler[bot]', type: 'Bot', at: '2026-02-06T00:00:00Z', isPush: false },
+      { login: 'maintainer', type: 'User', at: '2026-02-05T00:00:00Z', isPush: true },
     ]);
+    expect(outcome.data.branchHistory.forcePushes).toEqual([{ at: '2026-02-05T00:00:00Z', beforeSha: undefined }]);
+    expect(outcome.data.branchHistory.hasOlderForcePushes).toBe(false);
   });
 
   it("sees commits pushed by a maintainer's GitHub App (sooperset/mcp-atlassian#1597 shape)", () => {
@@ -382,8 +390,23 @@ describe('normalizePRNode', () => {
 
   it('requests timeline items and author associations in the batch query', () => {
     const { query } = buildBatchQuery([ref('o', 'r', 1)]);
-    expect(query).toContain('timelineItems(last: 50, itemTypes: [PULL_REQUEST_COMMIT, HEAD_REF_FORCE_PUSHED_EVENT');
+    expect(query).toContain('timelineItems(last: 50, itemTypes: [PULL_REQUEST_COMMIT, REVIEW_REQUESTED_EVENT');
     expect(query).toContain('authorAssociation');
+  });
+
+  it('requests force-pushes in their own window, so a busy branch cannot push them out', () => {
+    const { query } = buildBatchQuery([ref('o', 'r', 1)]);
+    expect(query).toContain('forcePushes: timelineItems(last: 20, itemTypes: [HEAD_REF_FORCE_PUSHED_EVENT])');
+    expect(query).toContain('pageInfo { hasPreviousPage }');
+    expect(query.match(/HEAD_REF_FORCE_PUSHED_EVENT/g)).toHaveLength(1);
+  });
+
+  it.each([
+    ['dropped by a field error', null],
+    ['listed without its page info', { pageInfo: null, nodes: [] }],
+  ])('sends the PR to REST when the force-push window is %s', (_label, forcePushes) => {
+    // Without the window a rebase would read as an answer to a comment; REST lists every force-push.
+    expect(normalizePRNode(makeNode({ forcePushes })).kind).toBe('missing');
   });
 
   it('signals overflow when any connection exceeds its cap', () => {
@@ -1215,6 +1238,14 @@ describe('assembleFetchedPR with an environment approval gate', () => {
   });
 });
 
+/** A force-push on day `day` that replaced the HEAD `beforeOid`, whose parent was `base`. */
+const forcePushOnBase = (day: number, beforeOid: string) => ({
+  __typename: 'HeadRefForcePushedEvent',
+  createdAt: `2026-02-0${day}T00:00:00Z`,
+  actor: { login: 'contributor' },
+  beforeCommit: { oid: beforeOid, parents: { nodes: [{ oid: 'base' }] } },
+});
+
 describe('GraphQL branch history (#2135)', () => {
   const actor = { email: null, user: { login: 'contributor' } };
   const commitNode = (oid: string, day: number, parents: string[], committedDay = day) => ({
@@ -1272,26 +1303,35 @@ describe('GraphQL branch history (#2135)', () => {
     expect(pr.waitReason).toBe('changes_addressed');
   });
 
+  const plainComment = {
+    totalCount: 1,
+    nodes: [{ author: { login: 'maintainer' }, body: 'This misses a case.', createdAt: '2026-02-03T00:00:00Z' }],
+  };
+
   it('a rebase after a plain comment leaves it unanswered', async () => {
     const rebased = commitNode('rebased', 2, ['newbase'], 4);
     const pr = await assembleFromGraphQL(
       makeNode({
         commits: headOf(rebased),
-        comments: {
-          totalCount: 1,
-          nodes: [{ author: { login: 'maintainer' }, body: 'This misses a case.', createdAt: '2026-02-03T00:00:00Z' }],
-        },
-        timelineItems: {
-          nodes: [
-            timelineCommit(rebased),
-            {
-              __typename: 'HeadRefForcePushedEvent',
-              createdAt: '2026-02-04T00:00:00Z',
-              actor: { login: 'contributor' },
-              beforeCommit: { oid: 'reviewed', parents: { nodes: [{ oid: 'base' }] } },
-            },
-          ],
-        },
+        comments: plainComment,
+        timelineItems: { nodes: [timelineCommit(rebased)] },
+        forcePushes: { pageInfo: { hasPreviousPage: false }, nodes: [forcePushOnBase(4, 'reviewed')] },
+      }),
+    );
+    expect(pr.actionReason).toBe('needs_response');
+  });
+
+  it('a rewrite after a plain comment leaves it unanswered when the first force-push after it was not fetched', async () => {
+    // The window holds only the newest force-pushes, all later than the comment:
+    // the one that replaced the commented-on HEAD is unknown, so the amend
+    // cannot be told from a rebase and the author date keeps the comment open.
+    const amended = commitNode('amended', 2, ['base'], 5);
+    const pr = await assembleFromGraphQL(
+      makeNode({
+        commits: headOf(amended),
+        comments: plainComment,
+        timelineItems: { nodes: [timelineCommit(amended)] },
+        forcePushes: { pageInfo: { hasPreviousPage: true }, nodes: [forcePushOnBase(5, 'amended-once')] },
       }),
     );
     expect(pr.actionReason).toBe('needs_response');

@@ -397,6 +397,61 @@ describe('same-named failing checks keep their own conclusions (#2136)', () => {
     expect(classify(other, failed).map((c) => c.category)).toEqual([otherCategory, 'actionable']);
   });
 
+  /** A `build` run of one workflow (or of none) that started at the given minute. */
+  const runAt = (conclusion: string, minute: number, workflowId: number | null = 1) => ({
+    ...buildRun(1, conclusion),
+    workflowId,
+    started_at: `2026-02-05T00:0${minute}:00Z`,
+  });
+
+  it.each([
+    ['failure', 1],
+    ['failure', null],
+    ['timed_out', 1],
+    ['startup_failure', 1],
+    ['action_required', 1],
+  ])('a newer cancelled re-run does not hide the %s it re-ran (workflow id %s)', (conclusion, workflowId) => {
+    const finished = runAt(conclusion, 1, workflowId);
+    const cancelled = runAt('cancelled', 2, workflowId);
+    for (const runs of [
+      [finished, cancelled],
+      [cancelled, finished],
+    ]) {
+      const { failingChecks } = computeCIStatus(runs, { state: 'success', statuses: [] });
+      expect(failingChecks).toEqual([{ name: 'build', conclusion }]);
+    }
+  });
+
+  it('a newer failure replaces an older success, and a newer success an older failure', () => {
+    const noStatuses = { state: 'success', statuses: [] };
+    expect(computeCIStatus([runAt('success', 1), runAt('failure', 2)], noStatuses).status).toBe('failing');
+    expect(computeCIStatus([runAt('failure', 1), runAt('success', 2)], noStatuses).status).toBe('passing');
+  });
+
+  /** Every ordering of `items`. */
+  const permutations = <T>(items: T[]): T[][] =>
+    items.length <= 1
+      ? [items]
+      : items.flatMap((item, i) => permutations(items.toSpliced(i, 1)).map((rest) => [item, ...rest]));
+
+  it.each([
+    [
+      'failure, then success, then cancelled: the success stands, so the cancelled run does',
+      'failure',
+      'success',
+      'cancelled',
+    ],
+    ['success, then failure, then cancelled: the failure stands', 'success', 'failure', 'failure'],
+  ])('%s, whatever order the runs are listed in', (_label, first, second, standing) => {
+    const runs = [runAt(first, 1), runAt(second, 2), runAt('cancelled', 3)];
+    for (const order of permutations(runs)) {
+      const { failingChecks } = computeCIStatus(order, { state: 'success', statuses: [] });
+      expect(failingChecks, order.map((r) => r.conclusion).join(',')).toEqual([
+        { name: 'build', conclusion: standing },
+      ]);
+    }
+  });
+
   it('a failed legacy status is not read as its cancelled namesake check run', () => {
     const { failingChecks } = computeCIStatus([buildRun(1, 'cancelled')], {
       state: 'failure',

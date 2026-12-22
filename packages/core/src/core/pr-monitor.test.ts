@@ -673,6 +673,7 @@ describe('fetchUserOpenPRs with unknown mergeability', () => {
         comments: { totalCount: 0, nodes: [] },
         reviews: { totalCount: 0, nodes: [] },
         reviewThreads: { totalCount: 0, nodes: [] },
+        forcePushes: { pageInfo: { hasPreviousPage: false }, nodes: [] },
         commits: { nodes: [] },
       },
     },
@@ -3929,6 +3930,7 @@ describe('fetchUserOpenPRs assembles PRs from the batched GraphQL path', () => {
             ],
           },
           reviewThreads: { totalCount: 0, nodes: [] },
+          forcePushes: { pageInfo: { hasPreviousPage: false }, nodes: [] },
           commits: {
             nodes: [
               {

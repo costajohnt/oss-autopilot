@@ -389,6 +389,40 @@ export interface RawCombinedStatus {
   statuses: Array<{ state: string; context: string; description: string | null }>;
 }
 
+/** Start time in epoch ms; a missing or unparseable one sorts oldest. */
+function startedMs(run: RawCheckRun): number {
+  const started = new Date(run.started_at ?? 0);
+  const ms = started.getTime();
+  return Number.isNaN(ms) ? 0 : ms;
+}
+
+/**
+ * Which of a check's runs stands for it: the newest, except that a cancelled
+ * run never stands in for a finished failing one (a failure, a timeout, a
+ * startup failure or an approval gate). A re-run that was cancelled proves
+ * nothing about the verdict it re-ran, so that verdict stays visible until a
+ * run finishes (#2136). A newer success or failure still replaces the older
+ * verdict, so a failure a success has already replaced does not come back
+ * when a later run is cancelled. Decided over the whole group, not pairwise,
+ * so the answer does not depend on the order GitHub lists the runs in.
+ */
+function standingRun(runs: RawCheckRun[]): RawCheckRun {
+  const newest = newestOf(runs);
+  if (newest?.conclusion !== 'cancelled') return newest ?? runs[0];
+  const newestFinished = newestOf(runs.filter((run) => run.conclusion !== 'cancelled'));
+  const isFailing = newestFinished?.conclusion != null && FAILING_CONCLUSIONS.has(newestFinished.conclusion);
+  return isFailing ? newestFinished : newest;
+}
+
+/** The run that started last; the first listed one wins a tie. */
+function newestOf(runs: RawCheckRun[]): RawCheckRun | undefined {
+  let newest: RawCheckRun | undefined;
+  for (const run of runs) {
+    if (!newest || startedMs(run) > startedMs(newest)) newest = run;
+  }
+  return newest;
+}
+
 /**
  * Compute a {@link CIStatusResult} from raw check runs and combined-status data.
  *
@@ -397,24 +431,23 @@ export interface RawCombinedStatus {
  * only difference between the two is where the raw check-run / combined-status
  * data comes from, guaranteeing CI-status parity by construction.
  *
- * Deduplicates check runs by workflow id + job name (keeping the most recent
- * run per pair), then merges the check-run and combined-status analyses.
+ * Deduplicates check runs by workflow id + job name (keeping the run that
+ * stands for the pair, see {@link standingRun}), then merges the check-run and
+ * combined-status analyses.
  */
 export function computeCIStatus(checkRuns: RawCheckRun[], combinedStatus: RawCombinedStatus): CIStatusResult {
-  // Deduplicate check runs, keeping only the most recent run per workflow + name.
-  // GitHub returns all historical runs (including re-runs), so without deduplication
-  // a superseded failure will incorrectly flag the PR as failing even after a re-run passes.
+  // Deduplicate check runs, keeping one run per workflow + name (see standingRun).
+  // GitHub returns all historical runs (including re-runs), so without
+  // deduplication a superseded failure would flag the PR as failing even after
+  // a re-run passes.
   // The workflow is part of the key because two workflows can each have a `build`
   // job: keyed on the bare name, a later pass in one hides a failure in the other (#1917).
-  const latestCheckRunsByName = new Map<string, RawCheckRun>();
+  const runsByName = new Map<string, RawCheckRun[]>();
   for (const check of checkRuns) {
     const key = `${check.workflowId ?? ''}\n${check.name}`;
-    const existing = latestCheckRunsByName.get(key);
-    if (!existing || new Date(check.started_at ?? 0) > new Date(existing.started_at ?? 0)) {
-      latestCheckRunsByName.set(key, check);
-    }
+    runsByName.set(key, [...(runsByName.get(key) ?? []), check]);
   }
-  const deduped = [...latestCheckRunsByName.values()];
+  const deduped = [...runsByName.values()].map((runs) => standingRun(runs));
 
   const checkRunAnalysis = analyzeCheckRuns(deduped);
   const combinedAnalysis = analyzeCombinedStatus(combinedStatus);

@@ -223,6 +223,7 @@ function graphqlNode(authorAssociation: string | null): Parameters<typeof normal
       ],
     },
     reviewThreads: { totalCount: 0, nodes: [] },
+    forcePushes: { pageInfo: { hasPreviousPage: false }, nodes: [] },
     commits: { nodes: [] },
   };
 }

@@ -123,6 +123,25 @@ describe('isAcknowledgmentComment', () => {
   });
 
   it.each([
+    '/lgtm\n/approve',
+    'LGTM, approved!',
+    'LGTM +1',
+    'Thanks, merging',
+    'Approved',
+    '/approve',
+    'Merging, thanks!',
+  ])('should accept an approval or merge note as an acknowledgment: %s', (comment) => {
+    expect(isAcknowledgmentComment(comment)).toBe(true);
+  });
+
+  it.each(['LGTM, but please rename x', 'Approved, please squash first', 'Merging once the tests are green'])(
+    'should keep a request that carries an approval word: %s',
+    (comment) => {
+      expect(isAcknowledgmentComment(comment)).toBe(false);
+    },
+  );
+
+  it.each([
     'Tests fail on Windows as noted above.',
     'Looks good except the lint failures.',
     'Thanks! Could you rename this to foo.',

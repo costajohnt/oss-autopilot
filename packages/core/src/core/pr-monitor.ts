@@ -327,9 +327,9 @@ export class PRMonitor {
     }
 
     // Enrich PRs. The batched GraphQL path (separate 5000-point/hr bucket) handles
-    // the common case in a handful of ~1-point queries; anything it can't resolve
-    // (connection cap overflow, missing node, GraphQL outage) falls back to the
-    // per-PR REST path via the worker pool.
+    // the common case in a handful of queries, each a few points (a 10-PR batch
+    // measured 16); anything it can't resolve (connection cap overflow, missing
+    // node, GraphQL outage) falls back to the per-PR REST path via the worker pool.
     await timed('pr-monitor', `${PR_FETCH_LOG.fetchDetails} ${refs.length} PRs`, async () => {
       let batch: BatchPRResult;
       try {

@@ -49,18 +49,26 @@ const THANKED_FOR = [
 
 const WHEN = '(?: (?:soon|shortly|later|today|tomorrow|this week|asap))?';
 
-/** The phrases that make a comment an acknowledgment, as {@link significantWords} spells them ("we'll" is "we ll"). */
+/**
+ * The phrases that make a comment an acknowledgment, as {@link significantWords}
+ * spells them ("we'll" is "we ll", "/approve" is "approve"). An approval or a
+ * merge note asks nothing of the contributor.
+ */
 const ACK_PHRASES = [
   `(?:many )?(?:thanks|thank you|thx)(?: (?:so much|very much|a lot|again|all|everyone))?(?: for (?:${THANKED_FOR}))?`,
   '(?:this |it |that |all )?(?:looks|looking) (?:good|great)(?: to me)?(?: now)?',
   'lgtm',
   'noted',
   'got it',
-  `(?:(?:i|we) )?(?:ll|will) (?:review|check|look|look at|look into|get to|take a look(?: at)?)(?: (?:it|this|that))?${WHEN}`,
+  'approved?',
+  'approving',
+  'merging',
+  'merged',
+  `(?:(?:i|we) )?(?:ll|will) (?:review|check|look|look at|look into|get to|merge|take a look(?: at)?)(?: (?:it|this|that))?${WHEN}`,
 ].join('|');
 
 /** Words that may stand beside an acknowledgment phrase but do not make one on their own. */
-const ACK_FILLERS = 'great|nice|awesome|perfect|(?:great|nice|good) (?:work|job|catch)|ship it';
+const ACK_FILLERS = String.raw`great|nice|awesome|perfect|(?:great|nice|good) (?:work|job|catch)|ship it|\+1`;
 
 const ACKNOWLEDGMENT = new RegExp(
   `^(?:(?:${ACK_FILLERS}) )*(?:${ACK_PHRASES})(?: (?:and )?(?:${ACK_FILLERS}|${ACK_PHRASES}))*$`,

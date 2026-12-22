@@ -169,14 +169,14 @@ describe('determineStatus changes_addressed detection', () => {
   });
 });
 
-describe('isContributorCommit (#547, #568)', () => {
+describe('isContributorCommit (#547)', () => {
   it.each([
     ['the contributor', 'contributor-user', true],
     ['the contributor in another case', 'Contributor-User', true],
-    ['an unknown author (degrades to the contributor)', undefined, true],
-    ['the autofix CI bot', 'autofix-ci[bot]', true],
-    ['the prettier CI bot', 'prettier-ci[bot]', true],
-    ['the pre-commit CI bot', 'pre-commit-ci[bot]', true],
+    ['an author with no GitHub login (the caller decides from the branch)', undefined, false],
+    // CI-fix bots no longer stand in for the contributor: the whole branch is
+    // read, so the contributor's own commit is visible when there is one.
+    ['the pre-commit CI bot', 'pre-commit-ci[bot]', false],
     ['a maintainer', 'maintainer-user', false],
     ['a bot that does not fix CI', 'github-actions[bot]', false],
   ])('%s', (_label, author, expected) => {

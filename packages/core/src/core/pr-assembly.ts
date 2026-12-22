@@ -103,6 +103,13 @@ export interface BranchHistory {
    * does not report the replaced HEAD, so that path leaves `beforeSha` out.
    */
   forcePushes?: Array<{ at: string; beforeSha?: string }>;
+  /**
+   * Force-pushes older than the listed ones happened but were not fetched (the
+   * GraphQL window was full). Feedback older than every listed one may have
+   * been followed by an unlisted force-push, so which HEAD it was about is
+   * unknown. REST lists them all.
+   */
+  hasOlderForcePushes?: boolean;
 }
 
 /** Fetches the history; `commentSha` is the commit the last unanswered comment was made on, if it was a review. */
@@ -121,7 +128,14 @@ function feedbackCommit(reviews: AssemblyReview[], history: BranchHistory, at: s
   const reviewed = getReviewedCommitSha(reviews, at);
   if (reviewed || !at) return { sha: reviewed };
   const atMs = normalizeToEpochMs(at);
-  const push = history.forcePushes?.find((p) => normalizeToEpochMs(p.at) > atMs);
+  const pushes = history.forcePushes ?? [];
+  // No listed force-push is as old as the feedback, and older ones went
+  // unfetched: the first one after the feedback, and the HEAD it replaced, may
+  // be among the missing. A listed one from before the feedback means every
+  // later one is listed (one with an unparseable date is not taken as before).
+  const isBeforeFeedback = (p: { at: string }) => normalizeToEpochMs(p.at) <= atMs;
+  if (history.hasOlderForcePushes && pushes.every((p) => !isBeforeFeedback(p))) return { isUnknownRewrite: true };
+  const push = pushes.find((p) => normalizeToEpochMs(p.at) > atMs);
   return { sha: push?.beforeSha, isUnknownRewrite: push !== undefined && !push.beforeSha };
 }
 
@@ -136,21 +150,46 @@ function commitDateSince(history: BranchHistory, commit: BranchCommit, feedback:
 }
 
 /**
- * Date of the newest commit that can answer `feedback`
- * (#2135): the contributor's own (or a CI-fix bot's, see
- * {@link isContributorCommit}), and not a merge. So merging the base branch
- * answers nothing, and a maintainer's "Update branch" or push on top of a fix
- * does not hide it.
+ * Whether each commit on the branch is the contributor's own (#547). A commit
+ * whose author email is linked to no GitHub account has no login, and could be
+ * anyone's: it counts as theirs only when its author email is one a commit
+ * with their login carries, or when no commit on the branch has a login at all
+ * (nothing tells the authors apart, so the unlinked author is taken to be the
+ * contributor, as before the whole branch was read). Merges do not count as
+ * commits with a login here: a maintainer's "Update branch" says nothing about
+ * who writes the branch's own commits, and must not hide an unlinked
+ * contributor's fix.
+ */
+function contributorCommitTest(history: BranchHistory, username: string): (commit: BranchCommit) => boolean {
+  const isOwnLogin = (commit: BranchCommit) => isContributorCommit(commit.authorLogin ?? undefined, username);
+  const ownEmails = new Set<string>();
+  for (const c of history.commits) {
+    if (isOwnLogin(c) && c.authorEmail) ownEmails.add(c.authorEmail.toLowerCase());
+  }
+  const hasAnyLogin = history.commits.some((c) => !c.isMerge && c.authorLogin);
+  return (commit) => {
+    if (commit.authorLogin) return isOwnLogin(commit);
+    return !hasAnyLogin || (!!commit.authorEmail && ownEmails.has(commit.authorEmail.toLowerCase()));
+  };
+}
+
+/**
+ * Date of the newest commit that can answer `feedback` (#2135): the
+ * contributor's own (see {@link contributorCommitTest}), and not a merge. So
+ * merging the base branch answers nothing, a bot's or a stranger's commit on
+ * top of that merge does not either, and a maintainer's "Update branch" or
+ * push on top of a fix does not hide it.
  */
 function newestContributorCommitDate(
   history: BranchHistory,
   username: string,
   feedback: FeedbackCommit,
 ): string | undefined {
+  const isContributors = contributorCommitTest(history, username);
   let newest: string | undefined;
   let newestMs = -Infinity;
   for (const commit of history.commits) {
-    if (commit.isMerge || !isContributorCommit(commit.authorLogin ?? undefined, username)) continue;
+    if (commit.isMerge || !isContributors(commit)) continue;
     const date = commitDateSince(history, commit, feedback);
     const ms = normalizeToEpochMs(date);
     if (ms > newestMs) {
