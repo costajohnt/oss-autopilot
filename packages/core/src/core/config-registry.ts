@@ -31,8 +31,8 @@ export type SettableVia = 'setup' | 'config' | 'both' | 'auto';
  *     (a value set by the user skips the foreign-checkout check) or rewrites.
  *   - `command`: a value a later workflow runs as a command.
  *   - `safeguard`: a setting that stops the tool from acting (the AI-policy
- *     ban list, the pacing caps, the forks fork-prune keeps); removing a ban or
- *     keepForks entry, or raising or clearing a cap, lifts a limit.
+ *     ban list, the pacing caps, the forks fork-prune keeps, the excluded repos
+ *     and orgs); removing an entry, or raising or clearing a cap, lifts a limit.
  */
 export type ConfigTrust = 'preference' | 'path' | 'command' | 'safeguard';
 
@@ -298,14 +298,14 @@ export const CONFIG_KEY_REGISTRY: readonly ConfigKeyDef[] = [
     description: 'Remove a repo from the excluded repos, so discovery can show it again.',
     settableVia: 'config',
     valueHint: 'owner/repo (must already be present)',
-    trust: 'preference',
+    trust: 'safeguard',
   },
   {
     key: 'remove-exclude-org',
     description: 'Remove an org from the excluded orgs, so discovery can show it again.',
     settableVia: 'config',
     valueHint: 'org name (must already be present)',
-    trust: 'preference',
+    trust: 'safeguard',
   },
   {
     key: 'add-avoid-repo',

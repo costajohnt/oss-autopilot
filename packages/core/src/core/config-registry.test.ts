@@ -93,6 +93,8 @@ describe('getKeyTrust (#2035, #2036)', () => {
       maxNewForksPerDay: 'safeguard',
       aiPolicyBlocklist: 'safeguard',
       keepForks: 'safeguard',
+      'remove-exclude-repo': 'safeguard',
+      'remove-exclude-org': 'safeguard',
       issueListPath: 'path',
       skippedIssuesPath: 'path',
       localRepoScanPaths: 'path',
