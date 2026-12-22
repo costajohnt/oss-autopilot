@@ -21,7 +21,7 @@ const IDEMPOTENT_METHODS = new Set(['GET', 'HEAD', 'PUT', 'DELETE']);
 /** Whether sending the request again, after a first one GitHub carried out, changes nothing more. */
 function isSafeToRepeat({ method, url, query }: RequestShape): boolean {
   if (IDEMPOTENT_METHODS.has(method)) return true;
-  // State sync: sets whole file contents, so a repeat writes the same thing.
+  // State sync: sets whole file contents. Not safe if another machine writes between the two sends.
   if (method === 'PATCH' && url === '/gists/{gist_id}') return true;
   // GraphQL reads are POSTs too.
   return url.endsWith('/graphql') && typeof query === 'string' && !/\bmutation\b/.test(query);

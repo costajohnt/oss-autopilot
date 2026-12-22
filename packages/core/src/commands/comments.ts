@@ -248,7 +248,7 @@ async function findPostedComment(octokit: Octokit, thread: Thread, body: string,
  * Post a comment once and return its URL. When the reply is lost, GitHub may
  * have stored the comment, so it is looked up instead of sent again (#2196).
  */
-async function postComment(octokit: Octokit, thread: Thread, body: string): Promise<string> {
+async function postComment(octokit: Octokit, thread: Thread, body: string, unknownNote = ''): Promise<string> {
   assertAttended('post a comment');
   const startedAt = performance.now();
   let postedUrl: string | undefined;
@@ -269,12 +269,14 @@ async function postComment(octokit: Octokit, thread: Thread, body: string): Prom
     postedUrl = await findPostedComment(octokit, thread, body, startedAt);
   } catch (lookupError) {
     throw new Error(
-      `${failed} and the lookup for it failed too (${errorMessage(lookupError)}); it may be on ${where}: check there before posting again`,
+      `${failed} and the lookup for it failed too (${errorMessage(lookupError)}); it may be on ${where}: check there before posting again${unknownNote}`,
       { cause: lookupError },
     );
   }
   if (!postedUrl) {
-    throw new Error(`${failed} and it was not found on ${where}; check there before posting again`, { cause: failure });
+    throw new Error(`${failed} and it was not found on ${where}; check there before posting again${unknownNote}`, {
+      cause: failure,
+    });
   }
   warn(MODULE, `${failed}, but GitHub stored it: ${postedUrl}`);
   return postedUrl;
@@ -394,7 +396,12 @@ export async function runClaim(options: ClaimOptions): Promise<ClaimOutput> {
     );
   }
 
-  const commentUrl = await postComment(octokit, { owner, repo, issue_number: number }, message);
+  const commentUrl = await postComment(
+    octokit,
+    { owner, repo, issue_number: number },
+    message,
+    '. The issue was not recorded as claimed locally',
+  );
 
   // Add to tracked issues — non-fatal if state save fails (comment already posted)
   let gistSyncWarning: string | null = null;
@@ -418,6 +425,10 @@ export async function runClaim(options: ClaimOptions): Promise<ClaimOutput> {
     // threaded into the structured output so MCP/dashboard consumers see
     // the degraded-sync signal, not just the stderr log (#1036 audit H1, #1370).
     gistSyncWarning = await maybeCheckpoint(stateManager, MODULE, () => stateManager.addIssue(issue));
+    // The shared text says to re-run the command, which here would post a second comment (#2196).
+    if (gistSyncWarning) {
+      gistSyncWarning += ' The claim comment is already posted: do not run claim again, it would post a second one.';
+    }
   } catch (error) {
     // The claim comment is live on GitHub but local state never tracked it —
     // an otherwise-clean envelope would hide an invisible untracked claim, so

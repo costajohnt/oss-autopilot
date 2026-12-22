@@ -962,7 +962,8 @@ describe('runClaim edge arms (#2003)', () => {
     expect(result).toEqual({
       commentUrl: COMMENT_URL,
       issueUrl: TEST_ISSUE_URL,
-      gistSyncWarning: 'Gist push failed: conflict',
+      gistSyncWarning:
+        'Gist push failed: conflict The claim comment is already posted: do not run claim again, it would post a second one.',
     });
   });
 });

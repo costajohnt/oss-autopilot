@@ -248,6 +248,19 @@ describe('post and claim when the reply is lost (#2196)', () => {
     TIMEOUT_MS,
   );
 
+  it(
+    'claim says the issue is untracked when the lookup fails too',
+    async () => {
+      fake.outcomes = ['502'];
+      const claim = runClaim({ issueUrl: ISSUE_URL });
+      await vi.waitFor(() => expect(fake.writes).toBe(1), TIMEOUT_MS);
+      fake.failingReads = 100;
+      await expect(claim).rejects.toThrow(/not recorded as claimed locally/);
+      expect(fake.comments).toHaveLength(1);
+    },
+    TIMEOUT_MS,
+  );
+
   it.each<[string, Outcome]>([
     ['repeats a post rejected by a secondary rate limit, which stored nothing', 'ok'],
     ['does not repeat a post whose reply is lost after a rate-limit retry', '502'],
