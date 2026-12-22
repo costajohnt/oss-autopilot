@@ -54,6 +54,7 @@ export const DashboardDataSchema = z.object({
   // dashboard's parse; the UI handles unknown extra fields gracefully.
   activePRs: z.array(z.unknown()),
   shelvedPRUrls: z.array(z.string()),
+  dormantShelvedPRUrls: z.array(z.string()).optional(),
   recentlyMergedPRs: z.array(z.unknown()),
   recentlyClosedPRs: z.array(z.unknown()),
   autoUnshelvedPRs: z.array(z.unknown()),
@@ -69,6 +70,17 @@ export const DashboardDataSchema = z.object({
 });
 
 export type DashboardDataParsed = z.infer<typeof DashboardDataSchema>;
+
+const MIN_VETTED_SCORE = 6;
+
+/**
+ * Whether an available list item belongs on the dashboard's Vetted Issues
+ * page. The server counts with it and the page filters with it, so the card
+ * and the page agree (#2151). An unscored item has not been vetted yet.
+ */
+export function isVettedIssue(item: { score?: number }): boolean {
+  return item.score !== undefined && item.score >= MIN_VETTED_SCORE;
+}
 
 /**
  * Validate a raw `/api/data` payload. Returns `{ok: true, data}` on success or
