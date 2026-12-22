@@ -155,6 +155,7 @@ The token persists across restarts. To rotate, delete the file and restart — a
 | `guidelines-fetch-corpus` | Fetch raw PR comment bundles for the host's `extract-learnings` prompt to consume | No |
 | `policy-get` | Read a repo's contribution policy (AI policy, CLA, commit rules, PR gate); quoted repo text fenced. Setting one is CLI-only (`policy set`) | Yes |
 
+Tools reject arguments they do not know, so a client that adds its own to every call (some n8n versions do) gets an error.
 
 ### What the tools will not do on the model's word
 

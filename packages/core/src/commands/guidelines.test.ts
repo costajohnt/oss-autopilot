@@ -348,6 +348,17 @@ describe('runGuidelinesReset', () => {
     expect(mockMaybeCheckpoint).toHaveBeenCalledOnce();
   });
 
+  it('repeats the reset only on the file it first emptied, not on one in another letter case', async () => {
+    mockGetGuidelines.mockReturnValue('existing content');
+    mockDeleteGuidelines.mockReturnValue('Owner/Repo');
+    mockMaybeCheckpoint.mockImplementationOnce((_sm: unknown, _module: string, reapply?: () => void) => {
+      reapply?.();
+      return Promise.resolve(null);
+    });
+    await runGuidelinesReset({ repo: 'owner/repo' });
+    expect(mockDeleteGuidelines.mock.calls).toEqual([['owner/repo'], ['Owner/Repo', { exact: true }]]);
+  });
+
   it('does not checkpoint when no file existed', async () => {
     mockGetGuidelines.mockReturnValue(null);
     await runGuidelinesReset({ repo: 'owner/repo' });

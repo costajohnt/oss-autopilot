@@ -79,11 +79,12 @@ interface CLICommandDef {
  * Shared error handler for CLI action catch blocks. Exported so cli.ts can
  * route preAction-hook rejections (corrupt Gist, missing gist scope, rate
  * limit during bootstrap) through the same formatting instead of letting
- * them surface as raw unhandled rejections (#1386).
+ * them surface as raw unhandled rejections (#1386). argv is read too: a
+ * variadic option (`setup --set --json`) takes the flag as its value.
  */
 export function handleCommandError(err: unknown, json?: boolean): never {
   const msg = errorMessage(err);
-  if (json) {
+  if (json || process.argv.includes('--json')) {
     outputJsonError(msg, resolveErrorCode(err));
   } else {
     console.error(`Error: ${msg}`);
@@ -431,7 +432,7 @@ export const commands: CLICommandDef[] = [
                 );
                 if (data.gistId) console.log(`Gist ID: ${data.gistId}`);
                 if (data.gistDegraded) console.log('Status: DEGRADED (using local cache)');
-                console.log(`Last run: ${data.lastRunAt ?? 'Never'}`);
+                console.log(`Last saved: ${data.lastRunAt ?? 'Never'}`);
                 if (data.invalidEntries) {
                   if (data.invalidEntries.length === 0) {
                     console.log('Validation: no invalid PR URLs in stored state.');

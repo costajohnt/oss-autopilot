@@ -36,6 +36,7 @@ vi.mock('./validation.js', () => ({
 import { getStateManager, maybeCheckpoint, getSetupKeys } from '../core/index.js';
 import { ValidationError } from '../core/errors.js';
 import { runSetup, runCheckSetup } from './setup.js';
+import { validateGitHubUsername } from './validation.js';
 import type { SetupSetOutput, SetupRequiredOutput } from './setup.js';
 
 const mockGetStateManager = vi.mocked(getStateManager);
@@ -222,6 +223,47 @@ describe('runSetup', () => {
           expect(mockUpdateConfig).not.toHaveBeenCalled();
         },
       );
+
+      describe('on a config that keeps what is applied', () => {
+        let config: Record<string, unknown>;
+
+        beforeEach(() => {
+          vi.stubEnv('OSS_AUTOPILOT_UNATTENDED', '1');
+          config = { ...DEFAULT_CONFIG, maxNewPrsPerDay: 5 };
+          mockUpdateConfig.mockImplementation((patch: object) => Object.assign(config, patch));
+          mockGetStateManager.mockReturnValue({
+            getState: () => ({ config }),
+            updateConfig: mockUpdateConfig,
+            batch: (fn: () => void) => fn(),
+          } as any);
+        });
+
+        afterEach(() => {
+          mockUpdateConfig.mockReset();
+        });
+
+        it.each([
+          [['maxNewPrsPerDay=4', 'maxNewPrsPerDay=2'], 2],
+          [['maxNewPrsPerDay=3', 'maxNewPrsPerDay=5'], 5],
+        ])('applies only the last of a repeated key, also when the set runs again: %j', async (set, cap) => {
+          mockMaybeCheckpoint.mockImplementationOnce((_sm, _module, reapply) => {
+            reapply?.();
+            return Promise.resolve(null);
+          });
+          await runSetup({ set });
+          expect(config.maxNewPrsPerDay).toBe(cap);
+        });
+
+        it('applies nothing on a Gist refresh that brings a lower cap', async () => {
+          mockMaybeCheckpoint.mockImplementationOnce((_sm, _module, reapply) => {
+            config = { ...DEFAULT_CONFIG, maxNewPrsPerDay: 2 };
+            expect(reapply).toThrow(/Refusing to raise or clear maxNewPrsPerDay/);
+            return Promise.resolve('LOST');
+          });
+          await runSetup({ set: ['languages=go', 'maxNewPrsPerDay=4'] });
+          expect(config).toEqual({ ...DEFAULT_CONFIG, maxNewPrsPerDay: 2 });
+        });
+      });
 
       it('still lowers a set cap, or sets a first one, during an unattended run', async () => {
         vi.stubEnv('OSS_AUTOPILOT_UNATTENDED', '1');
@@ -614,10 +656,41 @@ describe('runSetup', () => {
       'approachingDays=45',
       'languages',
       'aiPolicyBlocklist',
+      'maxActivePRs=x',
+      'maxOpenPRsPerRepo=x',
+      'maxOpenPRsColdRepo=x',
+      'maxConcurrentImplementations=x',
+      'minStars=x',
+      'skipBroadWhenSufficientResults=x',
+      'maxIssueAgeDays=0',
+      'healthCheckFreshnessMinutes=0',
+      'reviewMaxPasses=0',
+      'persistence=cloud',
+      'complexIssues=anchor',
     ])('rejects %s before applying any pair', async (setting) => {
-      await expect(runSetup({ set: ['minStars=5', setting] })).rejects.toBeInstanceOf(ValidationError);
+      const set = ['languages=go', 'issueListPath=/tmp/list.md', setting];
+      await expect(runSetup({ set })).rejects.toBeInstanceOf(ValidationError);
       expect(mockUpdateConfig).not.toHaveBeenCalled();
+      expect(setMachinePathSpy).not.toHaveBeenCalled();
       expect(mockMaybeCheckpoint).not.toHaveBeenCalled();
+    });
+
+    it.each(['dormantDays', 'approachingDays'])(
+      'rejects a bad %s before applying any pair, also when a later pair repeats the key',
+      async (key) => {
+        await expect(runSetup({ set: ['languages=go', `${key}=x`, `${key}=20`] })).rejects.toThrow(/positive integer/);
+        expect(mockUpdateConfig).not.toHaveBeenCalled();
+      },
+    );
+
+    it('rejects a bad username before applying any pair', async () => {
+      vi.mocked(validateGitHubUsername).mockImplementationOnce(() => {
+        throw new ValidationError('GitHub username cannot start with a hyphen.');
+      });
+      const set = ['languages=go', 'issueListPath=/tmp/list.md', 'username=-bad'];
+      await expect(runSetup({ set })).rejects.toThrow(/cannot start with a hyphen/);
+      expect(mockUpdateConfig).not.toHaveBeenCalled();
+      expect(setMachinePathSpy).not.toHaveBeenCalled();
     });
 
     it.each(['minStars=', 'maxActivePRs= ', 'maxOpenPRsColdRepo='])(

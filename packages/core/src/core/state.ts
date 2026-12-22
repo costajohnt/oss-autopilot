@@ -603,11 +603,13 @@ export class StateManager {
 
   /**
    * Tombstone the guidelines file for `repo` so subsequent reads return null.
-   * Throws when not in Gist mode.
+   * Throws when not in Gist mode. Returns the repo as its file spells it;
+   * pass that with `exact` to repeat the delete on that file only.
    */
-  deleteGuidelines(repo: string): void {
-    guidelinesStoreModule.deleteGuidelines(this.gistStore, repo);
+  deleteGuidelines(repo: string, options: { exact?: boolean } = {}): string {
+    const stored = guidelinesStoreModule.deleteGuidelines(this.gistStore, repo, options);
     this.autoSave();
+    return stored;
   }
 
   /** The key `repo`'s review stamp is stored under, in whatever letter case (#2179); `repo` when there is none. */

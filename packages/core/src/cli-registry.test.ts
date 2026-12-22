@@ -433,6 +433,22 @@ describe('handleCommandError', () => {
     expect(consoleErrorSpy).toHaveBeenCalledWith('Error: string error');
     expect(processExitSpy).toHaveBeenCalledWith(1);
   });
+
+  it('prints the JSON envelope when a variadic option took --json as its value', async () => {
+    mockRunSetup.mockRejectedValue(new Error('Unknown setting "--json"'));
+    const argv = ['node', 'cli', 'setup', '--set', '--json'];
+    const originalArgv = process.argv;
+    process.argv = argv;
+    try {
+      await expect(buildProgram('setup').parseAsync(argv)).rejects.toThrow('process.exit called');
+    } finally {
+      process.argv = originalArgv;
+    }
+
+    expect(mockRunSetup).toHaveBeenCalledWith(expect.objectContaining({ set: ['--json'] }));
+    expect(mockOutputJsonError).toHaveBeenCalledWith('Unknown setting "--json"', 'UNKNOWN');
+    expect(processExitSpy).toHaveBeenCalledWith(1);
+  });
 });
 
 // ─── Search count validation ────────────────────────────────────────────────
@@ -1776,7 +1792,7 @@ describe('state command', () => {
     expect(out).toContain('Persistence: gist');
     expect(out).toContain('Gist ID: abc123');
     expect(out).toContain('Status: DEGRADED (using local cache)');
-    expect(out).toContain('Last run: Never');
+    expect(out).toContain('Last saved: Never');
     expect(out).toContain('Validation: 1 stored PR(s) with invalid URLs:');
     expect(out).toContain(`[pr] ${PR_URL}  bad`);
   });

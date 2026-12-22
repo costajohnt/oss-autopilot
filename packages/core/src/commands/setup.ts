@@ -131,8 +131,33 @@ function assertCompleteTrue(value: string): void {
   }
 }
 
-/** Value checks run before any pair is applied. Numbers and names are checked where they are applied. */
+function parsePersistence(value: string): 'local' | 'gist' {
+  if (value !== 'local' && value !== 'gist') {
+    throw new ValidationError(`Invalid value for persistence: "${value}". Must be "local" or "gist".`);
+  }
+  return value;
+}
+
+/**
+ * Value checks run before any pair is applied. A key whose value can be
+ * refused belongs here, in {@link MACHINE_LOCAL_KEYS}, or in the safeguard
+ * and pacing checks of {@link prevalidateSettings}.
+ */
 const VALUE_CHECKS: Readonly<Record<string, (value: string, key: string) => unknown>> = {
+  username: (value) => validateGitHubUsername(value),
+  maxActivePRs: parseNonNegativeInt,
+  maxOpenPRsPerRepo: parseNonNegativeInt,
+  maxOpenPRsColdRepo: parseNonNegativeInt,
+  maxConcurrentImplementations: parseNonNegativeInt,
+  minStars: parseNonNegativeInt,
+  skipBroadWhenSufficientResults: parseNonNegativeInt,
+  dormantDays: parsePositiveInt,
+  approachingDays: parsePositiveInt,
+  maxIssueAgeDays: parsePositiveInt,
+  healthCheckFreshnessMinutes: parsePositiveInt,
+  reviewMaxPasses: parsePositiveInt,
+  persistence: parsePersistence,
+  complexIssues: parseComplexIssues,
   autoExtractLearnings: parseBoolean,
   autoFormatBeforePush: parseBoolean,
   trustOwnRepoWrites: parseBoolean,
@@ -430,15 +455,20 @@ export async function runSetup(options: SetupOptions): Promise<SetupOutput> {
     // issue for long-running consumers like the MCP server and dashboard that
     // share the StateManager singleton across requests).
     prevalidateSettings(options.set, config);
+    // Only the last pair of a repeated key: maybeCheckpoint runs the set again,
+    // and `cap=4 cap=2` would then refuse 4 against the 2 it stored itself.
+    const settings = [...new Map(options.set.map((setting) => [setting.split('=', 1)[0], setting])).values()];
 
     // Named so the Gist conflict path can re-apply the same settings on a
     // refreshed baseline (maybeCheckpoint below).
     const applySettings = (): void => {
       warnings.length = 0;
       // First, so a refusal applies nothing, also on a refreshed baseline.
-      const dormancyWarning = checkDormancy(options.set!, stateManager.getState().config);
+      const current = stateManager.getState().config;
+      prevalidateSettings(settings, current);
+      const dormancyWarning = checkDormancy(settings, current);
       if (dormancyWarning) warnings.push(dormancyWarning);
-      for (const setting of options.set!) {
+      for (const setting of settings) {
         const [key, ...valueParts] = setting.split('=');
         const value = valueParts.join('=');
 
@@ -573,11 +603,9 @@ export async function runSetup(options: SetupOptions): Promise<SetupOutput> {
             break;
           }
           case 'persistence': {
-            if (value !== 'local' && value !== 'gist') {
-              throw new ValidationError(`Invalid value for persistence: "${value}". Must be "local" or "gist".`);
-            }
-            stateManager.updateConfig({ persistence: value });
-            results[key] = value;
+            const persistence = parsePersistence(value);
+            stateManager.updateConfig({ persistence });
+            results[key] = persistence;
             break;
           }
           case 'issueListPath':

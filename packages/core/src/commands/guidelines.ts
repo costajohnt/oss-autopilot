@@ -413,9 +413,12 @@ export async function runGuidelinesReset(options: RepoOption): Promise<Guideline
   const existed = sm.getGuidelines(options.repo) !== null;
   let gistSyncWarning: string | null = null;
   if (existed) {
-    sm.deleteGuidelines(options.repo);
-    // Push to Gist — see runGuidelinesStore note (#1200).
-    gistSyncWarning = await maybeCheckpoint(sm, MODULE, () => sm.deleteGuidelines(options.repo));
+    const stored = sm.deleteGuidelines(options.repo);
+    // Push to Gist — see runGuidelinesStore note (#1200). The repeat names the
+    // file just emptied, so it cannot empty one stored in another letter case.
+    gistSyncWarning = await maybeCheckpoint(sm, MODULE, () => {
+      sm.deleteGuidelines(stored, { exact: true });
+    });
   }
   return { repo: options.repo, deleted: existed, ...(gistSyncWarning && { gistSyncWarning }) };
 }

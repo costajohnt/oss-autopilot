@@ -91,11 +91,13 @@ export class GuidelinesTooLargeError extends OssAutopilotError {
 /**
  * The file that holds `repo`'s guidelines: the one stored under the same name
  * in any letter case, because GitHub names ignore it (#2179), else the name a
- * new file gets. An exact match wins over a file stored in another case.
+ * new file gets. An exact match wins over a file stored in another case, also
+ * when it is an empty tombstone: a repeated delete must not move on to the
+ * other file.
  */
 function storedFilename(store: GistStateStore, repo: string): string {
   const filename = guidelinesFilename(repo);
-  if (store.getDocument(filename)) return filename;
+  if (store.getDocument(filename) !== null) return filename;
   const lower = filename.toLowerCase();
   const stored = store
     .listDocuments(GUIDELINES_FILE_PREFIX)
@@ -133,13 +135,22 @@ export function setGuidelines(store: GistStateStore | null, repo: string, conten
  * Implementation: write an empty string. The Gist API treats files with
  * empty content as deletions on the next push, matching the existing
  * single-source-of-truth model.
+ *
+ * Returns the repo as its file spells it. Repeat the delete with that name and
+ * `exact`: after a Gist refresh that no longer has the file, a search in any
+ * letter case would empty another one.
  */
-export function deleteGuidelines(store: GistStateStore | null, repo: string): void {
+export function deleteGuidelines(
+  store: GistStateStore | null,
+  repo: string,
+  options: { exact?: boolean } = {},
+): string {
   if (!store) throw new GuidelinesNotAvailableError();
   // setDocument('') is interpreted as deletion; the GistStateStore push path
   // already strips empty-content files before sending to the Gist API.
-  const filename = storedFilename(store, repo);
+  const filename = options.exact ? guidelinesFilename(repo) : storedFilename(store, repo);
   if (store.getDocument(filename)) store.setDocument(filename, '');
+  return repoFromGuidelinesFilename(filename) ?? repo;
 }
 
 /**
