@@ -24,6 +24,7 @@ import {
   StateLockTimeoutError,
   ConfigurationError,
 } from '../core/errors.js';
+import { setMaxRateLimitWait } from '../core/github.js';
 import { warn } from '../core/logger.js';
 import { validateUrl, validateGitHubUrl, PR_URL_PATTERN, ISSUE_URL_PATTERN } from './validation.js';
 import type { ActionRequest } from './dashboard-data.js';
@@ -68,6 +69,13 @@ const MODULE = 'dashboard-server';
 const MAX_BODY_BYTES = 10_240;
 
 const REQUEST_TIMEOUT_MS = 30_000;
+
+/**
+ * Every refresh joins the one in flight, so one that sleeps until an hourly
+ * limit resets blocks them all without a word. Long enough for GitHub's
+ * one-minute search window, whose reset can be reported as 61 seconds.
+ */
+const MAX_RATE_LIMIT_WAIT_SECONDS = 65;
 
 const MIME_TYPES: Record<string, string> = {
   '.html': 'text/html',
@@ -250,6 +258,7 @@ function sendConflict(res: http.ServerResponse): void {
 export async function startDashboardServer(options: DashboardServerOptions): Promise<void> {
   const { port: requestedPort, assetsDir, token, open } = options;
   const serverToken = new DashboardToken(token);
+  setMaxRateLimitWait(MAX_RATE_LIMIT_WAIT_SECONDS);
 
   // Gist-sync lifecycle state machine (#1457): pending push warnings (#1417),
   // degraded recovery with throttle/halt (#1433), loss notices (#1443). It
@@ -340,11 +349,11 @@ export async function startDashboardServer(options: DashboardServerOptions): Pro
         // degraded-bootstrap recovery (and its banner-clearing stateChanged
         // signal) lives inside reloadState too — do NOT add a second
         // maybeRecoverGist call here or recovery would double-run per poll.
-        const stateChanged = await reloadState();
+        await reloadState();
         // Also rebuild when the vetted issue list file was edited outside this server (#924)
         const currentIssueListMtimeMs = getIssueListMtimeMs();
         const issueListChanged = currentIssueListMtimeMs !== cache.issueListMtimeMs;
-        if (stateChanged || issueListChanged) {
+        if (issueListChanged || cache.needsRebuild) {
           // Re-check the list's checkout on the same events that rebuild (#2012).
           clearForeignVerdicts();
           try {
@@ -425,11 +434,16 @@ export async function startDashboardServer(options: DashboardServerOptions): Pro
 
   // ── POST /api/action handler ─────────────────────────────────────────────
 
-  /** Re-read state written by external processes (CLI) before mutating.
-   * Returns true when the state source changed (gist pull refreshed, local
-   * file reloaded, or a gist recovery completed) — GET /api/data uses this
-   * to decide whether to rebuild the cached payload (#1446 item 5). */
-  async function reloadState(options: { force?: boolean } = {}): Promise<boolean> {
+  /** Re-read state written by external processes (CLI) before mutating. A
+   * change is seen once, so it is kept on the cache until a rebuild shows it,
+   * even when the request that saw it fails first (#1446 item 5). */
+  async function reloadState(options: { force?: boolean } = {}): Promise<void> {
+    if (await didReloadSources(options)) cache.needsRebuild = true;
+  }
+
+  /** Returns true when the state source changed: gist pull refreshed, local
+   * file reloaded, or a gist recovery completed. Call it through reloadState. */
+  async function didReloadSources(options: { force?: boolean }): Promise<boolean> {
     if (gistSync.stateManager.isGistMode()) {
       await gistSync.flushPendingGistSync();
       // Both post-pull steps consume the same refreshFromGist outcome, in
@@ -493,8 +507,11 @@ export async function startDashboardServer(options: DashboardServerOptions): Pro
   function applyStalenessHeaders(res: http.ServerResponse): void {
     const staleness = gistSync.stateManager.getStateStaleness();
     if (staleness !== null) {
+      const restartHint = gistSync.needsRestartForToken()
+        ? '. Gist sync still uses the old GitHub token; restart the dashboard to give it the new one'
+        : '';
       res.setHeader('X-Dashboard-Stale', '1');
-      res.setHeader('X-Dashboard-Stale-Reason', sanitizeHeaderValue(`state-stale: ${staleness.reason}`));
+      res.setHeader('X-Dashboard-Stale-Reason', sanitizeHeaderValue(`state-stale: ${staleness.reason}${restartHint}`));
     }
     if (cache.lastRefreshError !== null) {
       res.setHeader('X-Dashboard-Stale', '1');
@@ -642,6 +659,13 @@ export async function startDashboardServer(options: DashboardServerOptions): Pro
     if (req.headers['prefer'] === 'respond-async') {
       void refresher.runInBackground();
       sendJson(res, 202, { refreshing: true });
+      return;
+    }
+
+    // The page's automatic refresh, moments after startup's: serve that one.
+    if (req.headers['x-dashboard-auto-refresh'] === '1' && refresher.hasRefreshedRecently()) {
+      applyStalenessHeaders(res);
+      sendJson(res, 200, cache.jsonData);
       return;
     }
 

@@ -232,6 +232,22 @@ describe('useDashboard', () => {
     expect(result.current.data?.stats.mergedPRs).toBe(7);
   });
 
+  it('marks only the automatic refresh as one the server may answer without GitHub', async () => {
+    const data = makeDashboardData();
+    for (let i = 0; i < 3; i++) mockFetchOk(data);
+    const { result } = renderHook(() => useDashboard());
+    await vi.waitFor(() => expect(result.current.loading).toBe(false));
+
+    await triggerAutoRefresh();
+    await act(async () => {
+      await result.current.refresh();
+    });
+
+    const calls = mockFetch.mock.calls as Array<[string, { headers?: Record<string, string> }?]>;
+    const refreshes = calls.filter(([url]) => url === '/api/refresh');
+    expect(refreshes.map(([, init]) => init?.headers?.['X-Dashboard-Auto-Refresh'])).toEqual(['1', undefined]);
+  });
+
   it('auto-refresh failure preserves cached data and does not set error', async () => {
     const cached = makeDashboardData();
     mockFetchOk(cached);

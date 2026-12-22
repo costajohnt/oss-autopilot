@@ -64,12 +64,16 @@ interface RefresherDeps {
   cache: DashboardCache;
   gistSync: GistSyncCoordinator;
   token: DashboardToken;
-  /** Pick up state other processes wrote, before fetching. True when it changed. */
-  reloadState: () => Promise<boolean>;
+  /** Pick up state other processes wrote, before fetching; sets `cache.needsRebuild` when it changed. */
+  reloadState: () => Promise<void>;
 }
+
+/** How recent a refresh must be for the page's automatic one to skip GitHub. */
+const RECENT_REFRESH_MS = 60_000;
 
 export class DashboardRefresher {
   private inFlight: Promise<void> | null = null;
+  private lastSuccessAt: number | null = null;
 
   constructor(private readonly deps: RefresherDeps) {}
 
@@ -79,6 +83,7 @@ export class DashboardRefresher {
     try {
       await this.refresh();
       cache.lastRefreshError = null;
+      this.lastSuccessAt = Date.now();
     } catch (error) {
       cache.lastRefreshError = describeRefreshRefusal(error)?.message ?? errorMessage(error);
       throw error;
@@ -97,14 +102,18 @@ export class DashboardRefresher {
     gistSync.clearRecoveryLossNotices();
     // Rebuild now: no later request sees this change again, so if the fetch
     // fails the page would stay on the old payload.
-    if (await reloadState()) cache.rebuild(gistSync.stateManager.getState());
+    await reloadState();
+    if (cache.needsRebuild) cache.rebuild(gistSync.stateManager.getState());
     warn(MODULE, 'Refreshing dashboard data from GitHub...');
     const result = await this.fetchWithRenewal();
-    // The fetch saved to the local cache only, and nothing may ask for data
-    // again before this server stops.
-    if (gistSync.stateManager.isGistMode()) await gistSync.flushPendingGistSync();
     cache.adoptFetchResult(result);
     cache.rebuild(gistSync.stateManager.getState(), result.allMergedPRs, result.allClosedPRs);
+    if (!gistSync.stateManager.isGistMode()) return;
+    // The fetch saved to the local cache only, and nothing may ask for data
+    // again before this server stops. The page can already load what it
+    // found; the second rebuild is for the warnings this push sets or clears.
+    await gistSync.flushPendingGistSync();
+    cache.rebuild(gistSync.stateManager.getState());
   }
 
   /** Fetch, and once more with a renewed token when GitHub answers 401 (#2150). */
@@ -120,10 +129,20 @@ export class DashboardRefresher {
       warn(MODULE, 'GitHub rejected the token; asking the gh CLI for its current one');
       const renewed = await token.renew();
       if (!renewed || renewed === current) throw error;
-      // The rejected token may be what halted Gist recovery.
-      gistSync.unhaltRecovery();
+      gistSync.noteTokenRenewed();
       return fetchDashboardData(renewed);
     }
+  }
+
+  /**
+   * Whether this server refreshed from GitHub within the last minute. The
+   * page asks for a refresh by itself shortly after it loads, and cannot know
+   * that the one from startup has just finished. The digest's age would not
+   * tell: a `daily` moments ago makes it new, without the issue
+   * conversations only a refresh loads.
+   */
+  hasRefreshedRecently(): boolean {
+    return this.lastSuccessAt !== null && Date.now() - this.lastSuccessAt < RECENT_REFRESH_MS;
   }
 
   /** Refresh from GitHub, or join the refresh already running. Rejects when it fails. */

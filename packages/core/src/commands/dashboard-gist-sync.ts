@@ -63,6 +63,9 @@ export class GistSyncCoordinator {
   private degradedMutationCount = 0;
   private recoveryLossNotices: string[] = [];
 
+  /** The Gist-backed manager in use when the token was renewed: its client keeps the token it was built with. */
+  private managerWithOldToken: StateManager | null = null;
+
   constructor(
     /** The server's current token, read per recovery attempt: it can be renewed (#2150). */
     private readonly getToken: () => string | null,
@@ -76,6 +79,20 @@ export class GistSyncCoordinator {
    * gist recovery replaces the core singleton mid-flight (#1433). */
   get stateManager(): StateManager {
     return this.manager;
+  }
+
+  /** GitHub rejected the server's token and it now uses another one (#2150). */
+  noteTokenRenewed(): void {
+    // The rejected token may be what halted recovery.
+    this.unhaltRecovery();
+    if (this.manager.isGistMode()) this.managerWithOldToken = this.manager;
+  }
+
+  /** Gist sync still uses a rejected token, and only a restart gives it the
+   * new one: a degraded bootstrap gets it from maybeRecoverGist, a healthy
+   * client is never rebuilt. */
+  needsRestartForToken(): boolean {
+    return this.manager === this.managerWithOldToken && !this.gistBootstrapDegraded();
   }
 
   /** Record a mutation's checkpoint outcome. `null` means the push succeeded

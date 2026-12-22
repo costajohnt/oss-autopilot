@@ -61,7 +61,8 @@ import { wrapUntrustedContent } from '../core/untrusted-content.js';
 import { computeStrategy, shouldComputeStrategy, type StrategyResult } from '../core/strategy.js';
 import { debug, warn } from '../core/logger.js';
 import { emptyPRCountsResult } from '../core/github-stats.js';
-import { updateMonthlyAnalytics, withPreviousRows } from './dashboard-data.js';
+import type { FetchPRsResult } from '../core/pr-monitor.js';
+import { isShelvedForDisplay, openPRRefs, updateMonthlyAnalytics, withPreviousRows } from './dashboard-data.js';
 import {
   deduplicateDigest,
   compactActionableIssues,
@@ -201,8 +202,7 @@ export interface DailyCheckResult {
 // ---------------------------------------------------------------------------
 
 interface FetchedPRData {
-  prs: FetchedPR[];
-  failures: PRCheckFailure[];
+  openFetch: FetchPRsResult;
   mergedCounts: Map<string, { count: number; lastMergedAt: string | null }>;
   /** Which count searches hit their pagination cap, leaving `mergedCounts` / `closedCounts` partial. */
   truncatedSearches: { merged: boolean; closed: boolean };
@@ -306,10 +306,21 @@ function recordIssueMonitorNotes(
   }
 }
 
+/** The open-PR rows this run saves, by the dashboard refresh's rule; see {@link withPreviousRows}. */
+function rowsToSave(openFetch: FetchPRsResult, recentlyClosedPRs: ClosedPR[], recentlyMergedPRs: MergedPR[]) {
+  const stateManager = getStateManager();
+  return withPreviousRows(openFetch, stateManager.getState(), [
+    ...recentlyClosedPRs,
+    ...recentlyMergedPRs,
+    ...stateManager.getClosedPRs(),
+    ...stateManager.getMergedPRs(),
+  ]);
+}
+
 async function fetchPRData(prMonitor: PRMonitor, token: string, warnings: DailyWarning[]): Promise<FetchedPRData> {
   // Fetch all open PRs fresh from GitHub
   const fetchResult = await prMonitor.fetchUserOpenPRs();
-  const { prs, failures } = fetchResult;
+  const { failures } = fetchResult;
 
   // Log any failures (but continue with successful checks)
   if (failures.length > 0) {
@@ -374,7 +385,7 @@ async function fetchPRData(prMonitor: PRMonitor, token: string, warnings: DailyW
     recentlyClosedPRs,
     recentlyMergedPRs,
     claims: state.activeIssues,
-    openPRs: prs,
+    openPRs: rowsToSave(fetchResult, recentlyClosedPRs, recentlyMergedPRs).prs,
     ledgerClosedPRs: getStateManager().getClosedPRs(),
     ledgerMergedPRs: getStateManager().getMergedPRs(),
   });
@@ -430,8 +441,7 @@ async function fetchPRData(prMonitor: PRMonitor, token: string, warnings: DailyW
     mergedTotalCount: mergedResult.totalCount,
     closedTotalCount: closedResult.totalCount,
     successorGaps,
-    prs,
-    failures,
+    openFetch: fetchResult,
     mergedCounts,
     closedCounts,
     monthlyCounts,
@@ -451,7 +461,7 @@ async function fetchPRData(prMonitor: PRMonitor, token: string, warnings: DailyW
  */
 async function updateRepoScores(
   prMonitor: PRMonitor,
-  prs: FetchedPR[],
+  openFetch: FetchPRsResult,
   mergedCounts: Map<string, { count: number; lastMergedAt: string | null }>,
   truncatedSearches: { merged: boolean; closed: boolean },
   closedCounts: Map<string, number>,
@@ -459,6 +469,7 @@ async function updateRepoScores(
   warnings: DailyWarning[],
 ): Promise<void> {
   const stateManager = getStateManager();
+  const { prs } = openFetch;
 
   // Batch all synchronous score mutations for a single disk write.
   // Per-repo try-catch: a single corrupted repo should not prevent updates to others.
@@ -471,7 +482,7 @@ async function updateRepoScores(
 
       // Re-key transferred repos and evict reopened/merged PRs from the closed
       // ledger before anything below reads or writes repoScores (#1923).
-      syncLedgersWithGitHub(stateManager, searchedPRs, prs);
+      syncLedgersWithGitHub(stateManager, searchedPRs, openPRRefs(openFetch));
 
       // Reset stale repos first (so excluded/removed repos get zeroed).
       // Guard: if the API returned zero results but we have existing repos with merged PRs,
@@ -651,10 +662,9 @@ async function updateRepoScores(
  */
 function partitionPRs(
   prMonitor: PRMonitor,
-  prs: FetchedPR[],
+  openFetch: FetchPRsResult,
   recentlyClosedPRs: ClosedPR[],
   recentlyMergedPRs: MergedPR[],
-  failures: PRCheckFailure[],
   warnings: DailyWarning[],
 ): PartitionedPRs {
   const stateManager = getStateManager();
@@ -668,11 +678,15 @@ function partitionPRs(
   // (unshelve, lastDigest). Reading them from the state loaded before the
   // network phases would persist decisions the dashboard already superseded.
   stateManager.reloadIfChanged();
-  const overrideFailures: string[] = [];
-  const overriddenPRs = applyStatusOverrides(prs, stateManager.getState(), overrideFailures);
-  for (const failure of overrideFailures) {
-    recordWarning(warnings, 'partition', 'apply status override', null, failure);
-  }
+  const withOverrides = (rows: FetchedPR[]): FetchedPR[] => {
+    const overrideFailures: string[] = [];
+    const overridden = applyStatusOverrides(rows, stateManager.getState(), overrideFailures);
+    for (const failure of overrideFailures) {
+      recordWarning(warnings, 'partition', 'apply status override', null, failure);
+    }
+    return overridden;
+  };
+  const overriddenPRs = withOverrides(openFetch.prs);
 
   // Partition PRs into active vs shelved, auto-unshelving when maintainers engage
   const shelvedPRs: ShelvedPRRef[] = [];
@@ -727,11 +741,15 @@ function partitionPRs(
       // target=auto) a silent no-op whenever the dashboard's background
       // refresh fails. Mirrors the raw-digest contract in dashboard-data.ts
       // (which also attaches override-derived shelve info to a raw digest).
-      const savedPRs = withPreviousRows(prs, failures, stateManager.getState().lastDigest);
-      const rawDigest = prMonitor.generateDigest(savedPRs, recentlyClosedPRs, recentlyMergedPRs);
-      rawDigest.shelvedPRs = shelvedPRs;
+      const saved = rowsToSave(openFetch, recentlyClosedPRs, recentlyMergedPRs);
+      const rawDigest = prMonitor.generateDigest(saved.prs, recentlyClosedPRs, recentlyMergedPRs);
+      if (saved.carriedPRs) rawDigest.carriedPRs = saved.carriedPRs;
+      // Its totals cover the carried rows too, which come after the loaded ones.
+      const carried = withOverrides(saved.prs.slice(openFetch.prs.length));
+      const carriedShelved = carried.filter((pr) => isShelvedForDisplay(pr, stateManager.getState().config));
+      rawDigest.shelvedPRs = [...shelvedPRs, ...carriedShelved.map((pr) => toShelvedPRRef(pr))];
       rawDigest.autoUnshelvedPRs = autoUnshelvedPRs;
-      rawDigest.summary.totalActivePRs = activePRs.length;
+      rawDigest.summary.totalActivePRs = activePRs.length + carried.length - carriedShelved.length;
       stateManager.setLastDigest(rawDigest);
     });
   } catch (error) {
@@ -1241,8 +1259,7 @@ async function executeDailyCheckInternal(token: string): Promise<DailyCheckResul
 
   // Phase 1: Fetch all PR data from GitHub
   const {
-    prs,
-    failures,
+    openFetch,
     mergedCounts,
     truncatedSearches,
     mergedTotalCount,
@@ -1259,9 +1276,10 @@ async function executeDailyCheckInternal(token: string): Promise<DailyCheckResul
     commentedIssues,
     successorGaps,
   } = await fetchPRData(prMonitor, token, warnings);
+  const { prs, failures } = openFetch;
 
   // Phase 2: Update repo scores (signals, star counts, trust sync)
-  await updateRepoScores(prMonitor, prs, mergedCounts, truncatedSearches, closedCounts, searchedPRs, warnings);
+  await updateRepoScores(prMonitor, openFetch, mergedCounts, truncatedSearches, closedCounts, searchedPRs, warnings);
 
   // Merges and closes since each ledger's newest entry, fetched before Phase 3 adds to it (#1924, #1925).
   const [mergedGap, closedGap] = await Promise.all([
@@ -1405,10 +1423,9 @@ async function executeDailyCheckInternal(token: string): Promise<DailyCheckResul
   // Phase 4: Partition PRs, generate and save digest
   const { activePRs, shelvedPRs, digest } = partitionPRs(
     prMonitor,
-    prs,
+    openFetch,
     recentlyClosedPRs,
     recentlyMergedPRs,
-    failures,
     warnings,
   );
 

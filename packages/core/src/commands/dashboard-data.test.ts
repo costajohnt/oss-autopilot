@@ -200,6 +200,13 @@ function makeDigest(overrides: Partial<DailyDigest> = {}): DailyDigest {
   return makeDailyDigest({ generatedAt: new Date().toISOString(), ...overrides });
 }
 
+function daysAgo(days: number): string {
+  const date = new Date(Date.now() - days * 24 * 60 * 60 * 1000);
+  return date.toISOString();
+}
+
+const savedUrls = (digest: DailyDigest) => digest.openPRs.map((pr) => pr.url);
+
 /** Make the first `count` batches fail at the save, after their mutations ran. */
 function failBatches(count: number, makeError: () => Error): void {
   let calls = 0;
@@ -1687,7 +1694,8 @@ describe('fetchDashboardData', () => {
       expect(result.digest.openPRs.map((pr) => pr.url)).toEqual([loaded.url, failed.url]);
       expect(result.digest.summary.totalActivePRs).toBe(2);
       expect(mockSetLastDigest).toHaveBeenCalledWith(result.digest);
-      expect(result.partialFailures).toEqual(['could not load 1 open PR(s), 1 shown from an earlier refresh']);
+      expect(Object.keys(result.digest.carriedPRs ?? {})).toEqual([failed.url]);
+      expect(result.partialFailures).toEqual(['could not load 1 open PR(s)']);
     });
 
     it('still reports a PR no earlier digest knows', async () => {
@@ -1696,7 +1704,8 @@ describe('fetchDashboardData', () => {
       const result = await fetchDashboardData('test-token');
 
       expect(result.digest.openPRs.map((pr) => pr.url)).toEqual([loaded.url]);
-      expect(result.partialFailures).toEqual(['could not load 1 open PR(s), 0 shown from an earlier refresh']);
+      expect(result.digest.carriedPRs).toBeUndefined();
+      expect(result.partialFailures).toEqual(['could not load 1 open PR(s)']);
     });
 
     it('treats it as open for the closed ledger and as engaged for its issue', async () => {
@@ -1723,6 +1732,145 @@ describe('fetchDashboardData', () => {
       const result = await fetchDashboardData('test-token');
 
       expect(result.partialFailures).toEqual(['look up engaged issues', 'could not check 2 issue conversation(s)']);
+    });
+  });
+
+  describe('open PRs a truncated search did not return', () => {
+    const returned = makeFetchedPR({ repo: 'o/r', number: 1 });
+    const unseen = makeFetchedPR({ repo: 'o/r', number: 2 });
+    const yesterday = daysAgo(1);
+    const ended = { url: unseen.url, repo: 'o/r', number: 2, title: 'ended', closedAt: yesterday, mergedAt: yesterday };
+
+    /** The digest an earlier run saved, holding the row this search misses. */
+    function savedEarlier(overrides: Partial<DailyDigest> = {}): void {
+      const lastDigest = { ...makeMockDigest([returned, unseen]), generatedAt: yesterday, ...overrides };
+      mockGetState.mockReturnValue(makeDefaultState({ lastDigest }));
+    }
+
+    beforeEach(() => {
+      savedEarlier();
+      mockGenerateDigest.mockImplementation((prs: never[]) => makeMockDigest(prs));
+      mockFetchUserOpenPRs.mockResolvedValue({ prs: [returned], failures: [], searchTruncated: true });
+    });
+
+    it('keeps their rows, dated by the digest that last saw them', async () => {
+      const { digest } = await fetchDashboardData('test-token');
+
+      expect(savedUrls(digest)).toEqual([returned.url, unseen.url]);
+      expect(digest.carriedPRs).toEqual({ [unseen.url]: yesterday });
+      // Not seen open now, so a closed-ledger row for it must stay.
+      expect(mockEvictClosedPRs).toHaveBeenCalledWith([returned.url]);
+    });
+
+    it('drops them when the search was complete', async () => {
+      mockFetchUserOpenPRs.mockResolvedValue({ prs: [returned], failures: [] });
+
+      const { digest } = await fetchDashboardData('test-token');
+
+      expect(savedUrls(digest)).toEqual([returned.url]);
+      expect(digest.carriedPRs).toBeUndefined();
+    });
+
+    it.each([
+      ['the recently closed list', () => mockFetchRecentlyClosedPRs.mockResolvedValue([ended])],
+      ['the recently merged list', () => mockFetchRecentlyMergedPRs.mockResolvedValue([ended])],
+      ['the closed gap', () => mockFetchClosedPRsSince.mockResolvedValue({ prs: [ended], truncated: false })],
+      ['the merged gap', () => mockFetchMergedPRsSince.mockResolvedValue({ prs: [ended], truncated: false })],
+      ['the closed ledger', () => mockGetClosedPRs.mockReturnValue([ended])],
+      ['the merged ledger', () => mockGetMergedPRs.mockReturnValue([ended])],
+    ])('drops one that %s names', async (_label, arrange) => {
+      arrange();
+
+      const { digest } = await fetchDashboardData('test-token');
+
+      expect(savedUrls(digest)).toEqual([returned.url]);
+    });
+
+    it('drops one in an organisation no longer tracked: the fetch left it out on purpose', async () => {
+      const elsewhere = makeFetchedPR({ repo: 'other/r', number: 3 });
+      mockFetchUserOpenPRs.mockResolvedValue({ prs: [elsewhere], failures: [], searchTruncated: true });
+      const { config, lastDigest } = mockGetState() as ReturnType<typeof makeDefaultState>;
+      mockGetState.mockReturnValue(makeDefaultState({ lastDigest, config: { ...config, untrackedOrgs: ['O'] } }));
+
+      const { digest } = await fetchDashboardData('test-token');
+
+      expect(savedUrls(digest)).toEqual([elsewhere.url]);
+    });
+
+    it('keeps the first date while unseen, and drops the row after a week', async () => {
+      const sixDaysAgo = daysAgo(6);
+      savedEarlier({ carriedPRs: { [unseen.url]: sixDaysAgo } });
+      const within = await fetchDashboardData('test-token');
+      expect(within.digest.carriedPRs).toEqual({ [unseen.url]: sixDaysAgo });
+
+      savedEarlier({ carriedPRs: { [unseen.url]: daysAgo(8) } });
+      const after = await fetchDashboardData('test-token');
+      expect(savedUrls(after.digest)).toEqual([returned.url]);
+    });
+
+    it('starts the week again when the search reports the PR open but it fails to load', async () => {
+      savedEarlier({ carriedPRs: { [unseen.url]: daysAgo(8) } });
+      mockFetchUserOpenPRs.mockResolvedValue({ prs: [returned], failures: [{ prUrl: unseen.url, error: 'HTTP 502' }] });
+
+      const { digest } = await fetchDashboardData('test-token');
+
+      expect(savedUrls(digest)).toEqual([returned.url, unseen.url]);
+      expect(Date.parse(digest.carriedPRs?.[unseen.url] ?? '')).toBeGreaterThan(Date.parse(yesterday));
+    });
+
+    it('keeps them on the auto-unshelved list', async () => {
+      savedEarlier({ autoUnshelvedPRs: [unseen as unknown as ShelvedPRRef] });
+
+      const { digest } = await fetchDashboardData('test-token');
+
+      expect(digest.autoUnshelvedPRs.map((ref) => ref.url)).toEqual([unseen.url]);
+    });
+  });
+
+  describe('a digest another run saved while this refresh was fetching', () => {
+    const listedByDaily = makeFetchedPR({ repo: 'o/r', number: 7 });
+
+    /** `daily` saves its digest just before this refresh reloads. */
+    function dailySaves(generatedAt: string): DailyDigest {
+      const byDaily = { ...makeMockDigest([listedByDaily]), generatedAt };
+      const state = makeDefaultState({ lastDigest: makeMockDigest() });
+      mockGetState.mockReturnValue(state);
+      mockReloadIfChanged.mockImplementationOnce(() => {
+        state.lastDigest = byDaily;
+        return true;
+      });
+      return byDaily;
+    }
+
+    beforeEach(() => {
+      mockGenerateDigest.mockImplementation((prs: never[]) => makeMockDigest(prs));
+      mockFetchUserOpenPRs.mockResolvedValue({
+        prs: [makeFetchedPR({ repo: 'o/r', number: 1 })],
+        failures: [{ prUrl: 'https://github.com/o/r/pull/2', error: 'HTTP 502' }],
+      });
+    });
+
+    it('stays, with the closed rows that run added, and is what the page gets', async () => {
+      const soon = new Date(Date.now() + 60_000);
+      const byDaily = dailySaves(soon.toISOString());
+
+      const result = await fetchDashboardData('test-token');
+
+      expect(result.digest).toBe(byDaily);
+      expect(mockSetLastDigest).not.toHaveBeenCalled();
+      expect(mockEvictClosedPRs).not.toHaveBeenCalled();
+      // Still reported: the other run may have missed the same PR.
+      expect(result.partialFailures).toEqual(['could not load 1 open PR(s)']);
+    });
+
+    it('is replaced when it was generated before this refresh began', async () => {
+      const earlier = new Date(Date.now() - 60_000);
+      dailySaves(earlier.toISOString());
+
+      const result = await fetchDashboardData('test-token');
+
+      expect(result.digest.openPRs.map((pr) => pr.number)).toEqual([1]);
+      expect(mockEvictClosedPRs).toHaveBeenCalled();
     });
   });
 

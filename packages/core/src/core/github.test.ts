@@ -28,7 +28,7 @@ vi.mock('@octokit/plugin-retry', () => ({
 }));
 
 // Must import after mocks are set up
-const { checkRateLimit, getOctokit, getRateLimitCallbacks } = await import('./github.js');
+const { checkRateLimit, getOctokit, getRateLimitCallbacks, setMaxRateLimitWait } = await import('./github.js');
 
 describe('checkRateLimit', () => {
   beforeEach(() => {
@@ -123,6 +123,24 @@ describe('getOctokit', () => {
 });
 
 describe('rate limit callbacks', () => {
+  it.each(['onRateLimit', 'onSecondaryRateLimit'] as const)(
+    '%s waits any time by default, and only up to the maximum once one is set',
+    (name) => {
+      const callbacks = getRateLimitCallbacks();
+      const asked = { method: 'GET', url: '/search/issues' };
+      try {
+        expect(callbacks[name](3000, asked, {}, 0)).toBe(true);
+        // A client that already exists follows the new maximum.
+        setMaxRateLimitWait(60);
+        expect(callbacks[name](3000, asked, {}, 0)).toBe(false);
+        expect(callbacks[name](61, asked, {}, 0)).toBe(false);
+        expect(callbacks[name](60, asked, {}, 0)).toBe(true);
+      } finally {
+        setMaxRateLimitWait(Infinity);
+      }
+    },
+  );
+
   it('onRateLimit should retry on first attempt', () => {
     const { onRateLimit } = getRateLimitCallbacks();
     const result = onRateLimit(60, { method: 'GET', url: '/search/issues' }, {} as any, 0);

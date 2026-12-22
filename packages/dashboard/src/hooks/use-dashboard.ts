@@ -116,9 +116,9 @@ export function useDashboard() {
     setAutoRefreshFailures(0);
   }, []);
 
-  const buildPostInit = useCallback((body?: string): RequestInit => {
+  const buildPostInit = useCallback((body?: string, extraHeaders?: Record<string, string>): RequestInit => {
     const init: RequestInit = { method: 'POST' };
-    const headers: Record<string, string> = {};
+    const headers: Record<string, string> = { ...extraHeaders };
     if (body !== undefined) {
       headers['Content-Type'] = 'application/json';
       init.body = body;
@@ -129,9 +129,9 @@ export function useDashboard() {
   }, []);
 
   const postWithCsrf = useCallback(
-    async (url: string, body?: string): Promise<JsonResult> => {
+    async (url: string, body?: string, extraHeaders?: Record<string, string>): Promise<JsonResult> => {
       try {
-        return await fetchJsonWithToken(url, buildPostInit(body));
+        return await fetchJsonWithToken(url, buildPostInit(body, extraHeaders));
       } catch (err) {
         if (!(err instanceof CsrfRejectedError) && !(err instanceof ConflictError)) throw err;
         // Recoverable rejections, both retried the same way:
@@ -148,7 +148,7 @@ export function useDashboard() {
         } catch {
           throw err;
         }
-        return fetchJsonWithToken(url, buildPostInit(body));
+        return fetchJsonWithToken(url, buildPostInit(body, extraHeaders));
       }
     },
     [buildPostInit],
@@ -175,7 +175,9 @@ export function useDashboard() {
   const silentRefresh = useCallback(async () => {
     try {
       setRefreshing(true);
-      applyResult(await postWithCsrf('/api/refresh'));
+      // Marked as automatic: the server skips GitHub when it refreshed within
+      // the last minute, as it does at startup.
+      applyResult(await postWithCsrf('/api/refresh', undefined, { 'X-Dashboard-Auto-Refresh': '1' }));
       setError(null);
     } catch (e) {
       // Background failure stays non-blocking (cached data is still shown),

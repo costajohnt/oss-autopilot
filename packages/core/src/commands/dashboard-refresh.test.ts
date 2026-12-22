@@ -48,7 +48,9 @@ vi.mock('./dashboard-data.js', async (importOriginal) => ({
 import * as http from 'node:http';
 import { getStateManager, resetStateManager, StateManager } from '../core/index.js';
 import { ConfigurationError } from '../core/errors.js';
-import { makeDailyDigest } from '../core/test-utils.js';
+import { getRateLimitCallbacks, setMaxRateLimitWait } from '../core/github.js';
+import { makeDailyDigest, makeFetchedPR } from '../core/test-utils.js';
+import type { DailyDigest } from '../core/types.js';
 import type { DashboardFetchResult } from './dashboard-data.js';
 import { getDashboardPidPath, startDashboardServer } from './dashboard-server.js';
 
@@ -60,7 +62,7 @@ const SIGNALS = ['SIGINT', 'SIGTERM'] as const;
 interface Reply {
   status: number;
   headers: http.IncomingHttpHeaders;
-  body: { lastUpdated?: string; error?: string; code?: string };
+  body: { lastUpdated?: string; error?: string; code?: string; partialFailures?: string[] };
 }
 
 /** Set up afresh for each test. */
@@ -92,7 +94,12 @@ async function start(token: string | null): Promise<void> {
 }
 
 /** The Host and Origin checks know the requested port, 0, not the one the OS chose. */
-function request(method: string, urlPath: string, headers: Record<string, string> = {}): Promise<Reply> {
+function request(
+  method: string,
+  urlPath: string,
+  headers: Record<string, string> = {},
+  payload?: unknown,
+): Promise<Reply> {
   return new Promise((resolve, reject) => {
     const req = http.request(env.base + urlPath, { method, headers: { host: 'localhost:0', ...headers } }, (res) => {
       let body = '';
@@ -105,7 +112,7 @@ function request(method: string, urlPath: string, headers: Record<string, string
       });
     });
     req.on('error', reject);
-    req.end();
+    req.end(payload === undefined ? undefined : JSON.stringify(payload));
   });
 }
 
@@ -119,15 +126,39 @@ async function shownAge(): Promise<string | undefined> {
 
 /** POST /api/refresh with the CSRF token of an earlier GET, or of a new one. */
 async function postRefresh(earlier?: Reply): Promise<Reply> {
-  const primed = earlier ?? (await getData());
-  const csrf = String(primed.headers['x-csrf-token']);
-  return request('POST', '/api/refresh', { origin: 'http://localhost:0', 'x-csrf-token': csrf });
+  return post('/api/refresh', earlier);
 }
 
+async function post(
+  urlPath: string,
+  earlier?: Reply,
+  payload?: unknown,
+  headers: Record<string, string> = {},
+): Promise<Reply> {
+  const primed = earlier ?? (await getData());
+  const csrf = String(primed.headers['x-csrf-token']);
+  return request('POST', urlPath, { origin: 'http://localhost:0', 'x-csrf-token': csrf, ...headers }, payload);
+}
+
+/** What the page sends by itself a few seconds after it loads. */
+const autoRefresh = () => post('/api/refresh', undefined, undefined, { 'x-dashboard-auto-refresh': '1' });
+
+const SHELVE = { action: 'move', target: 'shelved', url: 'https://github.com/o/r/pull/1' };
+
 /** What a `daily` in a terminal does: load the state file, change it, save it. */
-function saveDailyRunFromCli(): void {
+function saveDailyRunFromCli(overrides: Partial<DailyDigest> = {}): void {
   const cli = new StateManager();
-  cli.setLastDigest(makeDailyDigest({ generatedAt: SAVED_BY_CLI_AT }));
+  cli.setLastDigest(makeDailyDigest({ generatedAt: SAVED_BY_CLI_AT, ...overrides }));
+}
+
+/** A server whose state lives in a healthy Gist; returns its manager. */
+function useGist(): StateManager {
+  const manager = getStateManager();
+  vi.spyOn(manager, 'isGistMode').mockReturnValue(true);
+  vi.spyOn(manager, 'getGistHealth').mockReturnValue({ mode: 'gist', degraded: null });
+  vi.spyOn(manager, 'hasUnpushedChanges').mockReturnValue(true);
+  vi.spyOn(manager, 'refreshFromGist').mockResolvedValue(false);
+  return manager;
 }
 
 /** GitHub answers 401 to `old` and accepts any other token. */
@@ -238,6 +269,180 @@ describe('a daily run in a terminal (#2149)', () => {
     expect(failed.status).toBe(500);
 
     expect(await shownAge()).toBe(SAVED_BY_CLI_AT);
+  });
+
+  it('says which of its rows are from an earlier run', async () => {
+    await start(null);
+    const [fresh, carried] = [1, 2].map((number) => makeFetchedPR({ repo: 'o/r', number }));
+
+    saveDailyRunFromCli({ openPRs: [fresh, carried], carriedPRs: { [carried.url]: CACHED_AT } });
+
+    const { body } = await getData();
+    expect(body.partialFailures).toEqual(['1 open PR(s) shown from an earlier refresh']);
+  });
+
+  it('clears what the last refresh reported: its error and its partial failures', async () => {
+    await start(null);
+    mocks.getGitHubToken.mockReturnValue('tok');
+    mocks.fetchDashboardData.mockResolvedValueOnce({ ...fetched(), partialFailures: ['fetch merged PR counts'] });
+    await postRefresh();
+    mocks.fetchDashboardData.mockRejectedValueOnce(new Error('GitHub is down'));
+    await postRefresh();
+    const before = await getData();
+    expect(before.headers['x-dashboard-stale']).toBe('1');
+    expect(before.body.partialFailures).toEqual(['fetch merged PR counts']);
+
+    saveDailyRunFromCli({ generatedAt: '2026-01-03T00:00:00.000Z' });
+
+    const after = await getData();
+    expect(after.headers['x-dashboard-stale']).toBeUndefined();
+    expect(after.body.partialFailures).toBeUndefined();
+  });
+
+  it('shows after an action that reloaded it and then failed', async () => {
+    await start(null);
+    const primed = await getData();
+    vi.spyOn(getStateManager(), 'batch').mockImplementationOnce(() => {
+      throw new Error('disk full');
+    });
+    saveDailyRunFromCli();
+
+    const failed = await post('/api/action', primed, SHELVE);
+    expect(failed.status).toBe(500);
+
+    expect(await shownAge()).toBe(SAVED_BY_CLI_AT);
+  });
+
+  it('shows on the load after one that could not rebuild the page', async () => {
+    await start(null);
+    vi.spyOn(getStateManager(), 'getMergedPRs').mockImplementationOnce(() => {
+      throw new Error('corrupt ledger');
+    });
+    saveDailyRunFromCli();
+
+    const failed = await getData();
+    expect(failed.headers['x-dashboard-stale']).toBe('1');
+    expect(failed.body.lastUpdated).toBe(CACHED_AT);
+
+    expect(await shownAge()).toBe(SAVED_BY_CLI_AT);
+  });
+});
+
+describe('a long rate limit', () => {
+  it('is reported at once by the server instead of waited out', async () => {
+    setMaxRateLimitWait(Infinity);
+    await start(null);
+
+    const callbacks = getRateLimitCallbacks();
+    const asked = { method: 'GET', url: '/search/issues' };
+    expect(callbacks.onRateLimit(3000, asked, {}, 0)).toBe(false);
+    // The search limit's one-minute window can be reported as 61 seconds.
+    expect(callbacks.onRateLimit(61, asked, {}, 0)).toBe(true);
+  });
+});
+
+describe("the page's automatic refresh, seconds after it loads", () => {
+  it('is answered from the startup refresh that just finished; a manual one is not', async () => {
+    await start('tok');
+    await vi.waitFor(async () => expect(await shownAge()).toBe(FETCHED_AT));
+
+    const reply = await autoRefresh();
+    expect(reply.status).toBe(200);
+    expect(reply.body.lastUpdated).toBe(FETCHED_AT);
+    expect(mocks.fetchDashboardData).toHaveBeenCalledTimes(1);
+
+    await postRefresh();
+    expect(mocks.fetchDashboardData).toHaveBeenCalledTimes(2);
+  });
+
+  it('fetches when the last refresh is over a minute old', async () => {
+    await start('tok');
+    await vi.waitFor(async () => expect(await shownAge()).toBe(FETCHED_AT));
+    const later = Date.now() + 61_000;
+    vi.spyOn(Date, 'now').mockReturnValue(later);
+
+    await autoRefresh();
+
+    expect(mocks.fetchDashboardData).toHaveBeenCalledTimes(2);
+  });
+
+  it('fetches when only a daily run made the data new, or the last refresh failed', async () => {
+    const now = new Date();
+    getStateManager().setLastDigest(makeDailyDigest({ generatedAt: now.toISOString() }));
+    await start(null);
+    mocks.getGitHubToken.mockReturnValue('tok');
+    mocks.fetchDashboardData.mockRejectedValueOnce(new Error('GitHub is down'));
+
+    const failed = await autoRefresh();
+    expect(failed.status).toBe(500);
+    await autoRefresh();
+
+    expect(mocks.fetchDashboardData).toHaveBeenCalledTimes(2);
+  });
+});
+
+describe('the Gist push after a refresh', () => {
+  it('does not hold back the data it follows', async () => {
+    useGist();
+    const pushes = { shouldHang: false, finish: undefined as (() => void) | undefined };
+    mocks.maybeCheckpoint.mockImplementation(() => {
+      if (!pushes.shouldHang) return Promise.resolve(null);
+      pushes.shouldHang = false;
+      return new Promise((resolve) => {
+        pushes.finish = () => resolve(null);
+      });
+    });
+    mocks.fetchDashboardData.mockImplementation(async () => {
+      pushes.shouldHang = true;
+      return fetched();
+    });
+    await start('tok');
+    await vi.waitFor(() => expect(pushes.finish).toBeDefined());
+
+    expect(await shownAge()).toBe(FETCHED_AT);
+    pushes.finish?.();
+  });
+
+  it('takes its own warning off the page when it succeeds', async () => {
+    useGist();
+    await start(null);
+    mocks.getGitHubToken.mockReturnValue('tok');
+    mocks.maybeCheckpoint.mockResolvedValue('Gist sync failed');
+    const moved = await post('/api/action', undefined, SHELVE);
+    expect(moved.body.partialFailures).toEqual(['Gist sync failed']);
+    mocks.fetchDashboardData.mockImplementation(async () => {
+      mocks.maybeCheckpoint.mockResolvedValue(null);
+      return fetched();
+    });
+
+    const reply = await postRefresh();
+
+    expect(reply.body.partialFailures).toBeUndefined();
+  });
+});
+
+describe('a Gist client left on the old token', () => {
+  it.each([
+    { label: 'asks for a restart once the token was renewed', token: 'old', asks: true },
+    { label: 'does not when the token never changed', token: 'new', asks: false },
+  ])('$label', async ({ token, asks }) => {
+    rejectOldToken();
+    logInAgain();
+    const manager = useGist();
+    vi.spyOn(manager, 'getStateStaleness').mockReturnValue({
+      source: 'cache',
+      reason: 'Bad credentials',
+      lastSuccessfulRefresh: null,
+      detectedAt: CACHED_AT,
+    });
+    await start(token);
+    await vi.waitFor(async () => expect(await shownAge()).toBe(FETCHED_AT));
+
+    const { headers } = await getData();
+
+    const reason = String(headers['x-dashboard-stale-reason']);
+    expect(reason).toContain('state-stale: Bad credentials');
+    expect(reason.includes('restart the dashboard')).toBe(asks);
   });
 });
 
