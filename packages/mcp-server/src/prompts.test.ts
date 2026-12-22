@@ -229,6 +229,21 @@ describe('MCP prompt registrations', () => {
       expect(text).toContain('APPROVE');
       expect(text).toContain('85/100');
     });
+
+    it("gives scout's message when the search found nothing (#2139)", async () => {
+      vi.mocked(runSearch).mockResolvedValueOnce({
+        candidates: [],
+        excludedRepos: [],
+        aiPolicyBlocklist: [],
+        hiddenOwnPRCount: 0,
+        reposAtCap: [],
+        noResultsMessage: 'No issue candidates found across all search phases.',
+      });
+      const result = await client.getPrompt({ name: 'find-issues', arguments: {} });
+      const text = (result.messages[0].content as { type: 'text'; text: string }).text;
+      expect(text).toContain('No issue candidates found across all search phases.');
+      expect(text).not.toContain('pick the best one');
+    });
   });
 
   describe('prompt error handling (#1203)', () => {

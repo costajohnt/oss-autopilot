@@ -37,6 +37,7 @@ import {
   runOvernightPushPrep,
 } from './overnight-push-prep.js';
 import type { OvernightPrepared, OvernightRecord } from '../core/types.js';
+import { ConcurrencyError } from '../core/errors.js';
 import { OvernightPreparedSchema } from '../core/state-schema.js';
 
 const mockExecFileSync = vi.mocked(execFileSync);
@@ -53,9 +54,13 @@ function fakeStateManager(initial: OvernightRecord | undefined, githubUsername =
     setLastOvernight: vi.fn((r: OvernightRecord) => {
       last = r;
     }),
+    reloadIfChanged: vi.fn(() => false),
     getState: () => ({ config: { githubUsername } }),
     isGistMode: () => false,
-  } as unknown as ReturnType<typeof getStateManager> & { setLastOvernight: ReturnType<typeof vi.fn> };
+  } as unknown as ReturnType<typeof getStateManager> & {
+    setLastOvernight: ReturnType<typeof vi.fn>;
+    reloadIfChanged: ReturnType<typeof vi.fn>;
+  };
 }
 
 /** The PR's head repository as the API names it: the login's fork, which is where the push must go (#1937). */
@@ -82,15 +87,18 @@ function fakeOctokit(opts: { login?: string; fork?: boolean; head?: string; repo
   return octokit;
 }
 
+/** `git` arguments from `-C` on, without the two `-c` settings the shared helper puts first. */
+const fromDir = (args: string[]): string[] => (args[0] === '-c' ? args.slice(4) : args);
+
 /** The `git init` and `git fetch` that copy the branch into the private repo the push runs from (#1937). */
-const isImport = (args: string[]): boolean => args[0] === 'init' || args[2] === '-c';
+const isImport = (args: string[]): boolean => args[0] === 'init' || fromDir(args)[2] === '-c';
 
 /** `git remote -v` answers with `remotes`; `git push` answers with `push` (a string) or throws it (an Error). */
 function fakeGit(remotes: string, push: string | Error = '') {
   mockExecFileSync.mockImplementation(((_cmd: string, args: string[]) => {
-    if (args[2] === 'remote') return remotes;
+    if (fromDir(args)[2] === 'remote') return remotes;
     if (isImport(args)) return '';
-    if (args[2] === 'push') {
+    if (fromDir(args)[2] === 'push') {
       if (push instanceof Error) throw push;
       return push;
     }
@@ -116,7 +124,7 @@ function record(prepared: OvernightPrepared[]): OvernightRecord {
 }
 
 function pushCalls(): string[][] {
-  return mockExecFileSync.mock.calls.filter((c) => (c[1] as string[])[2] === 'push').map((c) => c[1] as string[]);
+  return mockExecFileSync.mock.calls.map((c) => fromDir(c[1] as string[])).filter((args) => args[2] === 'push');
 }
 
 beforeEach(() => {
@@ -470,12 +478,53 @@ describe('runOvernightPushPrep', () => {
     expect(mockExecFileSync).not.toHaveBeenCalled();
   });
 
+  it('never runs git in a sibling folder whose name starts with the worktrees root (#2186)', async () => {
+    const sibling = fs.mkdtempSync(path.join(os.homedir(), '.oss-autopilot', 'worktrees-x'));
+    const outside = entry({ worktree: sibling });
+    mockGetStateManager.mockReturnValue(fakeStateManager(record([outside])));
+    fakeOctokit();
+    fakeGit(forkRemotes);
+
+    const out = await runOvernightPushPrep({ dryRun: false });
+    fs.rmSync(sibling, { recursive: true, force: true });
+
+    expect(out.results[0]).toMatchObject({ status: 'skipped', reason: expect.stringContaining('is not under') });
+    expect(mockExecFileSync).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ['the same run', 'now', { prepareCount: 7 }],
+    ['an older run', 'earlier', { prepareCount: 1 }],
+  ])('after a Gist conflict onto %s, what was pushed and the report are staged again', async (_case, runAt, kept) => {
+    const unpushed = record([entry()]);
+    const sm = Object.assign(fakeStateManager(unpushed), {
+      isGistMode: () => true,
+      setOvernightReportDocument: vi.fn(),
+    });
+    mockGetStateManager.mockReturnValue(sm);
+    fakeOctokit();
+    fakeGit(forkRemotes);
+    mockCheckpoint.mockImplementationOnce((_sm, _module, reapply) => {
+      // The refresh swaps in the Gist's copy, which has no push, and drops the staged report.
+      sm.setLastOvernight({ ...unpushed, runAt, prepareCount: 7 });
+      sm.setOvernightReportDocument.mockClear();
+      reapply?.();
+      return Promise.resolve(null);
+    });
+
+    await runOvernightPushPrep({ dryRun: false });
+
+    expect(sm.getLastOvernight()).toMatchObject({ runAt: 'now', ...kept });
+    expect(sm.getLastOvernight()?.prepared[0].pushedRef).toBe('prep/overnight/42-2026-09-18');
+    expect(sm.setOvernightReportDocument).toHaveBeenCalledWith(expect.stringContaining('(pushed to `prep/'));
+  });
+
   it('a branch that cannot be copied out of the worktree is `failed`, and nothing is pushed (#1937)', async () => {
     const sm = fakeStateManager(record([entry()]));
     mockGetStateManager.mockReturnValue(sm);
     fakeOctokit();
     mockExecFileSync.mockImplementation(((_cmd: string, args: string[]) => {
-      if (args[2] === 'remote') return forkRemotes;
+      if (fromDir(args)[2] === 'remote') return forkRemotes;
       throw new Error('boom');
     }) as never);
 
@@ -601,7 +650,7 @@ describe('runOvernightPushPrep', () => {
     fakeOctokit();
     let calls = 0;
     mockExecFileSync.mockImplementation(((_cmd: string, args: string[]) => {
-      if (args[2] === 'remote') return forkRemotes;
+      if (fromDir(args)[2] === 'remote') return forkRemotes;
       if (isImport(args)) return '';
       if (++calls === 1) throw Object.assign(new Error('boom'), { stderr: 'fatal: unable to access' });
       return '';
@@ -641,7 +690,7 @@ describe('runOvernightPushPrep', () => {
     fakeOctokit();
     let calls = 0;
     mockExecFileSync.mockImplementation(((_cmd: string, args: string[]) => {
-      if (args[2] === 'remote') return forkRemotes;
+      if (fromDir(args)[2] === 'remote') return forkRemotes;
       if (isImport(args)) return '';
       if (++calls === 1) throw Object.assign(new Error('boom'), { stderr: 'remote: Permission denied' });
       return '';
@@ -691,6 +740,30 @@ describe('runOvernightPushPrep', () => {
 
     await expect(runOvernightPushPrep({ dryRun: false })).rejects.toThrow(/too many/);
     expect(pushCalls()).toHaveLength(0);
+  });
+
+  it('reloads state before recording, so a save by another process during the pushes loses nothing (#2177)', async () => {
+    const sm = fakeStateManager(record([entry()]));
+    const save = sm.setLastOvernight.getMockImplementation() as (r: OvernightRecord) => void;
+    // Another process wrote state.json while the push ran: until a reload, the next save is refused.
+    let isStale = true;
+    sm.reloadIfChanged.mockImplementation(() => {
+      const wasStale = isStale;
+      isStale = false;
+      return wasStale;
+    });
+    sm.setLastOvernight.mockImplementation((r: OvernightRecord) => {
+      if (isStale) throw new ConcurrencyError(1, 2);
+      save(r);
+    });
+    mockGetStateManager.mockReturnValue(sm);
+    fakeOctokit();
+    fakeGit(forkRemotes);
+
+    const out = await runOvernightPushPrep({ dryRun: false });
+
+    expect(out.pushed).toBe(1);
+    expect(sm.getLastOvernight()!.prepared[0].pushedRef).toBe('prep/overnight/42-2026-09-18');
   });
 
   it('a report that cannot be rewritten is a warning: state is saved and the Gist is still checkpointed', async () => {

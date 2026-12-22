@@ -1,4 +1,4 @@
-import { describe, it, expect } from 'vitest';
+import { describe, it, expect, vi } from 'vitest';
 import {
   computeSuccessGrade,
   deriveGradeSignals,
@@ -257,12 +257,13 @@ describe('computeSuccessGrade', () => {
       expect(signals.avgResponseDays).toBe(12);
     });
 
-    it('returns null avgResponseDays when neither source has real data', () => {
-      const signals = deriveGradeSignals({
-        projectHealth: { avgIssueResponseDays: 0, daysSinceLastCommit: 1 },
-        repoScore: { mergedPRCount: 5, closedWithoutMergeCount: 0, avgResponseDays: null },
-      });
-      expect(signals.avgResponseDays).toBeNull();
+    it('reads the scout placeholder as not measured, and a garbage value as unknown (#2170)', () => {
+      const repoScore = { mergedPRCount: 5, closedWithoutMergeCount: 0, avgResponseDays: null };
+      const [placeholder, ...garbage] = [0, -1, NaN].map((avgIssueResponseDays) =>
+        deriveGradeSignals({ repoScore, projectHealth: { avgIssueResponseDays, daysSinceLastCommit: 1 } }),
+      );
+      expect(placeholder.avgResponseDays).toBeUndefined();
+      expect(garbage.map((signals) => signals.avgResponseDays)).toEqual([null, null]);
     });
 
     it('returns null signals when checkFailed is set', () => {
@@ -383,6 +384,37 @@ describe('computeSuccessGrade', () => {
       expect(result.score).toBe(7);
       expect(result.reason).toMatch(/unknown|missing/i);
     });
+  });
+});
+
+/** The grade of a healthy repo without history: scout always returns a response time of 0. */
+function gradeNewRepo(recentMergeRate: number | null) {
+  return gradeFromCandidate({
+    repo: 'o/r',
+    projectHealth: { recentMergeRate, repo: 'o/r', avgIssueResponseDays: 0, daysSinceLastCommit: 1 } as never,
+    getRepoScore: vi.fn(),
+  });
+}
+
+describe('grading a repo new to the user (#2170)', () => {
+  it.each([
+    [0.95, 10],
+    [0.5, 7],
+    [0.35, 4],
+    [0.05, 1],
+  ])('a merge rate of %f with a commit yesterday scores %i', (rate, score) => {
+    const grade = gradeNewRepo(rate);
+    expect(grade.score).toBe(score);
+    expect(grade.reason).toContain('response time not measured');
+    expect(grade.reason).not.toContain('unknown');
+  });
+
+  it('keeps an approve for a middle-band repo', () => {
+    expect(reconcileRecommendation('approve', gradeNewRepo(0.35))).toBe('approve');
+  });
+
+  it('still drops a band for a signal that is really unknown', () => {
+    expect(gradeNewRepo(null)).toMatchObject({ score: 7, reason: expect.stringContaining('unknown merge rate') });
   });
 });
 

@@ -33,7 +33,7 @@ import * as fs from 'node:fs';
 import * as path from 'node:path';
 import type { Octokit } from '@octokit/rest';
 import { classifyCloseReason, classifySelfClose, type CloseContext } from '../core/close-reason.js';
-import { errorMessage, isRateLimitOrAuthError } from '../core/errors.js';
+import { errorMessage, isGraphqlRateLimited, isRateLimitOrAuthError } from '../core/errors.js';
 import {
   fetchClosedPRsSince,
   fetchMergedPRsSince,
@@ -41,7 +41,6 @@ import {
   type PRsSinceResult,
 } from '../core/github-stats.js';
 import { getOctokit, requireGitHubToken, getStateManager, parseGitHubUrl } from '../core/index.js';
-import { isGraphqlRateLimited } from '../core/pr-graphql.js';
 import { getFirstMaintainerResponseAt, MAINTAINER_RESPONSE_RULE } from '../core/review-analysis.js';
 import { maybeCheckpoint } from '../core/state.js';
 import type { PickSnapshot, StoredClosedPR, StoredMergedPR } from '../core/types.js';

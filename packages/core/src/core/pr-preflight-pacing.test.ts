@@ -31,9 +31,11 @@ describe('checkPacing (#1911)', () => {
     pushRemote: 'origin',
     github: { defaultBranch: 'main', parent: null, canPush: false, baseHeadSha: null },
     issueUrl: null,
+    isNewPr: false,
     pacing: null,
   } as unknown as PreflightFacts;
-  const NEW_PR = { ...READY, issueUrl: 'https://github.com/up/proj/issues/7' };
+  // With no issue: the caps gate every new PR (#2130).
+  const NEW_PR = { ...READY, isNewPr: true };
 
   it('passes when no cap is set', () => {
     expect(checkPacing({ ...NEW_PR, pacing: pacingAt({}) })).toEqual({
@@ -86,10 +88,10 @@ describe('checkPacing (#1911)', () => {
     expect(checkPacing({ ...NEW_PR, pacing })).toMatchObject({ status: 'pass', details: { needsFork: false } });
   });
 
-  it('is skipped without an issue: it gates a new PR only', () => {
+  it('is skipped when the run is not about a new PR', () => {
     expect(checkPacing({ ...READY, pacing: pacingAt({ maxNewPrsPerDay: 5 }) })).toMatchObject({
       status: 'skipped',
-      summary: 'no issue given (the pacing caps gate a new PR)',
+      summary: 'no issue, title or body given (the pacing caps gate a new PR)',
     });
   });
 });

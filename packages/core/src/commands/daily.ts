@@ -94,6 +94,7 @@ import { fenceMergedContribution, runContributorThanksPhase } from './daily-cont
 import { batchOnFreshBaseline, filterDismissedIssues, reloadOrWarn } from './daily-dismiss-filter.js';
 import {
   applyRepoMetadata,
+  confirmRepoTransfers,
   fetchClosedLedgerGap,
   fetchMergedLedgerGap,
   resetStaleClosedCounts,
@@ -459,7 +460,7 @@ async function updateRepoScores(
   mergedCounts: Map<string, { count: number; lastMergedAt: string | null }>,
   truncatedSearches: { merged: boolean; closed: boolean },
   closedCounts: Map<string, number>,
-  searchedPRs: Array<{ url: string; title: string }>,
+  transfers: ReadonlyMap<string, string>,
   warnings: DailyWarning[],
 ): Promise<void> {
   const stateManager = getStateManager();
@@ -475,7 +476,7 @@ async function updateRepoScores(
 
       // Re-key transferred repos and evict reopened/merged PRs from the closed
       // ledger before anything below reads or writes repoScores (#1923).
-      syncLedgersWithGitHub(stateManager, searchedPRs, prs);
+      syncLedgersWithGitHub(stateManager, transfers, prs);
 
       // Reset stale repos first (so excluded/removed repos get zeroed).
       // Guard: if the API returned zero results but we have existing repos with merged PRs,
@@ -1137,7 +1138,8 @@ export function toDailyOutput(result: DailyCheckResult): DailyOutput {
   return {
     digest: deduplicateDigest(result.digest),
     capacity: result.capacity,
-    summary: result.summary,
+    // Rendered from raw titles and reply excerpts, so the whole string is data (#2173).
+    summary: wrapUntrustedContent(result.summary, 'daily-summary', { source: 'daily-summary' }),
     briefSummary: result.briefSummary,
     actionableIssues: compactActionableIssues(result.actionableIssues),
     attention: result.attention,
@@ -1263,7 +1265,8 @@ async function executeDailyCheckInternal(token: string): Promise<DailyCheckResul
   } = await fetchPRData(prMonitor, token, warnings);
 
   // Phase 2: Update repo scores (signals, star counts, trust sync)
-  await updateRepoScores(prMonitor, prs, mergedCounts, truncatedSearches, closedCounts, searchedPRs, warnings);
+  const transfers = await confirmRepoTransfers(getOctokit(token), getStateManager(), searchedPRs, warnings);
+  await updateRepoScores(prMonitor, prs, mergedCounts, truncatedSearches, closedCounts, transfers, warnings);
 
   // Merges and closes since each ledger's newest entry, fetched before Phase 3 adds to it (#1924, #1925).
   const [mergedGap, closedGap] = await Promise.all([

@@ -78,8 +78,9 @@ export function formatBriefSummary(
 
 /**
  * Format the full dashboard summary as markdown.
- * Used in JSON output for Claude to display verbatim — includes all PR sections,
- * issue replies, and capacity status.
+ * Includes all PR sections, issue replies, and capacity status. Holds raw
+ * titles and reply excerpts anyone can write; `toDailyOutput` fences the whole
+ * string for JSON output (#2173).
  */
 export function formatSummary(
   digest: DailyDigest,

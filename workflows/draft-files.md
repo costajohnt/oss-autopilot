@@ -24,6 +24,7 @@ The flow, every time:
 1. Run `draft path <name>` on its own, read the path it prints, and write the text there **with the Write tool** (not `echo`, not a heredoc). Use the printed path literally and quoted (a home directory can contain spaces); a shell variable does not survive to the next tool call.
 2. Run `draft show "<draft-path>" --json` and show the user `data.content`, complete, inside a code fence longer than any run of backticks in it. What you show comes from that output, not from your memory of what you wrote.
 3. After the user approves, run the command with `--body-file` (or `--from-file`) and `--expect-sha256 <data.sha256>`. If the file changed since step 2, the command fails before posting or storing anything: go back to step 2.
+   `pr-create` publishes two files, so it takes one hash for each: `--title-file` with `--expect-title-sha256` and `--body-file` with `--expect-body-sha256`, both required (#2145).
 4. After an edit, repeat from step 2. Write the file again only when the user dictated the change; if they edited the file on disk, just rerun `draft show`.
 5. Delete the draft (`rm -- "<draft-path>"`, that exact path) once the command succeeds, and when the user abandons it. Drafts left behind are removed after 30 days.
 

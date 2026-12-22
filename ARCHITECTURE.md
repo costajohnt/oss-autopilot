@@ -148,14 +148,14 @@ Debug and warning output goes to stderr via the logger, so it never contaminates
 | `policy get` / `set` / `reset` | `policy.ts` | Per-repo contribution policy: AI policy, disclosure, CLA, commit rules, PR gate (#1953) |
 | `attestation-prs` | `attestation-prs.ts` | List the user's open PRs in repos whose docs ask contributors to personally test, review or explain their change (#2101) |
 | `manifest` | `cli-registry.ts` | Print the registered command list + version (used by plugin contract tests) |
-| `pr-template` | `pr-template.ts` | Fetch a repository's PR description template |
+| `pr-template` | `pr-template.ts` | Fetch a repository's PR description templates and the default one |
 | `ledger-backfill` | `ledger-backfill.ts` | Fill missing outcome-ledger fields: opened date, closing issue, close reason, list vet score (#1824) |
 | `eval` | `eval.ts` | Calibration and outcome report from the outcome ledger (#1825) |
 | `repo-cap` | `repo-cap.ts` | Check `owner/repo` against the per-repo open-PR cap (live open-PR count from GitHub) and `excludeRepos` |
 | `fork-prune` | `fork-prune.ts`, `core/fork-prune.ts` | List the user's forks that back no open PR and hold no unmerged work of theirs, by paginated GraphQL; dry run by default (also the MCP tool). `--apply --expect <digest>` deletes exactly the reviewed set, terminal only, never unattended, after a per-fork re-check and a fresh REST fork check (#1912) |
 | `pr-preflight` | `pr-preflight.ts` | Gate before a PR is opened: upstream drift, base and head branch, working tree, competing work on the issue, repo cap, repo policy, commit rules, and a staged title and body that are still an empty template or carry a WIP marker on a non-draft PR, or are mostly in a non-Latin script the repo's docs do not use (Latin is never refused). One `checks` entry per check plus a `verdict`; exits 1 on `fail`. Reads only (`--fetch` refreshes the remote-tracking ref; `--local` makes no GitHub call) |
-| `pr-create` | `pr-create.ts` | The only way the plugin opens a PR (#2085): runs the `pr-preflight` checks on the staged title and body and refuses on a failed GitHub read, any `fail`, or a `warn` whose `<id>:<state>` key is not in `--accept` (`competing-work` is the only `fail` it can accept, by its exact verdict), naming each check. It requires the pushed head to be the checked commit, then creates the PR with exactly that title, body and draft value. Refused when unattended; the MCP tool asks the user first |
-| `overnight run` / `record` / `implement-blocked` / `report` / `push-prep` / `schedule` | `overnight.ts`, `overnight-push-prep.ts` | Overnight prepare-and-queue run: daily check, morning report, no external side effects (#1574) |
+| `pr-create` | `pr-create.ts` | The only way the plugin opens a PR (#2085): runs the `pr-preflight` checks on the staged title and body and refuses on a failed GitHub read, any `fail`, or a `warn` whose `<id>:<state>` keys (its `acceptKeys`, one per reason it warns) are not all in `--accept` (`competing-work` is the only `fail` it can accept, by its exact verdict), naming each check. The caps on new PRs run with or without an issue, and skipped checks are reported. The title and body must match the hashes `draft show` gave for the approved text. It requires the pushed head (default: the checked-out branch in the repo `origin` points at) to be the checked commit, then creates the PR with exactly that title, body and draft value and records it for the pacing caps. Refused when unattended; the MCP tool runs the checks, then shows the user their results and asks first |
+| `overnight run` / `record` / `implement-blocked` / `publish` / `report` / `push-prep` / `schedule` | `overnight.ts`, `overnight-push-prep.ts` | Overnight prepare-and-queue run: daily check, morning report, no external side effects (#1574) |
 
 ### Build
 
@@ -246,7 +246,7 @@ ETag-based caching for GitHub API responses:
 | `stats.ts` | Contribution statistics computation (merge rate, PR counts, timeline) |
 | `comment-utils.ts` | Bot detection and acknowledgment comment filtering |
 | `pr-template.ts` | Fetch PR description templates from repositories |
-| `fork-prune.ts` | The five keep conditions of `fork-prune` (`evaluateFork`) and its paginated GraphQL reads of forks, branches and PRs (#1912) |
+| `fork-prune.ts` | The keep conditions of `fork-prune` (`evaluateFork`), its paginated GraphQL reads of forks, branches, tags and PRs, and the REST comparison of branch tips with the parent (#1912, #2128, #2129) |
 
 ## Data Flow
 

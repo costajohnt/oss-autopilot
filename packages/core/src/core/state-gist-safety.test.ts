@@ -344,6 +344,20 @@ describe('a deleted Gist', () => {
   });
 });
 
+describe('a create whose reply was lost', () => {
+  it("adds this machine's exclusions to the Gist another machine made meanwhile (#2196)", async () => {
+    t.machine.write('state.json', userState(OLD, { persistence: 'local', excludeRepos: ['mine/kept'] }));
+    vi.spyOn(t.gists.octokit.gists, 'create').mockImplementation(async () => {
+      t.gists.setState('theirs', userState(MID, { excludeRepos: ['theirs/kept'] }));
+      throw httpError(502);
+    });
+    await runConfig({ key: 'persistence', value: 'gist' });
+    await ensureGistPersistence('token');
+    expect(t.machine.read('gist-id')).toBe('theirs');
+    expect([...excludedIn('theirs')].toSorted()).toEqual(['mine/kept', 'theirs/kept']);
+  });
+});
+
 describe('a push that failed', () => {
   it('is carried by the next process', async () => {
     linkedMachine();

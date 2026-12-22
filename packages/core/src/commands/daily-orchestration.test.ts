@@ -70,6 +70,7 @@ const mockGetMergedPRWatermark = vi.fn((): string | undefined => undefined);
 const mockGetClosedPRWatermark = vi.fn((): string | undefined => undefined);
 // Search client behind the merged-ledger gap fetch (#1924); empty unless a test routes it.
 const mockSearchPRs = vi.fn();
+const mockGetRepo = vi.fn();
 
 // daily.ts imports everything from '../core/index.js', so we mock the whole barrel export.
 // PRMonitor and IssueConversationMonitor are used as classes (new PRMonitor(...)),
@@ -157,7 +158,8 @@ vi.mock('../core/index.js', async (importOriginal) => {
     })),
     requireGitHubToken: vi.fn(() => 'test-token'),
     // The merged-ledger gap fetch (#1924) searches through this client.
-    getOctokit: vi.fn(() => ({ search: { issuesAndPullRequests: mockSearchPRs } })),
+    // A possible repo rename is confirmed by reading the old name (#2141).
+    getOctokit: vi.fn(() => ({ search: { issuesAndPullRequests: mockSearchPRs }, repos: { get: mockGetRepo } })),
     formatRelativeTime: vi.fn(() => '2 days ago'),
     PRMonitor: MockPRMonitor,
     IssueConversationMonitor: MockIssueConversationMonitor,
@@ -795,6 +797,7 @@ describe('executeDailyCheck() — repo score updates', () => {
       ...makeMergedResult(new Map([['new-org/tool', { count: 1, lastMergedAt: '2026-01-01T00:00:00Z' }]])),
       searchedPRs: [{ url: 'https://github.com/new-org/tool/pull/7', title: 'fix: thing' }],
     });
+    mockGetRepo.mockResolvedValue({ data: { full_name: 'new-org/tool' } });
 
     await executeDailyCheck('test-token');
 

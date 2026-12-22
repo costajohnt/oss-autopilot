@@ -3,7 +3,17 @@ import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { fakeOctokit, type FakeWorld } from '../test-lib/fake-fork-github.js';
 
-const { mockGetOctokit, mockGetState } = vi.hoisted(() => ({ mockGetOctokit: vi.fn(), mockGetState: vi.fn() }));
+const { mockGetOctokit, mockGetState, mockReload, mockRecovery, mockGist, mockRefresh, mockStaleness } = vi.hoisted(
+  () => ({
+    mockGetOctokit: vi.fn(),
+    mockGetState: vi.fn(),
+    mockReload: vi.fn(),
+    mockRecovery: vi.fn(),
+    mockGist: vi.fn(),
+    mockRefresh: vi.fn(),
+    mockStaleness: vi.fn(),
+  }),
+);
 
 vi.mock('../core/index.js', async (importOriginal) => ({
   ...(await importOriginal<typeof import('../core/index.js')>()),
@@ -12,7 +22,11 @@ vi.mock('../core/index.js', async (importOriginal) => ({
   getStateManager: () => ({
     getState: mockGetState,
     isMissingLocalCopy: () => false,
-    getLoadRecovery: () => null,
+    reloadIfChanged: mockReload,
+    getLoadRecovery: mockRecovery,
+    isGistMode: mockGist,
+    refreshFromGist: mockRefresh,
+    getStateStaleness: mockStaleness,
   }),
 }));
 
@@ -21,19 +35,28 @@ import {
   FORK_PRUNE_SUMMARY_FILE,
   SCOPE_COMMAND,
   cachedForkPruneLine,
+  printForkPrune,
   referencedRepos,
   runForkPrune,
 } from './fork-prune.js';
 
 const LOGIN = 'me';
 
-function state(overrides: { keepForks?: string[]; activeIssues?: unknown[] } = {}) {
+function state(
+  overrides: { keepForks?: string[]; activeIssues?: unknown[]; workClaims?: unknown[]; lastOvernight?: unknown } = {},
+) {
   return {
     config: { keepForks: overrides.keepForks ?? [] },
     activeIssues: overrides.activeIssues ?? [],
-    workClaims: [],
+    workClaims: overrides.workClaims ?? [],
+    lastOvernight: overrides.lastOvernight,
   };
 }
+
+/** State with one claimed issue in `repo`. */
+const claimed = (repo: string) => ({
+  activeIssues: [{ url: `https://github.com/${repo}/issues/1`, status: 'claimed' }],
+});
 
 /** Three forks: one backing an open PR, one with nothing left, one holding an unmerged branch. */
 function world(extra: Partial<FakeWorld> = {}): FakeWorld {
@@ -57,11 +80,17 @@ function use(w: FakeWorld) {
 }
 
 beforeEach(() => {
+  mockReload.mockReset().mockReturnValue(false);
+  mockRecovery.mockReset().mockReturnValue(null);
+  mockGist.mockReset().mockReturnValue(false);
+  mockRefresh.mockReset().mockResolvedValue(false);
+  mockStaleness.mockReset().mockReturnValue(null);
   mockGetState.mockReturnValue(state());
 });
 
 afterEach(() => {
   vi.unstubAllEnvs();
+  vi.restoreAllMocks();
   fs.rmSync(path.join(getDataDir(), FORK_PRUNE_SUMMARY_FILE), { force: true });
 });
 
@@ -95,6 +124,136 @@ describe('fork-prune dry run (#1912)', () => {
     const out = await runForkPrune();
     expect(out.prunable).toBe(0);
     expect([...referencedRepos(state({ activeIssues: [issue] }) as never)]).toEqual(['up/done']);
+  });
+
+  it.each([
+    ['a work claim', { workClaims: [{ url: 'https://github.com/up/done/issues/4' }] }],
+    ['a prepared overnight branch', { lastOvernight: { prepared: [{ url: 'https://github.com/up/done/issues/5' }] } }],
+  ])('keeps a fork whose parent has %s in local state (#2186)', async (_name, overrides) => {
+    expect([...referencedRepos(state(overrides) as never)]).toEqual(['up/done']);
+    use(world());
+    mockGetState.mockReturnValue(state(overrides));
+    const out = await runForkPrune();
+    expect(out.prunable).toBe(0);
+  });
+
+  it('honours keepForks and claimed issues stored under a parent name from before a rename (#2129)', async () => {
+    for (const overrides of [
+      { keepForks: ['old-owner/old-name'] },
+      { activeIssues: [{ url: 'https://github.com/old-owner/old-name/issues/1', status: 'claimed' }] },
+    ]) {
+      use(world({ renames: { 'old-owner/old-name': 'up/done' } }));
+      mockGetState.mockReturnValue(state(overrides));
+      const out = await runForkPrune();
+      expect(out.prunable).toBe(0);
+      expect(out.unresolvedKeepForks).toBeUndefined();
+    }
+  });
+
+  it('reports names GitHub does not know, and keeps them in the match', async () => {
+    use(world({ missingRepos: ['gone/repo', 'up/done'] }));
+    const issue = { url: 'https://github.com/gone/repo/issues/1', status: 'claimed' };
+    mockGetState.mockReturnValue(state({ keepForks: ['up/done', 'not a name'], activeIssues: [issue] }));
+    const out = await runForkPrune();
+    expect(out.unresolvedKeepForks).toEqual(['up/done', 'not a name']);
+    expect(out.unresolvedReferences).toEqual(['gone/repo']);
+    expect(out.forks.find((f) => f.repo === 'me/done')?.reasons).toEqual(['on keepForks']);
+  });
+
+  it.each([
+    ['blocked for legal reasons', { status: 451 }],
+    [
+      'refused by an organization policy',
+      { status: 403, message: 'Resource protected by organization SAML enforcement' },
+    ],
+  ])('finishes the scan when a stored repository is %s (review)', async (_name, failure) => {
+    use(world({ readFailures: { 'blocked/repo': failure } }));
+    mockGetState.mockReturnValue(state({ keepForks: ['blocked/repo'], ...claimed('blocked/repo') }));
+    const out = await runForkPrune();
+    expect(out.unresolvedReferences).toEqual(['blocked/repo']);
+    expect(out.unresolvedKeepForks).toEqual(['blocked/repo']);
+    expect(out.prunable).toBe(1);
+  });
+
+  it.each([
+    ['401', { status: 401 }],
+    ['429', { status: 429 }],
+    ['a rate-limit 403', { status: 403, message: 'You have exceeded a secondary rate limit' }],
+    ['500', { status: 500 }],
+  ])('still stops the scan when reading a stored repository fails with %s', async (_name, failure) => {
+    use(world({ readFailures: { 'some/repo': failure } }));
+    mockGetState.mockReturnValue(state(claimed('some/repo')));
+    await expect(runForkPrune()).rejects.toMatchObject({ status: failure.status });
+  });
+
+  it('protects the parent and the source of a stored repository that is itself a fork (review)', async () => {
+    for (const overrides of [{ keepForks: ['mid/stream'] }, claimed('mid/stream')]) {
+      for (const lineage of [
+        { parent: 'Up/Done', source: 'root/x' },
+        { parent: 'other/x', source: 'Up/Done' },
+      ]) {
+        use(world({ forkOf: { 'mid/stream': lineage } }));
+        mockGetState.mockReturnValue(state(overrides));
+        const out = await runForkPrune();
+        expect(out.prunable).toBe(0);
+      }
+    }
+  });
+
+  it('keeps a fork named like a repository of local state that is gone: it may be its former parent (review)', async () => {
+    use(world({ missingRepos: ['former/done'] }));
+    mockGetState.mockReturnValue(state(claimed('former/Done')));
+    const out = await runForkPrune();
+    expect(out.unresolvedReferences).toEqual(['former/done']);
+    expect(out.forks.find((f) => f.repo === 'me/done')?.reasons).toEqual([
+      'local state refers to a repository of the same name that GitHub did not return',
+    ]);
+  });
+
+  it('keeps a fork that a closed or merged PR targets, and says where closed-PR commits remain (review)', async () => {
+    const w = world();
+    w.forks[1].finishedPRsToFork = 2;
+    use(w);
+    const out = await runForkPrune();
+    expect(out.forks.find((f) => f.repo === 'me/done')?.reasons).toEqual([
+      '2 closed or merged PR(s) target this fork: their commits may exist only in its pull request refs',
+    ]);
+    const log = vi.spyOn(console, 'log').mockImplementation(() => {});
+    printForkPrune(out);
+    expect(log).toHaveBeenCalledWith(
+      'A branch whose pull request into another repository was closed without merging counts as finished: its commits then remain only in that pull request, on the repository it targeted. A fork that is itself the target of a closed, unmerged pull request is kept.',
+    );
+  });
+
+  it('lists the branches of a prunable fork with their tips and why they are safe', async () => {
+    use(world());
+    const out = await runForkPrune();
+    expect(out.forks.find((f) => f.repo === 'me/done')?.safeBranches).toEqual([
+      { name: 'fix', tipOid: 'fix-tip', why: 'PR merged at this tip' },
+    ]);
+    const lines: string[] = [];
+    vi.spyOn(console, 'log').mockImplementation((line: string) => {
+      lines.push(line);
+    });
+    printForkPrune(out);
+    expect(lines).toContain('      safe: fix @ fix-tip: PR merged at this tip');
+  });
+
+  it('counts forks kept by a failed compare, so the user knows to run again', async () => {
+    use(
+      world({
+        forks: [
+          { repo: 'me/x', parent: 'up/x', branches: [{ name: 'main', author: 'maintainer', compareStatus: 502 }] },
+        ],
+      }),
+    );
+    const out = await runForkPrune();
+    const lines: string[] = [];
+    vi.spyOn(console, 'log').mockImplementation((line: string) => {
+      lines.push(line);
+    });
+    printForkPrune(out);
+    expect(lines).toContain('1 fork(s) kept because they could not be compared with the parent; run again later');
   });
 
   it('caches the count for the daily digest line', async () => {
@@ -148,6 +307,85 @@ describe('fork-prune --apply (#1912)', () => {
     const out = await runForkPrune({ apply: true, expect: reviewed });
     expect(out.deleted).toEqual([]);
     expect(out.error).toContain(SCOPE_COMMAND);
+  });
+
+  it.each([
+    ['a secondary rate limit', 'You have exceeded a secondary rate limit'],
+    ['an organization policy', 'Organization policy forbids deleting repositories'],
+  ])('reports a delete refused with 403 for %s with GitHub message (#2129)', async (_name, message) => {
+    const w = world({ deleteStatus: 403, deleteMessage: message });
+    const reviewed = await digest(w);
+    use(w);
+    const out = await runForkPrune({ apply: true, expect: reviewed });
+    expect(out.error).toContain(`stopped at me/done: HTTP 403: ${message}`);
+    // The token listed its scopes, delete_repo among them: the scope is not what is missing.
+    expect(out.error).not.toContain(SCOPE_COMMAND);
+  });
+
+  it('does not blame the token scope for a 403 on a read before the delete (#2129)', async () => {
+    const w = world();
+    const reviewed = await digest(w);
+    const octokit = use(w);
+    octokit.repos.get.mockRejectedValue(Object.assign(new Error('Resource not accessible'), { status: 403 }));
+    const out = await runForkPrune({ apply: true, expect: reviewed });
+    expect(out.error).toBe('stopped at me/done: HTTP 403: Resource not accessible');
+    expect(octokit.repos.delete).not.toHaveBeenCalled();
+  });
+
+  it('refuses while a keepForks entry names no repository GitHub knows (#2129)', async () => {
+    const w = world({ missingRepos: ['me/typo'] });
+    mockGetState.mockReturnValue(state({ keepForks: ['me/typo'] }));
+    const reviewed = await digest(w);
+    const octokit = use(w);
+    await expect(runForkPrune({ apply: true, expect: reviewed })).rejects.toThrow(/keepForks names a repository/);
+    expect(octokit.repos.delete).not.toHaveBeenCalled();
+  });
+
+  it('refuses when a branch of a reviewed fork moved since the dry run (#2128)', async () => {
+    const w = world();
+    const reviewed = await digest(w);
+    const fix = w.forks.find((f) => f.repo === 'me/done')?.branches[0];
+    if (fix) {
+      fix.oid = 'pushed-later';
+      fix.prs = [{ state: 'MERGED', headOid: 'pushed-later' }];
+    }
+    const octokit = use(w);
+    await expect(runForkPrune({ apply: true, expect: reviewed })).rejects.toThrow(/changed since the dry run/);
+    expect(octokit.repos.delete).not.toHaveBeenCalled();
+  });
+
+  it('skips a fork that gained a branch the parent lacks between the scan and its delete (#2128)', async () => {
+    const w = world();
+    const reviewed = await digest(w);
+    let listings = 0;
+    w.onQuery = (query, current) => {
+      if (!query.startsWith('query($owner: String!, $name: String!) {')) return;
+      listings += 1;
+      const done = current.forks.find((f) => f.repo === 'me/done');
+      if (listings === 1 && done) done.branches.push({ name: 'agent/x', author: 'claude', aheadOfParent: 1 });
+    };
+    const octokit = use(w);
+    const out = await runForkPrune({ apply: true, expect: reviewed });
+    expect(out.skipped).toEqual([
+      { repo: 'me/done', reasons: ['branch agent/x has commits the parent does not have'] },
+    ]);
+    expect(octokit.repos.delete).not.toHaveBeenCalled();
+  });
+
+  it('skips a fork whose branch moved after its re-check, right before the delete (#2128 review)', async () => {
+    const w = world();
+    const reviewed = await digest(w);
+    let listings = 0;
+    w.onQuery = (query, current) => {
+      if (!query.startsWith('query($owner: String!, $name: String!) {')) return;
+      listings += 1;
+      const fix = current.forks.find((f) => f.repo === 'me/done')?.branches[0];
+      if (listings === 2 && fix) fix.oid = 'pushed-during-check';
+    };
+    const octokit = use(w);
+    const out = await runForkPrune({ apply: true, expect: reviewed });
+    expect(out.skipped).toEqual([{ repo: 'me/done', reasons: ['its branches changed while it was checked'] }]);
+    expect(octokit.repos.delete).not.toHaveBeenCalled();
   });
 
   it('is refused in an unattended run', async () => {
@@ -226,7 +464,7 @@ describe('fork-prune --apply (#1912)', () => {
     });
     expect(out.deleted).toEqual(['me/done']);
     expect(printed).toEqual(['me/done']);
-    expect(out.error).toBe('stopped at me/done2: HTTP 500');
+    expect(out.error).toBe('stopped at me/done2: HTTP 500: HTTP 500');
     expect(octokit.repos.delete).toHaveBeenCalledTimes(2);
     expect(cachedForkPruneLine()).toMatch(/^🍴 2 forks prunable/);
   });
@@ -252,5 +490,122 @@ describe('fork-prune --apply (#1912)', () => {
   it('needs the digest from a dry run', async () => {
     use(world());
     await expect(runForkPrune({ apply: true })).rejects.toThrow(/--expect/);
+  });
+});
+
+describe('fork-prune --apply when a delete fails (#2196)', () => {
+  it('stops at a delete answered 404 while the fork can still be read (#2196)', async () => {
+    const w = world({ deleteStatus: 404 });
+    const reviewed = await digest(w);
+    use(w);
+    const out = await runForkPrune({ apply: true, expect: reviewed });
+    expect(out.deleted).toEqual([]);
+    expect(out.error).toBe('stopped at me/done: HTTP 404: HTTP 404');
+  });
+
+  it('says the fork may be deleted when the check after a failed delete fails too (#2196)', async () => {
+    const w = world();
+    const reviewed = await digest(w);
+    const octokit = use(w);
+    octokit.repos.delete.mockImplementation(async () => {
+      octokit.repos.get.mockRejectedValue(Object.assign(new Error('API rate limit exceeded'), { status: 403 }));
+      throw Object.assign(new Error('Server Error'), { status: 502 });
+    });
+    const out = await runForkPrune({ apply: true, expect: reviewed });
+    expect(out.deleted).toEqual([]);
+    expect(out.error).toBe(
+      'stopped at me/done: the delete failed (HTTP 502: Server Error) and so did the check whether the fork is gone ' +
+        '(HTTP 403: API rate limit exceeded); it may be deleted',
+    );
+  });
+});
+
+describe('fork-prune --apply re-checks (review)', () => {
+  it('gives no scope hint for a rate limit when the token lists no scopes', async () => {
+    const w = world({
+      scopes: undefined,
+      deleteStatus: 403,
+      deleteMessage: 'You have exceeded a secondary rate limit',
+    });
+    const reviewed = await digest(w);
+    use(w);
+    const out = await runForkPrune({ apply: true, expect: reviewed });
+    expect(out.error).toBe('stopped at me/done: HTTP 403: You have exceeded a secondary rate limit');
+  });
+
+  it('re-checks against local state changed on disk since the scan (review)', async () => {
+    const w = world();
+    const reviewed = await digest(w);
+    mockReload.mockImplementation(() => {
+      mockGetState.mockReturnValue(state({ keepForks: ['up/done'] }));
+      return true;
+    });
+    const octokit = use(w);
+    const out = await runForkPrune({ apply: true, expect: reviewed });
+    expect(out.skipped).toEqual([{ repo: 'me/done', reasons: ['on keepForks'] }]);
+    expect(octokit.repos.delete).not.toHaveBeenCalled();
+  });
+
+  it('re-checks against the Gist in Gist mode, and stops when it could not be refreshed (review)', async () => {
+    const w = world();
+    const reviewed = await digest(w);
+    mockGist.mockReturnValue(true);
+    mockRefresh.mockImplementation(async () => {
+      mockGetState.mockReturnValue(state({ keepForks: ['up/done'] }));
+      return true;
+    });
+    const octokit = use(w);
+    const kept = await runForkPrune({ apply: true, expect: reviewed });
+    expect(kept.skipped).toEqual([{ repo: 'me/done', reasons: ['on keepForks'] }]);
+
+    mockGetState.mockReturnValue(state());
+    mockRefresh.mockReset().mockResolvedValue(false);
+    mockStaleness.mockReturnValue({ source: 'cache', reason: 'HTTP 502' });
+    const stopped = await runForkPrune({ apply: true, expect: reviewed });
+    expect(stopped.error).toContain('local state could not be refreshed (HTTP 502)');
+    expect(octokit.repos.delete).not.toHaveBeenCalled();
+  });
+
+  it('gives no apply command after a dry run that had to recover local state (review)', async () => {
+    use(world());
+    mockRecovery.mockReturnValue({ source: 'backup', rejectedPath: null, reason: 'invalid JSON' });
+    const err = vi.spyOn(console, 'error').mockImplementation(() => {});
+    const out = await runForkPrune();
+    expect(out.prunable).toBe(1);
+    expect(out.applyCommand).toBeUndefined();
+    expect(err.mock.calls.flat().join(' ')).toContain('No apply command is given');
+  });
+
+  it('stops when local state had to be recovered: its keepForks and claims may be missing (review)', async () => {
+    const w = world();
+    const reviewed = await digest(w);
+    mockRecovery.mockReturnValue({ source: 'backup', rejectedPath: null, reason: 'invalid JSON' });
+    const octokit = use(w);
+    const out = await runForkPrune({ apply: true, expect: reviewed });
+    expect(out.error).toContain('invalid JSON');
+    expect(octokit.repos.delete).not.toHaveBeenCalled();
+  });
+
+  it('refuses while a keepForks entry cannot be read for legal reasons (review)', async () => {
+    const w = world({ readFailures: { 'blocked/repo': { status: 451 } } });
+    mockGetState.mockReturnValue(state({ keepForks: ['blocked/repo'] }));
+    const reviewed = await digest(w);
+    const octokit = use(w);
+    await expect(runForkPrune({ apply: true, expect: reviewed })).rejects.toThrow(/keepForks names a repository/);
+    expect(octokit.repos.delete).not.toHaveBeenCalled();
+  });
+
+  it('says a fork deleted since the scan no longer exists, and goes on', async () => {
+    const w = world();
+    const reviewed = await digest(w);
+    w.onQuery = (query, current) => {
+      if (query.startsWith('query($owner: String!, $name: String!) {')) {
+        current.forks = current.forks.filter((f) => f.repo !== 'me/done');
+      }
+    };
+    use(w);
+    const out = await runForkPrune({ apply: true, expect: reviewed });
+    expect(out.skipped).toEqual([{ repo: 'me/done', reasons: ['no longer exists'] }]);
+    expect(out.error).toBeUndefined();
   });
 });

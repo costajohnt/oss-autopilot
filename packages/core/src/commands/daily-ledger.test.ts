@@ -11,10 +11,12 @@ import type { ClosedPR, MergedPR } from '../core/types.js';
 import type { DailyWarning } from '../formatters/json.js';
 import {
   applyRepoMetadata,
+  confirmRepoTransfers,
   fetchClosedLedgerGap,
   fetchMergedLedgerGap,
   storeClosedLedger,
   storeMergedLedger,
+  syncLedgersWithGitHub,
 } from './daily-ledger.js';
 
 // Calls through; wrapped only so a test can see which fetch daily goes to.
@@ -569,6 +571,60 @@ describe('untracked organisations and private repositories stay out of the ledge
       expect(sm.getClosedPRs()).toHaveLength(1);
       expect(Object.keys(sm.getState().repoScores)).toContain('Acme/internal');
     });
+  });
+});
+
+describe('confirmRepoTransfers (#2141)', () => {
+  const at = daysAgo(2);
+  const searched = [{ url: 'https://github.com/new-org/tool/pull/12', title: 'Fix typo' }];
+  let sm: StateManager;
+
+  beforeEach(() => {
+    sm = new StateManager(true);
+    sm.updateConfig({ githubUsername: 'me' });
+    sm.addMergedPRs([{ url: 'https://github.com/old-owner/tool/pull/12', title: 'Fix typo', mergedAt: at }]);
+  });
+
+  /** One daily run in which GitHub answers a read of the old name with `get`. */
+  async function confirmWith(get: ReturnType<typeof vi.fn>) {
+    const warnings: DailyWarning[] = [];
+    const octokit = { repos: { get } } as unknown as Octokit;
+    const transfers = await confirmRepoTransfers(octokit, sm, searched, warnings);
+    syncLedgersWithGitHub(sm, transfers, []);
+    return { warnings, transfers };
+  }
+
+  it('renames to the name GitHub redirects the old one to', async () => {
+    const get = vi.fn().mockResolvedValue({ data: { full_name: 'new-org/tool' } });
+    const { transfers } = await confirmWith(get);
+    expect(get).toHaveBeenCalledTimes(1);
+    expect(get).toHaveBeenCalledWith({ owner: 'old-owner', repo: 'tool' });
+    expect(transfers).toEqual(new Map([['old-owner/tool', 'new-org/tool']]));
+    expect(storedUrls(sm)).toEqual(['https://github.com/new-org/tool/pull/12']);
+  });
+
+  it('leaves the history alone when the match was a coincidence', async () => {
+    const get = vi.fn().mockResolvedValue({ data: { full_name: 'old-owner/tool' } });
+    const { transfers, warnings } = await confirmWith(get);
+    expect(transfers.size).toBe(0);
+    expect(storedUrls(sm)).toEqual(['https://github.com/old-owner/tool/pull/12']);
+    expect(warnings).toEqual([]);
+  });
+
+  it.each([
+    [404, 0],
+    [500, 1],
+  ])('leaves it alone when the read fails with %i, recording %i warning(s)', async (status, count) => {
+    const get = vi.fn().mockRejectedValue(Object.assign(new Error('failed'), { status }));
+    const { warnings } = await confirmWith(get);
+    expect(storedUrls(sm)).toEqual(['https://github.com/old-owner/tool/pull/12']);
+    expect(warnings).toHaveLength(count);
+  });
+
+  it('reads nothing when no stored PR looks moved', async () => {
+    const get = vi.fn();
+    await confirmRepoTransfers({ repos: { get } } as unknown as Octokit, sm, [], []);
+    expect(get).not.toHaveBeenCalled();
   });
 });
 

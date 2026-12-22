@@ -5,7 +5,7 @@
  *
  * Counts come from local state only, never a GitHub search:
  *   - PRs: those the tool recorded when it opened them (`recentNewPRs`,
- *     written by `work release --pr`), plus the open PRs of the last digest
+ *     written by `pr-create` and `work release --pr`), plus the open PRs of the last digest
  *     (`createdAt`) and the merged and closed PRs the digest and the outcome
  *     ledger record (`openedAt`), once per URL. A PR opened outside the tool
  *     counts once a `daily` run has seen it.
