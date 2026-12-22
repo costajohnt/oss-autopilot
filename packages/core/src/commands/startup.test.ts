@@ -126,7 +126,7 @@ Just some text, no issue list items.
   });
 
   it('should detect **Done** marker as completed', () => {
-    const content = `- [#1](https://github.com/o/r/issues/1) — Item with **Done** marker
+    const content = `- [#1](https://github.com/o/r/issues/1) — Item with marker — **Done**
 - [#2](https://github.com/o/r/issues/2) — Active item
 `;
     const result = countIssueListItems(content);
@@ -157,7 +157,7 @@ Just some text, no issue list items.
     const content = `- [#1](https://github.com/o/r/issues/1) — Available 1
 - ~~[#2](https://github.com/o/r/issues/2) — Done 1~~
 - [#3](https://github.com/o/r/issues/3) — Available 2
-- [#4](https://github.com/o/r/issues/4) — Has **Done** in text
+- [#4](https://github.com/o/r/issues/4) — Has a trailing marker — **Done**
 - ~~[#5](https://github.com/o/r/issues/5) — Done 2~~
 - [#6](https://github.com/o/r/issues/6) — Available 3
 `;

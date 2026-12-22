@@ -106,6 +106,49 @@ describe('runSkipAdd', () => {
     expect(contents).toContain('2026-04-19 https://github.com/foo/bar/pull/42');
   });
 
+  it('stores the canonical URL, without query, fragment or trailing path (#2184)', () => {
+    const now = new Date('2026-04-19T00:00:00Z');
+    for (const suffix of ['?x=1', '#issuecomment-5', '/']) {
+      const url = `https://github.com/O/R/issues/9${suffix}`;
+      expect(runSkipAdd({ issueUrl: url, skipFilePath: skipFile, now }).url).toBe('https://github.com/O/R/issues/9');
+    }
+    const entries = fs.readFileSync(skipFile, 'utf8').split('\n').slice(3);
+    expect(entries).toEqual(['2026-04-19 https://github.com/O/R/issues/9', '']);
+  });
+
+  it('sees an entry stored with a query by an earlier version (#2184)', () => {
+    const line = '2026-04-15 https://github.com/O/R/issues/9?x=1\n';
+    fs.writeFileSync(skipFile, line);
+    const result = runSkipAdd({ issueUrl: 'https://github.com/O/R/issues/9?x=2', skipFilePath: skipFile });
+    expect(result).toMatchObject({ added: false, alreadyPresent: true });
+    expect(fs.readFileSync(skipFile, 'utf8')).toBe(line);
+  });
+
+  it('adds the URL when only another letter case is listed, since scout matches exactly', () => {
+    fs.writeFileSync(skipFile, '2026-04-15 https://github.com/o/r/issues/9\n');
+    const result = runSkipAdd({ issueUrl: 'https://github.com/O/R/issues/9', skipFilePath: skipFile });
+    expect(result).toMatchObject({ added: true, alreadyPresent: false });
+  });
+
+  it('starts a new line when the file has no final newline', () => {
+    fs.writeFileSync(skipFile, '2026-04-15 https://github.com/o/r/issues/9');
+    const now = new Date('2026-04-19T00:00:00Z');
+    runSkipAdd({ issueUrl: 'https://github.com/o/r/issues/10', skipFilePath: skipFile, now });
+    expect(fs.readFileSync(skipFile, 'utf8')).toBe(
+      '2026-04-15 https://github.com/o/r/issues/9\n2026-04-19 https://github.com/o/r/issues/10\n',
+    );
+  });
+
+  it.each(['bad', 'https://github.com/a b/c/issues/1', 'https://github.com/a/b/issues/1\n2026-01-01 x'])(
+    'rejects %j as a validation error (#2184)',
+    (issueUrl) => {
+      expect(() => runSkipAdd({ issueUrl, skipFilePath: skipFile })).toThrow(
+        expect.objectContaining({ code: 'VALIDATION_ERROR' }),
+      );
+      expect(fs.existsSync(skipFile)).toBe(false);
+    },
+  );
+
   it('rejects non-GitHub URLs', () => {
     expect(() =>
       runSkipAdd({

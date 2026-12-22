@@ -643,6 +643,8 @@ describe('runVetList', () => {
     expect(result.results[0].listStatus).toBe('still_available');
     expect(result.results[0].verification).toBeUndefined();
     expect(result.results[0].verifyError).toContain('not a verifiable issue URL');
+    // The PR URL itself is never sent to verify as an issue (#2187).
+    expect(mockVerifyIssuesBatch.mock.calls[0][1]).toEqual([]);
     // Scout is still consulted for the PR URL — pre-#1494 behavior preserved.
     expect(mockVetIssue).toHaveBeenCalledWith('https://github.com/owner/repo/pull/7');
   });

@@ -81,6 +81,18 @@ export function parseGitHubUrl(url: string): ParsedGitHubUrl | null {
 }
 
 /**
+ * An issue or PR URL without its query, fragment or trailing path
+ * (`.../pull/7/files?w=1` gives `.../pull/7`), letter case kept. Null when the
+ * whole string is not one GitHub issue or PR URL (see {@link parseGitHubUrl}).
+ */
+export function canonicalGitHubUrl(url: string): string | null {
+  const match = url.match(/^https:\/\/github\.com\/([^/]+\/[^/]+\/(?:issues|pull))\/(\d+)(?:[#/?].*)?$/);
+  if (!match) return null;
+  const canonical = `https://github.com/${match[1]}/${Number(match[2])}`;
+  return parseGitHubUrl(canonical) ? canonical : null;
+}
+
+/**
  * Case-insensitive identity of a GitHub issue or PR URL: `owner/repo#number`,
  * lowercased. Trailing slashes, `#fragment`s and `?query`s fall away because
  * only the path segments are read, and `/issues/N` and `/pull/N` map to the
