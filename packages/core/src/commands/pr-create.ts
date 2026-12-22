@@ -216,6 +216,8 @@ async function createOrFind(octokit: Octokit, request: CreateRequest) {
   } catch (err) {
     return existingPr(octokit, request, err);
   }
+  // Octokit returns a reply that broke off after its headers as a success, with the text it got as data.
+  if (!data.html_url) return existingPr(octokit, request, new Error('the reply was cut off'));
   assertOpenedAsChecked(data, request);
   return { prUrl: data.html_url, number: data.number, draft: data.draft === true, alreadyExisted: false };
 }
