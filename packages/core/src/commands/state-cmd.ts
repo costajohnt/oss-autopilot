@@ -7,6 +7,7 @@ import * as fs from 'node:fs';
 import { getStateManager, resetStateManager } from '../core/state.js';
 import { atomicWriteFileSync } from '../core/state-persistence.js';
 import { ConfigurationError, errorMessage } from '../core/errors.js';
+import { mergeLocalChoices } from '../core/gist-adoption.js';
 import { readUnsyncedState, setAsideUnsyncedState } from '../core/state-copies.js';
 import { getStatePath, getGistIdPath, getStateCachePath } from '../core/paths.js';
 import { parseGitHubUrl } from '../core/urls.js';
@@ -40,7 +41,7 @@ export interface StateUnlinkOutput {
   unlinked: boolean;
   localStatePath: string;
   previousGistId: string | null;
-  /** Set when the Gist could not be read, so an older local copy was exported. */
+  /** Set when the last sync did not complete (why, and which copy was exported) or something was left out of the export. */
   warning?: string;
 }
 
@@ -97,6 +98,31 @@ export async function runStateSync(): Promise<StateSyncOutput> {
   return { pushed: true, gistId: sm.getState().gistId ?? null };
 }
 
+/** Why the last sync did not complete; null when the state held is the Gist's. */
+function staleReasonOf(sm: ReturnType<typeof getStateManager>): string | null {
+  const staleness = sm.getStateStaleness();
+  if (staleness !== null) return staleness.reason;
+  return sm.isGistDegraded() ? 'the Gist could not be read' : null;
+}
+
+/** What the export may lack; empty when nothing. */
+function exportWarning(staleReason: string | null, savedAt: string, keptPath: string | null): string {
+  const parts: string[] = [];
+  if (staleReason !== null) {
+    parts.push(
+      `The last Gist sync did not complete (${staleReason}). The exported copy was saved at ${savedAt}; changes ` +
+        'other machines made since are only in the Gist, which this command does not delete.',
+    );
+  }
+  if (keptPath !== null) {
+    parts.push(
+      'This machine had changes that were not synced. Its exclusions, bans, dismissals and shelves are in the export; ' +
+        `anything else is only in the copy kept at ${keptPath}.`,
+    );
+  }
+  return parts.join(' ');
+}
+
 export async function runStateUnlink(): Promise<StateUnlinkOutput> {
   const sm = getStateManager();
   const state = sm.getState();
@@ -118,10 +144,15 @@ export async function runStateUnlink(): Promise<StateUnlinkOutput> {
     );
   }
 
-  const isStale = sm.isGistDegraded() || sm.getStateStaleness() !== null;
+  const staleReason = staleReasonOf(sm);
+
+  // What this machine saved offline and could not sync is not in the state held
+  // here when the Gist's copy replaced it, e.g. on a conflict with another machine.
+  const unsynced = readUnsyncedState();
+  const exported = unsynced ? mergeLocalChoices(sm.getState(), unsynced).state : sm.getState();
 
   // Write current state to local state.json with persistence set to local
-  const localState = JSON.parse(JSON.stringify(sm.getState()));
+  const localState = JSON.parse(JSON.stringify(exported));
   delete localState.gistId;
   localState.config.persistence = 'local';
   atomicWriteFileSync(statePath, JSON.stringify(localState, null, 2), 0o600);
@@ -137,7 +168,7 @@ export async function runStateUnlink(): Promise<StateUnlinkOutput> {
   }
 
   // The export has its choices; left in place, a later re-link would merge them again.
-  setAsideUnsyncedState(readUnsyncedState()?.lastRunAt);
+  const keptPath = setAsideUnsyncedState(unsynced?.lastRunAt);
 
   // Out of the way, not deleted: a cache left in place marks this as a Gist machine.
   const cachePath = getStateCachePath();
@@ -152,14 +183,12 @@ export async function runStateUnlink(): Promise<StateUnlinkOutput> {
   // Reset the singleton so subsequent calls in this process use local mode
   resetStateManager();
 
+  const warning = exportWarning(staleReason, exported.lastRunAt, keptPath);
+
   return {
     unlinked: true,
     localStatePath: statePath,
     previousGistId,
-    ...(isStale && {
-      warning:
-        `The Gist could not be read, so this is the copy this machine saved last (${state.lastRunAt}). ` +
-        'Changes other machines made since are only in the Gist, which was not deleted.',
-    }),
+    ...(warning && { warning }),
   };
 }

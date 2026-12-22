@@ -42,7 +42,9 @@ function mergeDismissals(config: AgentState['config'], local: AgentState['config
     const key = findRefKey(config.dismissedIssues, url);
     if (key !== undefined && Date.parse(config.dismissedIssues[key]) >= Date.parse(dismissedAt)) continue;
     config.dismissedIssues[key ?? url] = dismissedAt;
+    // A head belongs to the dismissal it was recorded with: an older one must not outlive it.
     if (Object.hasOwn(local.dismissedPRHeads, url)) config.dismissedPRHeads[key ?? url] = local.dismissedPRHeads[url];
+    else delete config.dismissedPRHeads[key ?? url];
     count++;
   }
   return count;

@@ -25,6 +25,7 @@ import {
   getHttpStatusCode,
 } from '../core/errors.js';
 import { getDataDir } from '../core/paths.js';
+import { hasResetNotice } from '../core/state-notices.js';
 import {
   CountingGraphQL,
   UNCHECKED_OPEN_PRS,
@@ -250,6 +251,15 @@ export function cachedForkPruneLine(nowMs = Date.now()): string | null {
 
 /** List the prunable forks; with `apply`, delete them (see the module comment for the checks). */
 export async function runForkPrune(options: ForkPruneOptions = {}): Promise<ForkPruneOutput> {
+  const stateManager = getStateManager();
+  // A command that saved since the loss leaves only the notice to tell by.
+  const isLost = stateManager.getLoadRecovery()?.source === 'fresh' || hasResetNotice();
+  if (isLost || stateManager.isMissingLocalCopy()) {
+    throw new ConfigurationError(
+      'The saved state could not be read, so the forks listed in keepForks are not known. Nothing was checked or ' +
+        'deleted. Restore the state or fix the access to the state Gist, then run this again.',
+    );
+  }
   if (options.apply) {
     assertAttended('delete forks');
     if (!options.expect) {

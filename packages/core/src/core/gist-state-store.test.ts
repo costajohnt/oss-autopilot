@@ -476,8 +476,8 @@ describe('GistStateStore', () => {
       const result = await store.bootstrap();
 
       expect(result.created).toBe(true);
-      // 1 preflight + 2 search pages
-      expect(octokit.gists.list).toHaveBeenCalledTimes(3);
+      // 1 preflight + 2 search pages + the check for a Gist created at the same time
+      expect(octokit.gists.list).toHaveBeenCalledTimes(4);
     });
 
     it('names a public match in the window error without advising to delete it', async () => {
@@ -509,6 +509,17 @@ describe('GistStateStore', () => {
       const result = await store.bootstrap();
 
       expect(result.gistId).toBe('state-old');
+
+      // Created in the same second: every machine has to pick the same one, whatever the list order.
+      const twins = ['twin-b', 'twin-a', 'twin-c'].map((id) => ({
+        id,
+        description: GIST_DESCRIPTION,
+        public: false,
+        created_at: '2025-01-01T00:00:00Z',
+      }));
+      octokit.gists.list.mockResolvedValue({ data: twins });
+      fs.rmSync(path.join(tmpDir, 'gist-id'));
+      expect((await new GistStateStore(octokit).bootstrap()).gistId).toBe('twin-a');
       const logged = errorSpy.mock.calls.map((call) => String(call[0])).join('\n');
       expect(logged).toMatch(
         /Using the oldest, state-old; ignoring state-new\. Delete the others, or write state-old to .*gist-id/,
@@ -620,8 +631,11 @@ describe('GistStateStore', () => {
       expect(result.state.config.setupComplete).toBe(true);
     });
 
-    it('should return fresh state when state.json is missing from Gist', async () => {
+    it('refuses a Gist without state.json and leaves the cache alone, instead of starting blank', async () => {
       const gistId = 'empty-gist';
+      const cachePath = path.join(tmpDir, 'state-cache.json');
+      fs.writeFileSync(cachePath, makeStateJson());
+      const cached = fs.readFileSync(cachePath, 'utf8');
 
       fs.writeFileSync(path.join(tmpDir, 'gist-id'), gistId);
       // Gist exists but has no state.json file
@@ -634,10 +648,8 @@ describe('GistStateStore', () => {
       });
 
       const store = new GistStateStore(octokit);
-      const result = await store.bootstrap();
-
-      expect(result.state.version).toBe(4);
-      expect(result.state.config.setupComplete).toBe(false);
+      await expect(store.bootstrap()).rejects.toThrow(/empty-gist has no state\.json\. Nothing was changed/);
+      expect(fs.readFileSync(cachePath, 'utf8')).toBe(cached);
     });
 
     it('should preserve corrupt content and rethrow GistCorruptError rather than degrade (#1201, #1367)', async () => {

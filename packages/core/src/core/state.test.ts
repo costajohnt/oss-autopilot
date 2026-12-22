@@ -1543,7 +1543,7 @@ describe('StateManager Gist staleness marker (#1193)', () => {
       lastRefreshError: null,
     };
     // Wire the mock gist store onto the manager (protected field).
-    (manager as unknown as { gistStore: unknown }).gistStore = mockGistStore;
+    (manager as unknown as { gistStore: unknown }).gistStore = Object.assign(mockGistStore, { getGistId: () => 'g1' });
   });
 
   it('returns null when state is current', () => {
@@ -1839,6 +1839,7 @@ const makeManager = () => {
     refreshFromGist: vi.fn().mockResolvedValue({ status: 'refreshed' }),
     cachedFiles: new Map([['state.json', JSON.stringify(manager.getState())]]),
     lastRefreshError: null,
+    getGistId: () => 'g1',
   };
   (manager as unknown as { gistStore: unknown }).gistStore = store;
   return { manager, store };
@@ -1878,6 +1879,7 @@ describe('StateManager.checkpoint gistDegraded (#1510)', () => {
   const makeMockGistStore = (push: ReturnType<typeof vi.fn>) => ({
     setState: vi.fn(),
     push,
+    getGistId: () => 'g1',
   });
 
   it('flips gistDegraded to true when push fails after retries', async () => {

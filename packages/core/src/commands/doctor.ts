@@ -18,6 +18,7 @@ import { promisify } from 'node:util';
 
 import { getGitHubTokenAsync, getOctokit, getStatePath, renderUnknownModeWarning } from '../core/index.js';
 import { AgentStateSchema } from '../core/state-schema.js';
+import { isDamagedLeftover } from '../core/state.js';
 import { assertNotNewerVersion, migrateState } from '../core/state-persistence.js';
 import { NewerStateVersionError, errorMessage, getHttpStatusCode, isRateLimitError } from '../core/errors.js';
 import { getGistIdPath, getStateCachePath, resolveDataDir } from '../core/paths.js';
@@ -239,6 +240,15 @@ export function checkStateFile(options?: { statePathOverride?: string }): Doctor
     };
   }
   try {
+    if (options?.statePathOverride === undefined && isDamagedLeftover()) {
+      return {
+        name: 'state.json valid',
+        status: 'warning',
+        message: 'state.json is damaged and not used: this machine keeps its state in a Gist (see Gist sync)',
+        remediation:
+          'The next command that syncs moves the file aside and says whether anything was lost. Do not restore a backup: it would bring back older state',
+      };
+    }
     const raw = fs.readFileSync(statePath, 'utf8');
     const parsed = JSON.parse(raw);
     assertNotNewerVersion(parsed, 'state file');
@@ -293,7 +303,7 @@ function storedMode(file: string): { mode: string } | 'missing' | 'unreadable' {
 function effectiveMode(cache: ReturnType<typeof storedMode>, hasGistId: boolean): string {
   const local = storedMode(getStatePath());
   if (typeof local === 'object') return local.mode;
-  if (typeof cache === 'object') return cache.mode;
+  if (typeof cache === 'object') return hasGistId && cache.mode === 'local' ? 'gist' : cache.mode;
   return cache === 'unreadable' || hasGistId ? 'gist' : 'local';
 }
 

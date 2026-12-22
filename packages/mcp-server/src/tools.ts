@@ -295,7 +295,7 @@ function isConcurrencyConflict(e: unknown): boolean {
 export async function reloadExternalState(options: { force?: boolean } = {}): Promise<void> {
   const stateManager = getStateManager();
   if (!stateManager.isGistMode()) {
-    // Another process may have switched this machine to the Gist: connect on the next call.
+    // Another process may have switched this machine to the Gist: connect again.
     if (stateManager.reloadIfChanged() && stateManager.isGistDegraded()) resetGistInitMemo();
     return;
   }
@@ -310,6 +310,8 @@ export async function reloadExternalState(options: { force?: boolean } = {}): Pr
     if (e instanceof NewerStateVersionError) throw e;
     console.error('[MCP] State reload failed; proceeding on cached state:', e);
   }
+  // The Gist was deleted: only a new bootstrap finds or creates another.
+  if (stateManager.needsGistBootstrap()) resetGistInitMemo();
 }
 
 /**
@@ -319,6 +321,38 @@ export async function reloadExternalState(options: { force?: boolean } = {}): Pr
  */
 function runBody<T>(fn: () => Promise<T>): Promise<T> {
   return getStateManager().runMutation(fn);
+}
+
+interface GistInitOutcome {
+  degradedCause: GistDegradedCause | null;
+  /** Set when init failed hard and a repair tool runs through it. */
+  hardInitWarning: string | null;
+}
+
+async function initGist(isRepairTool: boolean): Promise<GistInitOutcome> {
+  try {
+    return { degradedCause: await ensureGistInit(), hardInitWarning: null };
+  } catch (e) {
+    const reason = gistInitFailureReason(e, isRepairTool);
+    return { degradedCause: null, hardInitWarning: renderGistWarning({ reason }) };
+  }
+}
+
+/**
+ * {@link reloadExternalState}, and Gist init again when the reload found that
+ * a completed init no longer holds: another process joined the Gist, or the
+ * Gist was deleted. Without it the body would run on the offline copy and
+ * report success for a change the next sync may not take in.
+ */
+async function reloadAndInit(
+  before: GistInitOutcome,
+  isRepairTool: boolean,
+  options: { force?: boolean } = {},
+): Promise<GistInitOutcome> {
+  // Null after a degraded init too, which this call has just tried.
+  const wasInitialized = gistInitPromise !== null;
+  await reloadExternalState(options);
+  return wasInitialized && gistInitPromise === null ? initGist(isRepairTool) : before;
 }
 
 /** Standard MCP text content result. */
@@ -360,19 +394,12 @@ function wrapTool<A>(
 ): (args: A) => Promise<ReturnType<typeof ok | typeof err>> {
   return async (args: A) => {
     try {
-      let degradedCause: GistDegradedCause | null;
-      let hardInitWarning: string | null = null;
-      try {
-        degradedCause = await ensureGistInit();
-      } catch (e) {
-        const reason = gistInitFailureReason(e, options.gistRepairTool === true);
-        degradedCause = null;
-        hardInitWarning = renderGistWarning({ reason });
-      }
+      const isRepairTool = options.gistRepairTool === true;
+      let init = await initGist(isRepairTool);
       // Pick up external writes (CLI in a terminal, another machine via the
       // Gist) before running the body — reads stop serving boot-time state
       // and mutations stop tripping the stale-mtime CAS forever (#1439).
-      await reloadExternalState();
+      init = await reloadAndInit(init, isRepairTool);
       let data: unknown;
       try {
         data = await runBody(() => fn(args));
@@ -384,9 +411,10 @@ function wrapTool<A>(
         // own mutation — every mutating tool is an absolute set operation,
         // so re-applying it on a fresh baseline is safe. A second
         // consecutive conflict surfaces as the normal error result.
-        await reloadExternalState({ force: true });
+        init = await reloadAndInit(init, isRepairTool, { force: true });
         data = await runBody(() => fn(args));
       }
+      const { degradedCause, hardInitWarning } = init;
       // PR/issue titles and branch-ref names are written by strangers, and
       // an arbitrary MCP host never sees the plugin's injection-awareness
       // block: fence them in every tool result (#1931), as resources.ts and

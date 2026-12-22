@@ -209,6 +209,17 @@ export function releaseLock(lockPath: string, held: string): void {
   }
 }
 
+/** Run `action` holding the lock on `filePath`, so that a check and the write that relies on it are one step. */
+export function withFileLock<T>(filePath: string, action: () => T): T {
+  const lockPath = `${filePath}.lock`;
+  const held = acquireLock(lockPath);
+  try {
+    return action();
+  } finally {
+    releaseLock(lockPath, held);
+  }
+}
+
 /** Throw unless the lock file still holds what {@link acquireLock} wrote (it was taken over meanwhile). */
 function assertLockHeld(lockPath: string, held: string): void {
   if (readLockFile(lockPath) === held) return;
@@ -394,6 +405,22 @@ function tryRestoreFromBackup(): AgentState | null {
   return null;
 }
 
+/** Whether {@link tryRestoreFromBackup} would find a backup to restore. */
+export function hasUsableBackup(): boolean {
+  const backupDir = getBackupDir();
+  const names = fs.readdirSync(backupDir).filter((f) => f.startsWith('state-') && f.endsWith('.json'));
+  return names.some((name) => {
+    try {
+      const data = fs.readFileSync(path.join(backupDir, name), 'utf8');
+      const raw: unknown = JSON.parse(data);
+      return AgentStateSchema.safeParse(migrateState(raw)).success;
+    } catch (err) {
+      debug(MODULE, `Backup ${name} is not usable`, err);
+      return false;
+    }
+  });
+}
+
 /**
  * Details about a recovery that happened during {@link loadState} — set when
  * the main state file was unreadable (JSON parse error) or structurally
@@ -439,6 +466,21 @@ function isSameIdentity(a: StateFileIdentity, b: StateFileIdentity): boolean {
   return a.mtimeMs === b.mtimeMs && a.ino === b.ino && a.size === b.size;
 }
 
+/** The identity of `state.json` as it is now, or null when there is none. */
+export function stateFileIdentity(): StateFileIdentity | null {
+  return fs.existsSync(getStatePath()) ? statFileIdentity(getStatePath()) : null;
+}
+
+/** Run `action` under the state lock if `state.json` is still the file `expected` names; false when it is not. */
+export function didActOnStateFile(expected: StateFileIdentity, action: () => void): boolean {
+  return withFileLock(getStatePath(), () => {
+    const current = stateFileIdentity();
+    if (current === null || !isSameIdentity(current, expected)) return false;
+    action();
+    return true;
+  });
+}
+
 /**
  * Result of {@link loadState}: the loaded state, the file's identity for
  * change detection, and (only when the main file was rejected) recovery
@@ -459,7 +501,9 @@ function recovered(state: AgentState, fileId: StateFileIdentity | null, recovery
       ? 'It was restored from the newest usable backup, so the last saved change is lost.'
       : 'There was no usable backup, so settings and history are back to their defaults.';
   const kept = recovery.rejectedPath === null ? '' : ` The damaged file was kept at ${recovery.rejectedPath}.`;
-  recordStateNotice(`state.json was damaged (${recovery.reason}). ${outcome}${kept}`);
+  recordStateNotice(`state.json was damaged (${recovery.reason}). ${outcome}${kept}`, {
+    isReset: recovery.source === 'fresh',
+  });
   return { state, fileId, recovery };
 }
 

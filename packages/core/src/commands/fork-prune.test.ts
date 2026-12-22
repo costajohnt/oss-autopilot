@@ -9,7 +9,11 @@ vi.mock('../core/index.js', async (importOriginal) => ({
   ...(await importOriginal<typeof import('../core/index.js')>()),
   getOctokit: mockGetOctokit,
   requireGitHubToken: () => 'ghp_test',
-  getStateManager: () => ({ getState: mockGetState }),
+  getStateManager: () => ({
+    getState: mockGetState,
+    isMissingLocalCopy: () => false,
+    getLoadRecovery: () => null,
+  }),
 }));
 
 import { getDataDir } from '../core/paths.js';

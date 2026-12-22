@@ -1477,6 +1477,9 @@ async function executeDailyCheckInternal(token: string): Promise<DailyCheckResul
   } catch (err) {
     // A conflict cannot be recovered here (nothing re-applies a daily run):
     // the next refresh drops this run's changes, so say that, not "retry".
+    // Held for the next sync, they would bring back what the user removed
+    // elsewhere during the run, and a new run finds them again.
+    if (err instanceof GistConcurrencyError) getStateManager().forgetUnpushedChanges();
     const cause =
       err instanceof GistConcurrencyError
         ? new Error(

@@ -623,7 +623,7 @@ export async function runSetup(options: SetupOptions): Promise<SetupOutput> {
       if (warning) warnings.push(warning);
       warnings.push(
         `Gist sync is off on this machine; its state is now in ${localStatePath}. The Gist was not deleted, and other ` +
-          'machines keep using it. Restart a running dashboard or MCP server to pick this up.',
+          'machines keep using it. A running dashboard or MCP server switches with its next request.',
       );
     }
     return {

@@ -32,7 +32,10 @@ import {
   createFreshState,
   atomicWriteFileSync,
   assertNotNewerVersion,
+  didActOnStateFile,
+  hasUsableBackup,
   migrateState,
+  stateFileIdentity,
   warnMalformedWorkClaims,
   type LoadRecoveryInfo,
   type StateFileIdentity,
@@ -54,13 +57,17 @@ import {
 } from './errors.js';
 import { GistStateStore, type OctokitLike } from './gist-state-store.js';
 import { preserveRejected } from './stale-data.js';
+import { mergeLocalChoices } from './gist-adoption.js';
 import {
   createGistModeState,
   inGistMode,
-  readOfflineState,
+  readOfflineCopy,
   readStateCache,
+  reportUnmerged,
   saveUnsyncedState,
   setAsideUnsyncedState,
+  wholeCopy,
+  type HeldCopy,
 } from './state-copies.js';
 import { recordStateNotice } from './state-notices.js';
 import * as guidelinesStoreModule from './guidelines-store.js';
@@ -190,7 +197,7 @@ async function pushOrWarn(stateManager: StateManager, callerModule: string): Pro
   const msg =
     'Gist checkpoint push failed after retry; the local mutation is saved but NOT synced yet. ' +
     'A running MCP server or dashboard retries the push before its next Gist refresh; ' +
-    'a new CLI run starts from the Gist without it, so re-run the command there';
+    'a new CLI run carries over exclusions, bans, dismissals and shelves only, so re-run the command there for any other change';
   warn(callerModule, msg);
   return msg;
 }
@@ -288,8 +295,12 @@ export class StateManager {
    * written, because one saying `local` would end Gist mode for good.
    */
   private isCacheOnly = false;
-  /** Stamp of the unsynced copy whose choices are in `state` but not in the Gist yet, because pushing the merge failed. */
-  private pendingMerge: string | null = null;
+  /** The unsynced copy that `state` has taken in and the Gist has not: written here, or found at the start. */
+  private held: HeldCopy | null = null;
+  /** That copy was made for the change whose push failed last, and holds nothing older that is unsynced. */
+  private isHoldLastChange = false;
+  /** The `state.json` that was merged at bootstrap, to be moved away once a push has carried it. */
+  private mergedFile: MergedStateFile | null = null;
   /** Gist machine with no readable copy of its state: the state held here is blank and must not be saved. */
   private hasNoLocalCopy = false;
 
@@ -314,6 +325,7 @@ export class StateManager {
     this.isCacheOnly = copy?.isCacheOnly ?? false;
     this.gistDegraded = this.isCacheOnly;
     this.hasNoLocalCopy = copy?.isBlank ?? false;
+    this.held = copy?.held ?? null;
     if (copy) {
       this.lastLoadedFileId = null;
       return copy.state;
@@ -340,13 +352,18 @@ export class StateManager {
     const gistStore = new GistStateStore(octokit);
 
     // Local state, if any, is migrated into a new Gist or merged into an existing one.
+    const leftoverId = stateFileIdentity();
     const isLeftoverDamaged = isDamagedLeftover();
-    const local = fs.existsSync(getStatePath()) && !isLeftoverDamaged ? loadState() : null;
+    const local = leftoverId === null || isLeftoverDamaged ? null : loadState();
+    const fileId = local ? local.fileId : leftoverId;
+    const wasLive = isLeftoverDamaged && isStateFileNewerThanCache();
+    const mergedFile = fileId && { fileId, wasLive, state: local?.state ?? null };
     const result = local ? await gistStore.bootstrapWithMigration(local.state) : await gistStore.bootstrap();
     const localRecovery = local?.recovery ?? null;
     // From here the Gist and the cache hold everything, so state.json must not
     // compete with them on a later start.
-    if (!result.degraded && result.pendingMerge === undefined) retireStateFile(isLeftoverDamaged);
+    const isMerged = !result.degraded && result.held === undefined;
+    if (isMerged && mergedFile) retireStateFile(mergedFile, result.state);
 
     const manager = new StateManager(true); // start in-memory
     manager.state = inGistMode(result.state);
@@ -354,22 +371,24 @@ export class StateManager {
       manager.state.gistId = result.gistId;
     }
     manager.gistStore = gistStore;
-    manager.gistDegraded = result.degraded ?? false;
+    // Without an ID the store cannot push: degraded, or the Gist was deleted during the merge.
+    manager.gistDegraded = gistStore.getGistId() === null;
     manager.inMemoryOnly = false; // re-enable persistence
     // Surface a recovery that happened while loading the local file for Gist
     // migration — the recovered (or fresh) state is what got migrated.
     manager.loadRecovery = localRecovery;
+    manager.held = result.held ?? null;
+    manager.mergedFile = isMerged ? null : mergedFile;
+    manager.hasNoLocalCopy = result.hasNoLocalCopy ?? false;
     // Same derived bookkeeping as refreshFromGist: repair counts a capped
     // daily run left below the ledger, without counting it as un-pushed (#1897).
     manager.tryReconcilePRCounts();
-    manager.pendingMerge = result.pendingMerge ?? null;
-    manager.unpushed = manager.pendingMerge !== null;
-    manager.hasNoLocalCopy = result.hasNoLocalCopy ?? false;
-    if (result.notice) recordStateNotice(result.notice);
+    manager.unpushed = !manager.gistDegraded && manager.held !== null;
+    if (result.notice) recordStateNotice(result.notice, { isReset: result.isReset });
 
     // Seed the staleness marker if bootstrap fell back to the local cache —
     // a `daily` running on a cron right after this start needs to know.
-    if (result.degraded) {
+    if (manager.gistDegraded) {
       manager.staleness = {
         source: 'cache',
         reason: 'initial Gist bootstrap fell back to local cache',
@@ -409,6 +428,7 @@ export class StateManager {
       return;
     }
     const before = structuredClone(this.state);
+    const beforeFileId = this.lastLoadedFileId;
     this._batching = true;
     this._batchDirty = false;
     try {
@@ -416,6 +436,8 @@ export class StateManager {
         fn();
       } catch (err) {
         this.state = before;
+        // With the identity of a file reloaded meanwhile, the next save would write the old state over it.
+        this.lastLoadedFileId = beforeFileId;
         throw err;
       }
       if (this._batchDirty) this.save();
@@ -490,7 +512,6 @@ export class StateManager {
    */
   save(options: { allowReloadAndLoseMutation?: boolean } = {}): void {
     if (this.hasNoLocalCopy && !this.inMemoryOnly) throw new ConfigurationError(NO_LOCAL_COPY);
-    const basedOn = this.state.lastRunAt;
     this.state.lastRunAt = new Date().toISOString();
     if (this.gistStore) this.unpushed = true;
 
@@ -498,10 +519,12 @@ export class StateManager {
       return;
     }
 
-    if (this.isCacheOnly) {
-      // Not caught as below: here the cache is the only copy of the change.
+    // No Gist to push to: the next sync has to find this change on disk. Not
+    // caught as below, and the unsynced file first: the cache alone would be
+    // written over by that sync.
+    if (this.isCacheOnly || this.needsGistBootstrap()) {
+      this.writeHeld();
       atomicWriteFileSync(getStateCachePath(), serializeState(this.state), 0o600);
-      saveUnsyncedState(this.state, basedOn);
       return;
     }
 
@@ -514,8 +537,6 @@ export class StateManager {
       // Gist. The trade-off is a transiently-stale offline bootstrap (#1030).
       try {
         atomicWriteFileSync(getStateCachePath(), serializeState(this.state), 0o600);
-        // No Gist to push to: the next sync has to find this change on disk.
-        if (this.gistStore.getGistId() === null) saveUnsyncedState(this.state, basedOn);
       } catch (err) {
         // Cache write failure is non-fatal (Gist remains source of truth), but
         // silent failure masks degraded-mode risk on next offline bootstrap (#994).
@@ -552,6 +573,7 @@ export class StateManager {
   async checkpoint(): Promise<boolean> {
     if (!this.gistStore) return true; // not in Gist mode
     this.gistStore.setState(serializeState(this.state));
+    const wasArmed = !this.needsGistBootstrap();
     let isPushed: boolean;
     try {
       isPushed = await this.gistStore.push();
@@ -559,6 +581,8 @@ export class StateManager {
       // A file too large to sync fails every checkpoint until state shrinks,
       // so it is a degradation, not a one-off error.
       if (err instanceof GistFileSizeError) this.gistDegraded = true;
+      if (wasArmed && this.needsGistBootstrap()) this.markStale(errorMessage(err));
+      this.holdUnpushed();
       throw err;
     }
     // A push that fails after its internal retry means the Gist is no longer
@@ -574,17 +598,76 @@ export class StateManager {
     if (isPushed) {
       this.unpushed = false;
       this.finishPendingMerge();
+    } else {
+      this.holdUnpushed();
     }
     return isPushed;
   }
 
-  /** A later push carried the merge the bootstrap could not push: the same clean-up it would have done. */
+  /**
+   * Keep a state whose push failed where the next sync finds it. In the cache
+   * alone it would be gone: the next bootstrap writes the Gist's copy over it,
+   * after the user was told that the change is saved. Never throws, because the
+   * caller has the failed push to report; when the change could not be kept
+   * either, the user is told to make it again.
+   */
+  private holdUnpushed(): void {
+    // Without a change there is nothing to keep. That includes a blank placeholder, which save() refuses.
+    if (this.inMemoryOnly || !this.unpushed) return;
+    // What a store without a Gist had saved, or found at its start, is older than this change.
+    const isFirst = this.held === null && !this.needsGistBootstrap();
+    const before = this.state;
+    try {
+      this.writeHeld();
+    } catch (err) {
+      recordStateNotice(
+        `A change could be neither synced to the Gist nor kept on this machine for the next sync ` +
+          `(${errorMessage(err)}). Run the command that made it again.`,
+      );
+      return;
+    }
+    // Another object means that a different process's unsynced choices were merged in.
+    this.isHoldLastChange = isFirst && this.state === before;
+  }
+
+  /** Write `state` to the unsynced file, taking in what another process left there. */
+  private writeHeld(): void {
+    this.isHoldLastChange = false;
+    this.state = saveUnsyncedState(this.state, this.held);
+    this.held = wholeCopy(this.state);
+  }
+
+  /** A later push carried what an earlier one could not: the same clean-up that one would have done. */
   private finishPendingMerge(): void {
-    if (this.pendingMerge === null) return;
+    if (this.held === null) return;
     // Left in place, the next start would merge the copy again and undo what the user removed since.
-    setAsideUnsyncedState(this.pendingMerge);
-    retireStateFile(false);
-    this.pendingMerge = null;
+    const keptPath = setAsideUnsyncedState(this.held.stamp);
+    if (keptPath !== null && !this.held.isWhole) reportUnmerged(this.held.stamp, keptPath);
+    this.held = null;
+    this.gistStore?.rememberGistId();
+    // Its choices were merged at the start; the user may have removed some since.
+    if (this.mergedFile) retireStateFile(this.mergedFile, null);
+    this.mergedFile = null;
+  }
+
+  /**
+   * True when this process has a Gist store that cannot reach its Gist: the
+   * bootstrap failed, or the Gist was deleted since. Only a new bootstrap helps.
+   */
+  needsGistBootstrap(): boolean {
+    return this.gistStore !== null && this.gistStore.getGistId() === null;
+  }
+
+  /** The state held here can no longer be synced by this manager, for `reason`. */
+  private markStale(reason: string): void {
+    this.gistDegraded = true;
+    const now = new Date();
+    this.staleness = {
+      reason,
+      source: 'cache',
+      lastSuccessfulRefresh: this.lastSuccessfulRefreshAt,
+      detectedAt: now.toISOString(),
+    };
   }
 
   /** Whether this StateManager is backed by a Gist. */
@@ -721,9 +804,58 @@ export class StateManager {
     return true;
   }
 
-  /** Another process switched this machine to the Gist, which moved the `state.json` this manager loaded out of the way. */
+  /**
+   * Another process switched this machine to the Gist, which moved the
+   * `state.json` this manager loaded out of the way, or left none behind when
+   * this manager started before there was one.
+   */
   private isStateFileRetired(): boolean {
-    return this.lastLoadedFileId !== null && !fs.existsSync(getStatePath()) && hasGistArtifacts();
+    if (fs.existsSync(getStatePath())) return false;
+    return this.lastLoadedFileId === null ? peekGistArtifacts() !== 'local' : hasGistArtifacts();
+  }
+
+  /**
+   * Another process ran `state --unlink` when `state.json` is back and says
+   * `local`: every new process works on that file, so what this one kept
+   * saving would reach only the Gist (#2157). Switch to it, with the choices
+   * whose push to the Gist failed.
+   */
+  private didFollowUnlink(): boolean {
+    if (this.inMemoryOnly || storedMode() !== 'local') return false;
+    if (this.unpushed) this.holdUnpushed();
+    const unpushed = this.unpushed ? this.state : null;
+    const heldStamp = this.held?.stamp;
+    this.state = this.loadFromDisk(null);
+    this.gistStore = null;
+    this.mergedFile = null;
+    this.unpushed = false;
+    this.staleness = null;
+    this.refreshCount++;
+    this.tryReconcilePRCounts();
+    if (unpushed) this.carryOver(unpushed, heldStamp);
+    return true;
+  }
+
+  /** Take the choices of `unpushed`, the state this manager had not synced when Gist sync was switched off, into the local one. */
+  private carryOver(unpushed: AgentState, heldStamp: string | undefined): void {
+    const { added, state } = mergeLocalChoices(this.state, unpushed);
+    const what = added.join('; ') || 'nothing';
+    const origin = 'Gist sync was switched off on this machine while a running process had changes it could not sync.';
+    this.state = state;
+    try {
+      this.save();
+    } catch (err) {
+      // Local mode never reads the unsynced file, so the notice is all that points to it.
+      recordStateNotice(
+        `${origin} They could not be added to state.json (${errorMessage(err)}): ${what}. Add them again; the whole ` +
+          'copy is in state-unsynced.json.',
+      );
+      return;
+    }
+    const keptPath = setAsideUnsyncedState(heldStamp) ?? 'state-unsynced.json';
+    recordStateNotice(
+      `${origin} Added to state.json: ${what}. Anything else changed was not merged; the copy was kept at ${keptPath}.`,
+    );
   }
 
   /**
@@ -796,9 +928,14 @@ export class StateManager {
 
   /** Gist mode: treat the current un-pushed saves as disposable, so the next
    * refresh replaces them without raising the lost-changes staleness marker.
-   * Only for re-derivable data (the dashboard's GitHub fetch caches). */
+   * Only for re-derivable data (the dashboard's GitHub fetch caches, a `daily`
+   * run). What the failed push held for the next sync goes with it, unless
+   * that has older changes in it. */
   forgetUnpushedChanges(): void {
     this.unpushed = false;
+    if (!this.isHoldLastChange || this.held === null) return;
+    setAsideUnsyncedState(this.held.stamp);
+    this.held = null;
   }
 
   /**
@@ -813,6 +950,7 @@ export class StateManager {
     // (audit 2026-10-30 M2). Skip it while one is running; `force` is for
     // the conflict-recovery path, which the mutation itself drives.
     if (this.mutationDepth > 0 && !options.force) return false;
+    if (this.didFollowUnlink()) return true;
     // A forced refresh outside any mutation (the MCP/dashboard conflict
     // retry) has nothing that will re-apply un-pushed changes afterwards, so
     // it would silently push the remote back over them: refuse, and let the
@@ -888,8 +1026,12 @@ export class StateManager {
       // not count as un-pushed, so the flag is reset after it runs.
       this.tryReconcilePRCounts();
       this.unpushed = false;
-      // The Gist's copy replaced the merged one, so the next start has to merge again.
-      this.pendingMerge = null;
+      // The Gist's copy replaced the one held on disk, so the next start has to
+      // merge that again, unless the caller now re-applies all it holds.
+      if (!(options.force && this.isHoldLastChange)) {
+        this.held = null;
+        this.mergedFile = null;
+      }
       // Successful refresh clears any prior staleness (#1193).
       const now = new Date();
       this.lastSuccessfulRefreshAt = now.toISOString();
@@ -920,6 +1062,7 @@ export class StateManager {
         lastSuccessfulRefresh: this.lastSuccessfulRefreshAt,
         detectedAt: new Date().toISOString(),
       };
+      if (this.needsGistBootstrap()) this.gistDegraded = true;
     }
     return refreshed;
   }
@@ -1881,17 +2024,35 @@ const NO_LOCAL_COPY =
 /** The raw `state.json` fields {@link loadGistCopy} decides on, read before any validation. */
 interface StoredModeFields {
   lastRunAt?: string;
-  config?: { persistence?: string };
+  config?: { persistence?: string; setupComplete?: boolean };
+}
+
+/** `config.persistence` as `state.json` has it; undefined when the file is missing, damaged or silent about it. */
+function storedMode(): string | undefined {
+  try {
+    return (JSON.parse(fs.readFileSync(getStatePath(), 'utf8')) as StoredModeFields | null)?.config?.persistence;
+  } catch (err) {
+    debug(MODULE, 'No mode to read from state.json', err);
+    return undefined;
+  }
 }
 
 /**
  * Whether `state.json` is damaged on a machine whose Gist cache is fine
- * (#2155). Gist mode never writes `state.json`, so it is a leftover: restoring
- * one of its backups, or starting fresh, would bring back state from before
- * the sync and could end Gist mode.
+ * (#2155). Gist mode never writes `state.json`, so one older than the cache is
+ * a leftover: restoring one of its backups, or starting fresh, would bring
+ * back state from before the sync and could end Gist mode. A newer one was
+ * the live state, and its newest backup is better than the cache; without a
+ * usable backup the cache is all there is.
  */
-function isDamagedLeftover(): boolean {
-  return fs.existsSync(getGistIdPath()) && isStateFileDamaged() && readStateCache() !== null;
+export function isDamagedLeftover(): boolean {
+  if (!fs.existsSync(getGistIdPath()) || !isStateFileDamaged() || readStateCache() === null) return false;
+  return !isStateFileNewerThanCache() || !hasUsableBackup();
+}
+
+/** By file time: the stamp inside a damaged file cannot be trusted. */
+function isStateFileNewerThanCache(): boolean {
+  return fs.statSync(getStatePath()).mtimeMs > fs.statSync(getStateCachePath()).mtimeMs;
 }
 
 /** Unparseable, or a Gist-mode file that fails validation. */
@@ -1908,25 +2069,61 @@ function isStateFileDamaged(): boolean {
   return isGist && !AgentStateSchema.safeParse(migrateState(raw)).success;
 }
 
-/** Move `state.json` out of the way once the Gist holds the state. A failure only means the next start merges it again. */
-function retireStateFile(isDamaged: boolean): void {
-  const statePath = getStatePath();
-  if (!fs.existsSync(statePath)) return;
+/** A `state.json` a bootstrap has read: which file it was, and what it held (null when damaged). */
+interface MergedStateFile {
+  fileId: StateFileIdentity;
+  state: AgentState | null;
+  /** Damaged, but saved after the cache: not a leftover. Taken before the sync writes the cache. */
+  wasLive: boolean;
+}
+
+/**
+ * Move `merged` out of the way once the Gist holds the state (`synced`). Only
+ * that file: one written since, by a server saving an exclusion or by
+ * `state --unlink`, is left for the next start. So is `merged` on a failure.
+ * Without `synced`, what the Gist lacks is not reported.
+ */
+function retireStateFile(merged: MergedStateFile, synced: AgentState | null): void {
+  const move = merged.state ? moveToPreGist : () => preserveRejected(getStatePath(), 'move');
+  let keptPath = '';
+  let didMove: boolean;
   try {
-    if (isDamaged) {
-      const keptPath = preserveRejected(statePath, 'move');
-      recordStateNotice(
-        `state.json, left over from before this machine synced through a Gist, was damaged. Nothing was lost: the ` +
-          `state comes from the Gist. The damaged file was kept at ${keptPath}.`,
-      );
-      return;
-    }
-    const preGistPath = `${statePath}.pre-gist-migration`;
-    fs.renameSync(statePath, preGistPath);
-    debug(MODULE, `Renamed ${statePath} to ${preGistPath} after Gist migration`);
+    didMove = didActOnStateFile(merged.fileId, () => {
+      keptPath = move();
+    });
   } catch (err) {
     warn(MODULE, `Failed to rename state.json after Gist migration: ${errorMessage(err)}`);
+    return;
   }
+  if (didMove) reportRetired(merged, synced, keptPath);
+  else warn(MODULE, 'state.json changed during the Gist sync; it was left for the next command');
+}
+
+/** Rename `state.json`, without replacing the copy an earlier migration left. */
+function moveToPreGist(): string {
+  const first = `${getStatePath()}.pre-gist-migration`;
+  const target = fs.existsSync(first) ? `${first}-${Date.now()}` : first;
+  fs.renameSync(getStatePath(), target);
+  return target;
+}
+
+/** Tell the user what the moved `state.json` had that the synced state lacks, if anything. */
+function reportRetired(merged: MergedStateFile, synced: AgentState | null, keptPath: string): void {
+  if (merged.state === null) {
+    const outcome = merged.wasLive
+      ? 'It was newer than the last sync and had no usable backup, so changes saved after that sync are lost. The'
+      : 'It was left over from before this machine synced through a Gist. Nothing was lost: the';
+    recordStateNotice(
+      `state.json was damaged. ${outcome} state comes from the Gist. The damaged file was kept at ${keptPath}.`,
+    );
+    return;
+  }
+  const missing = synced ? mergeLocalChoices(synced, merged.state).added : [];
+  if (missing.length === 0) return;
+  recordStateNotice(
+    `state.json was set aside as older than the last sync, going by its time stamp, and was kept at ${keptPath}. ` +
+      `It has entries that are not in the Gist and were not added: ${missing.join('; ')}. Add those you still want again.`,
+  );
 }
 
 interface GistCopy {
@@ -1934,6 +2131,7 @@ interface GistCopy {
   /** Save to `state-cache.json`; false when the copy only seeds a local-mode `state.json`. */
   isCacheOnly: boolean;
   isBlank: boolean;
+  held: HeldCopy | null;
 }
 
 /**
@@ -1944,7 +2142,8 @@ interface GistCopy {
  *   only local copy. If the cache says local mode, its content still beats
  *   the empty state a missing `state.json` would give.
  * - `state.json` says `gist`: Gist mode never updates that file, so the cache
- *   wins unless `state.json` was saved later (sync was just switched on).
+ *   wins unless `state.json` was saved later (sync was just switched on). One
+ *   that was never set up does not win over a cache that was.
  * - `state.json` is damaged: the cache, see {@link isDamagedLeftover}.
  */
 function loadGistCopy(): GistCopy | null {
@@ -1957,17 +2156,23 @@ function loadGistCopy(): GistCopy | null {
     if ((err as { code?: unknown }).code !== 'ENOENT') return null;
     if (peekGistArtifacts() !== 'local') return gistCopyFromCache();
     const cached = readStateCache();
-    return cached && { state: cached, isCacheOnly: false, isBlank: false };
+    return cached && { state: cached, isCacheOnly: false, isBlank: false, held: null };
   }
   if (local?.config?.persistence !== 'gist') return null;
-  const cached = readOfflineState();
-  if (cached === null || cached.lastRunAt < (local.lastRunAt ?? '')) return null;
-  return { state: inGistMode(cached), isCacheOnly: true, isBlank: false };
+  const offline = readOfflineCopy();
+  if (offline === null || isStateFileBetter(local, offline.state)) return null;
+  return { state: inGistMode(offline.state), isCacheOnly: true, isBlank: false, held: offline.held };
+}
+
+/** `isBetterCopy` for a `state.json` that has not been validated yet. */
+function isStateFileBetter(local: StoredModeFields, cached: AgentState): boolean {
+  const isLocalBlank = cached.config.setupComplete && local.config?.setupComplete !== true;
+  return !isLocalBlank && cached.lastRunAt < (local.lastRunAt ?? '');
 }
 
 function gistCopyFromCache(): GistCopy {
-  const cached = readOfflineState();
-  return { state: inGistMode(cached ?? createGistModeState()), isCacheOnly: true, isBlank: cached === null };
+  const { state, held } = readOfflineCopy() ?? { state: null, held: null };
+  return { held, state: inGistMode(state ?? createGistModeState()), isCacheOnly: true, isBlank: state === null };
 }
 
 // Singleton instance
@@ -2155,16 +2360,17 @@ function hasGistArtifacts(): boolean {
  * first-time Gist creation, and carries the synced config; the gist-id file
  * is written whenever a Gist is created or discovered. Either one identifies
  * a gist-configured machine whose `state.json` was renamed away by the
- * first-time migration — NOT a fresh local-mode install. A cache whose
- * config explicitly says non-gist wins over the gist-id file: it reflects
- * the most recent synced choice.
+ * first-time migration — NOT a fresh local-mode install. A cache that says
+ * `local` beside a gist-id file only means that another machine synced that
+ * setting (older releases cached it as is): leaving the Gist on this machine
+ * removes both files and writes `state.json`. A mode a newer release added
+ * still runs local (#2005).
  */
 function peekGistArtifacts(): 'gist' | 'local' | 'unreadable' {
   try {
     const raw = fs.readFileSync(getStateCachePath(), 'utf8');
-    return (JSON.parse(raw) as { config?: { persistence?: string } } | null)?.config?.persistence === 'gist'
-      ? 'gist'
-      : 'local';
+    const mode = (JSON.parse(raw) as StoredModeFields | null)?.config?.persistence ?? 'local';
+    return mode === 'gist' || (mode === 'local' && fs.existsSync(getGistIdPath())) ? 'gist' : 'local';
   } catch (err) {
     // Only Gist mode writes this file, so a damaged one still means Gist
     // mode, and bootstrapping from the Gist is what repairs it (#2155).

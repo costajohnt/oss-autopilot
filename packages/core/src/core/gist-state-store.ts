@@ -17,7 +17,9 @@
  *     the ID. A failed search degrades to the local cache; an
  *     unfinished or ambiguous one (list longer than the search window, or only
  *     a public match) throws
- *     {@link GistDiscoveryError}. Neither creates a Gist (#1926).
+ *     {@link GistDiscoveryError}. Neither creates a Gist (#1926). After
+ *     creating, the search runs again: when another process created one at the
+ *     same time, both go on with the oldest.
  *  6. Cache all Gist file contents in memory for session-scoped reads
  *  7. Write state to a local cache file for fallback
  *
@@ -60,21 +62,25 @@ import { serializeState } from './state-prune.js';
 import {
   assertNotNewerVersion,
   atomicWriteFileSync,
-  createFreshState,
   migrateState,
   warnMalformedWorkClaims,
 } from './state-persistence.js';
 import { mergeLocalChoices } from './gist-adoption.js';
+import { preserveRejected } from './stale-data.js';
 import {
   combineCopies,
   createGistModeState,
+  heldIn,
   inGistMode,
+  isBetterCopy,
   preserveRejectedGistContent,
-  readOfflineState,
+  readOfflineCopy,
   readStateCache,
   readUnsyncedState,
   saveUnsyncedState,
   setAsideUnsyncedState,
+  wholeCopy,
+  type HeldCopy,
 } from './state-copies.js';
 import { getGistIdPath, getStateCachePath } from './paths.js';
 import { debug, warn } from './logger.js';
@@ -117,6 +123,39 @@ function syncingAgain(gistId: string): string {
   return `This machine syncs with the state Gist ${gistId} again; settings and history come from it.`;
 }
 
+/** A copy of the cache when a new Gist's `seed` is made from another copy, since seeding writes over it. */
+function keepReplacedCache(seed: AgentState | null): void {
+  const cached = readStateCache();
+  if (cached === null || cached.lastRunAt === seed?.lastRunAt) return;
+  warn(MODULE, `Another local copy fills the new Gist; the cache was kept at ${keepCopy(serializeState(cached))}`);
+}
+
+function keepCopy(content: string): string {
+  return preserveRejected(getStateCachePath(), { content });
+}
+
+/** The state to go on with after connecting to a Gist, and what to tell the user about it. */
+interface TakenIn {
+  state: AgentState;
+  notice: string;
+}
+
+/** The Gist's state with the choices of `local` added; `gistState` itself when it has them all. */
+function addChoices(gistState: AgentState, local: AgentState): TakenIn {
+  const { added, state } = mergeLocalChoices(gistState, local);
+  if (added.length === 0) return { state: gistState, notice: '' };
+  return { state, notice: ` Added from this machine: ${added.join('; ')}.` };
+}
+
+/** `local` in place of the Gist's state, whose choices are added and which is kept as a copy. */
+function replaceGistState(gistId: string, gistState: AgentState, local: AgentState): TakenIn {
+  const { added, state } = mergeLocalChoices(inGistMode({ ...local, gistId }), gistState);
+  const keptPath = keepCopy(serializeState(gistState));
+  const merged = added.length > 0 ? ` Added from the Gist: ${added.join('; ')}.` : '';
+  const origin = ` This machine's copy is the better one, so settings and history come from it; what the Gist held was kept at ${keptPath}.`;
+  return { state, notice: `${origin}${merged}` };
+}
+
 /** The notice for a state Gist that is gone and was created again (#2158). */
 function recreatedNotice(goneId: string, newId: string, isSeeded: boolean): string {
   const content = isSeeded
@@ -144,13 +183,14 @@ export interface BootstrapResult {
   /** Degraded with nothing to load: `state` is a blank placeholder that must not be saved over anything. */
   hasNoLocalCopy?: boolean;
   /**
-   * `state` holds local choices the Gist does not have yet: the `lastRunAt` of
-   * the unsynced copy they came from, for {@link setAsideUnsyncedState} once a
-   * later push has carried them.
+   * The unsynced copy that `state` has taken in and the Gist has not, because
+   * this is degraded or the push failed. It stays until a push has carried it.
    */
-  pendingMerge?: string;
+  held?: HeldCopy;
   /** What the user must be told: the Gist was replaced (#2158), or local choices were merged into it (#2157). */
   notice?: string;
+  /** The notice says that an existing user's state is gone, so `state` is blank although they are not new. */
+  isReset?: boolean;
 }
 
 /**
@@ -309,7 +349,7 @@ export class GistStateStore {
       if (foundId) {
         debug(MODULE, `Found Gist via search: ${foundId}`);
         // The cache came from the Gist that is gone, so this one may lack what it holds.
-        const local = goneId === null ? readUnsyncedState() : readOfflineState();
+        const local = combineCopies(readUnsyncedState(), goneId === null ? null : readStateCache());
         return await this.switchToFoundGist(foundId, goneId, local);
       }
 
@@ -318,15 +358,7 @@ export class GistStateStore {
       debug(MODULE, 'No existing Gist found, creating new one');
       const held = readUnsyncedState();
       const seed = combineCopies(readStateCache(), held);
-      const { id, state } = seed ? await this.createGistFromState(inGistMode(seed)) : await this.createGist();
-      this.writeLocalGistId(id);
-      setAsideUnsyncedState(held?.lastRunAt);
-      return {
-        gistId: id,
-        state,
-        created: true,
-        ...(goneId !== null && { notice: recreatedNotice(goneId, id, seed !== null) }),
-      };
+      return await this.createOrJoin(seed && inGistMode(seed), goneId, held?.lastRunAt);
     } catch (err) {
       // Configuration errors (GistPermissionError, GistCorruptError) and rate
       // limits must surface, not degrade (#1367). A corrupt Gist especially:
@@ -345,10 +377,10 @@ export class GistStateStore {
       this.lastFetchedEtag = null;
       warn(MODULE, 'Gist bootstrap failed, entering degraded mode', err);
 
-      const cached = readOfflineState();
-      if (cached) {
+      const offline = readOfflineCopy();
+      if (offline) {
         debug(MODULE, 'Loaded state from local cache in degraded mode');
-        return { gistId: '', state: cached, created: false, degraded: true };
+        return { gistId: '', state: offline.state, held: offline.held ?? undefined, created: false, degraded: true };
       }
 
       // No cache either — return fresh state in degraded mode
@@ -368,15 +400,22 @@ export class GistStateStore {
     local: AgentState | null,
   ): Promise<BootstrapResult> {
     // Before the fetch, which writes over the cache. A failure here ends in degraded mode with both copies intact.
-    if (local) saveUnsyncedState(local, local.lastRunAt);
+    const held = local && saveUnsyncedState(local, wholeCopy(local));
     this.gistId = foundId;
     const gistState = await this.fetchAndCache(foundId);
-    this.writeLocalGistId(foundId);
     const reason =
       goneId === null
         ? `This machine now uses the existing state Gist ${foundId}; settings and history come from it.`
         : `The state Gist ${goneId} no longer exists; this machine now uses ${foundId}, found by its description.`;
-    return this.takeIn(foundId, gistState, local, reason);
+    const result = await this.takeIn(foundId, gistState, held, reason, goneId !== null);
+    // Until the push succeeded, the old ID is what tells the next start that its copy may be the newer one.
+    if (goneId === null || result.held === undefined) this.rememberGistId();
+    return result;
+  }
+
+  /** Save the ID of the Gist in use, for the next start. */
+  rememberGistId(): void {
+    if (this.gistId !== null) this.writeLocalGistId(this.gistId);
   }
 
   /**
@@ -384,24 +423,75 @@ export class GistStateStore {
    * file holds: its exclusions, blocklist, dismissals and shelves are merged
    * in and pushed (#2157). Only then is the file set aside, so a failed push
    * is retried by the next sync, in this process or a later one.
+   *
+   * The Gist's settings and history stay, unless it was never set up or it
+   * replaces one that is gone (`isReplacement`): whichever machine came first
+   * filled that one, however old its copy, so there the better copy wins.
    */
   private async takeIn(
     gistId: string,
     gistState: AgentState,
     local: AgentState | null,
     reason: string,
+    isReplacement = false,
   ): Promise<BootstrapResult> {
     if (local === null) return { gistId, state: gistState, created: false };
-    const { added, state } = mergeLocalChoices(gistState, local);
-    const isPushed = added.length === 0 || (await this.didPushState(state));
-    const merged = added.length > 0 ? ` Added from this machine: ${added.join('; ')}.` : '';
-    let rest = ' They could not be saved to the Gist yet; the next sync tries again.';
-    if (isPushed) {
-      const keptPath = setAsideUnsyncedState(local.lastRunAt);
-      rest = keptPath ? ` Anything else changed on this machine was not merged; its copy was kept at ${keptPath}.` : '';
+    const isOneBlank = local.config.setupComplete !== gistState.config.setupComplete;
+    const isLocalBase = (isReplacement || isOneBlank) && isBetterCopy(local, gistState);
+    const { state, notice } = isLocalBase ? replaceGistState(gistId, gistState, local) : addChoices(gistState, local);
+    const isPushed = state === gistState || (await this.didPushState(state));
+    if (!isPushed) {
+      const rest = ' This could not be saved to the Gist yet; the next sync tries again.';
+      const held = { stamp: local.lastRunAt, isWhole: isLocalBase };
+      return { gistId, state, held, created: false, notice: `${reason}${notice}${rest}` };
     }
-    const pending = isPushed ? {} : { pendingMerge: local.lastRunAt };
-    return { gistId, state, created: false, ...pending, notice: `${reason}${merged}${rest}` };
+    const keptPath = setAsideUnsyncedState(local.lastRunAt);
+    const isPartial = keptPath !== null && !isLocalBase;
+    const rest = isPartial
+      ? ` Anything else changed on this machine was not merged; its copy was kept at ${keptPath}.`
+      : '';
+    return { gistId, state, created: false, notice: `${reason}${notice}${rest}` };
+  }
+
+  /**
+   * Create the state Gist from `seed`, or blank when this machine has no copy.
+   * When another process created one at the same time, use the older of the
+   * two, or the machines would sync through different Gists for good.
+   * `heldStamp` is the unsynced copy that is part of the seed.
+   */
+  private async createOrJoin(
+    seed: AgentState | null,
+    goneId: string | null,
+    heldStamp: string | undefined,
+  ): Promise<BootstrapResult> {
+    keepReplacedCache(seed);
+    const { id, state } = seed ? await this.createGistFromState(seed) : await this.createGist();
+    const olderId = await this.findOlderGist(id);
+    if (olderId !== null) {
+      const joined = await this.switchToFoundGist(olderId, goneId, seed);
+      const unused = `Another process created the state Gist ${olderId} at the same time; the Gist ${id} created here is not used and can be deleted.`;
+      return { ...joined, notice: joined.notice ? `${joined.notice} ${unused}` : unused };
+    }
+    this.writeLocalGistId(id);
+    setAsideUnsyncedState(heldStamp);
+    return {
+      gistId: id,
+      state,
+      created: true,
+      ...(goneId !== null && { notice: recreatedNotice(goneId, id, seed !== null), isReset: seed === null }),
+    };
+  }
+
+  /** The state Gist to use instead of the one just created, or null to keep that one. */
+  private async findOlderGist(createdId: string): Promise<string | null> {
+    let oldestId: string | null = null;
+    try {
+      oldestId = await this.searchForGist();
+    } catch (err) {
+      // The new Gist exists and holds the state, so go on with it.
+      warn(MODULE, `Could not check whether another machine created a state Gist too: ${errorMessage(err)}`);
+    }
+    return oldestId === createdId ? null : oldestId;
   }
 
   /** Push merged state; on failure leave it in the cache, which then still holds this machine's exclusions. */
@@ -432,14 +522,14 @@ export class GistStateStore {
       const cached = readStateCache();
       const unsynced = readUnsyncedState();
       const live = liveStateFile(existingState, cached);
+      const offline = combineCopies(live, unsynced);
 
       // Step 1: Try loading Gist ID from local file
       const localId = this.readLocalGistId();
       if (localId) {
         debug(MODULE, `bootstrapWithMigration: found local Gist ID: ${localId}`);
         try {
-          const local = combineCopies(live, unsynced);
-          if (local) saveUnsyncedState(local, local.lastRunAt);
+          const local = offline && saveUnsyncedState(offline, wholeCopy(offline));
           this.gistId = localId;
           const state = await this.fetchAndCache(localId);
           return { ...(await this.takeIn(localId, state, local, syncingAgain(localId))), migrated: false };
@@ -457,23 +547,21 @@ export class GistStateStore {
       if (foundId) {
         debug(MODULE, `bootstrapWithMigration: found Gist via search: ${foundId}`);
         // The cache came from the Gist that is gone, so this one may lack what it holds.
-        const local = combineCopies(live, unsynced, goneId === null ? null : cached);
+        const local = combineCopies(offline, goneId === null ? null : cached);
         return { ...(await this.switchToFoundGist(foundId, goneId, local)), migrated: false };
       }
 
       // Step 3: No existing Gist found — create one seeded with this machine's newest copy
       debug(MODULE, 'bootstrapWithMigration: no existing Gist found, creating one seeded with local state');
-      const seed = combineCopies(live, unsynced, cached && inGistMode(cached)) ?? existingState;
-      const { id, state } = await this.createGistFromState(seed);
-      this.writeLocalGistId(id);
-      setAsideUnsyncedState(unsynced?.lastRunAt);
-      return {
-        gistId: id,
-        state,
-        created: true,
-        migrated: true,
-        ...(goneId !== null && { notice: recreatedNotice(goneId, id, true) }),
-      };
+      // A cache from an earlier Gist can hold exclusions removed since, so it
+      // counts only when its Gist is the one that is gone, or state.json is
+      // not the user's live state.
+      const isCacheNeeded = goneId !== null || !live?.config.setupComplete;
+      const seed = combineCopies(offline, isCacheNeeded ? cached && inGistMode(cached) : null) ?? existingState;
+      // The saved ID was tried first, and that try saved `offline` as the unsynced copy.
+      const heldStamp = goneId === null ? unsynced?.lastRunAt : offline?.lastRunAt;
+      const result = await this.createOrJoin(seed, goneId, heldStamp);
+      return { ...result, migrated: result.created };
     } catch (err) {
       // Same surfacing contract as bootstrap() (#1367): configuration errors
       // and rate limits rethrow; only genuine API unavailability degrades.
@@ -485,9 +573,11 @@ export class GistStateStore {
       this.gistId = null;
       this.lastFetchedEtag = null;
       warn(MODULE, 'bootstrapWithMigration: Gist bootstrap failed, entering degraded mode', err);
-      const offline = readOfflineState();
-      const state = combineCopies(liveStateFile(existingState, offline), offline) ?? existingState;
-      return { gistId: '', state, created: false, degraded: true, migrated: false };
+      const offline = readOfflineCopy();
+      const copy = offline?.state ?? null;
+      const state = combineCopies(liveStateFile(existingState, copy), copy) ?? existingState;
+      const held = offline?.held ? heldIn(state, offline.held.stamp) : undefined;
+      return { gistId: '', state, held, created: false, degraded: true, migrated: false };
     }
   }
 
@@ -573,7 +663,8 @@ export class GistStateStore {
    * Throws {@link GistConcurrencyError} when `state.json` moved remotely
    * since our last fetch (#1235, #1510).
    * Throws {@link GistCorruptError} when the pre-write re-read finds a
-   * corrupt remote (so the caller does not retry against it).
+   * corrupt remote (so the caller does not retry against it), and another
+   * {@link ConfigurationError} when the Gist is gone or refused to this token.
    * Throws if the Gist ID has not been resolved yet (bootstrap not called).
    */
   async push(): Promise<boolean> {
@@ -672,19 +763,12 @@ export class GistStateStore {
         // Roll back any partial mutation so the caller's retry path sees the
         // prior in-memory state with local mutations re-applied on top.
         rollBackPreRead();
-        // Preserve GistCorruptError so callers don't retry against a corrupt
-        // remote, and let rate-limit errors propagate unchanged so they aren't
-        // mistaken for a concurrency conflict — a "refresh + retry" remediation
-        // would just hit the same limit (#1510). Any other failure surfaces as
-        // a concurrency error — the gist content is still likely fine, the
-        // caller can refresh + retry.
-        if (readErr instanceof GistCorruptError) throw readErr;
-        // An unreadable oversized file is not a conflict: refresh + retry
-        // would hit the same wall, so surface it as-is.
-        if (readErr instanceof GistFileSizeError) throw readErr;
-        // Nor is a Gist from a newer release: the answer is to update, not to re-run (#1951).
-        if (readErr instanceof NewerStateVersionError) throw readErr;
-        if (isRateLimitError(readErr)) throw readErr;
+        // Only a failure that refresh + retry can clear surfaces as a conflict.
+        // A Gist that is gone, corrupt, too large, refused to this token or
+        // written by a newer release (#1951) is a ConfigurationError with its
+        // own remedy, and a retry would hit the same rate limit (#1510).
+        const cause = this.explainReadFailure(readErr);
+        if (cause instanceof ConfigurationError || isRateLimitError(cause)) throw cause;
         throw new GistConcurrencyError(preReadEtag, null);
       }
 
@@ -776,7 +860,8 @@ export class GistStateStore {
     } catch (err) {
       // Not a failed fetch: the Gist is fine and this client is too old for it (#1951).
       if (err instanceof NewerStateVersionError) throw err;
-      const error = err instanceof Error ? err : new Error(String(err));
+      const cause = this.explainReadFailure(err);
+      const error = cause instanceof Error ? cause : new Error(String(cause));
       warn(MODULE, `refreshFromGist failed: ${error.message}`);
       this.lastRefreshError = error;
       return { status: 'error', error };
@@ -784,6 +869,29 @@ export class GistStateStore {
   }
 
   // ── Private helpers ─────────────────────────────────────────────────
+
+  /**
+   * What a failed read of the Gist in use means for the user, or `err` itself
+   * when it says so already. A Gist that is gone (404) also disarms the store,
+   * as a failed bootstrap does, so that the next call bootstraps again instead
+   * of using the deleted Gist for the life of the process.
+   */
+  private explainReadFailure(err: unknown): unknown {
+    const status = getHttpStatusCode(err);
+    if (status === 404) {
+      const goneId = this.gistId;
+      this.gistId = null;
+      return new ConfigurationError(
+        `The state Gist ${goneId} no longer exists, so nothing was synced. The state is kept on this machine; ` +
+          'the next command finds or creates the state Gist and carries it over.',
+      );
+    }
+    if (isRateLimitError(err) || (status !== 401 && status !== 403)) return err;
+    return new GistPermissionError(
+      `GitHub refused this token access to the state Gist (HTTP ${status}). Check that the token is valid and has ` +
+        'the gist scope: run `gh auth refresh -s gist`, or set a new $GITHUB_TOKEN.',
+    );
+  }
 
   /**
    * Refuse to write a file the Gist could no longer serve back (raw_url stops
@@ -850,6 +958,15 @@ export class GistStateStore {
       if (!file) continue;
       const content = file.truncated ? await this.fetchRawContent(filename, file.raw_url) : file.content;
       if (content != null) contents.set(filename, content);
+    }
+    // Not a new user: the Gist was found by its ID or description, so the file
+    // was removed from it. Blank state would go over the cache and then the Gist.
+    if (!contents.get(STATE_FILE_NAME)) {
+      throw new ConfigurationError(
+        `The state Gist ${gistId} has no ${STATE_FILE_NAME}. Nothing was changed. Restore the file from the Gist's ` +
+          'revision history on GitHub, or run `state --unlink` to go on with the copy on this machine. Do not delete ' +
+          'the Gist: its history is what the state can be restored from.',
+      );
     }
 
     // Capture the ETag for optimistic-concurrency push (#1115). Header
@@ -923,12 +1040,7 @@ export class GistStateStore {
    * guidelines pointers, and digest history.
    */
   private parseStateFromCache(): AgentState {
-    const raw = this.cachedFiles.get(STATE_FILE_NAME);
-    if (!raw) {
-      debug(MODULE, 'No state.json found in Gist, using fresh state');
-      return createFreshState();
-    }
-
+    const raw = this.cachedFiles.get(STATE_FILE_NAME) ?? '';
     try {
       const parsed: unknown = JSON.parse(raw);
       assertNotNewerVersion(parsed, 'Gist state');
@@ -1000,7 +1112,9 @@ export class GistStateStore {
   private pickStateGist(first: GistListItem, rest: GistListItem[]): string {
     let chosen = first;
     for (const g of rest) {
-      if (Date.parse(g.created_at) < Date.parse(chosen.created_at)) chosen = g;
+      // Two created in the same second: the ID decides, so that every machine picks the same one.
+      const age = Date.parse(g.created_at) - Date.parse(chosen.created_at);
+      if (age < 0 || (age === 0 && g.id.localeCompare(chosen.id, 'en') < 0)) chosen = g;
     }
     if (rest.length > 0) {
       const others = [first, ...rest].filter((g) => g !== chosen).map((g) => g.id);

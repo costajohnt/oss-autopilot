@@ -103,6 +103,7 @@ describe('a Gist machine without a usable Gist (#2155)', () => {
     t.machine.write('backups/state-2026-01-01.json', userState(OLD, { persistence: 'local' }));
     for (const damaged of ['{broken', JSON.stringify({ version: 4, config: { persistence: 'gist', languages: 1 } })]) {
       t.machine.write('state.json', damaged);
+      fs.utimesSync(t.machine.file('state.json'), new Date(OLD), new Date(OLD));
       startProcess();
       expect(getStateManager().getState().config.excludeRepos).toEqual(['old/exclusion']);
       expect(getStateManager().isGistDegraded()).toBe(true);
@@ -401,13 +402,16 @@ describe('a state Gist that was deleted (#2158)', () => {
     expect(t.gists.state('created-1').config.excludeRepos).toEqual(['old/exclusion']);
   });
 
-  it('keeps a copy of the cache and its exclusions when another state Gist is found', async () => {
+  it('keeps a copy of the cache and its exclusions when a newer state Gist is found', async () => {
     creatorMachine();
     t.gists.gists.clear();
-    t.gists.setState('other', userState(OLD, { excludeRepos: ['other/entry'] }));
+    t.gists.setState('other', userState(NEW, { excludeRepos: ['other/entry'], minStars: 3 }));
     await ensureGistPersistence('token');
 
-    expect(t.gists.state('other').config.excludeRepos).toEqual(['other/entry', 'old/exclusion']);
+    expect(t.gists.state('other').config).toMatchObject({
+      excludeRepos: ['other/entry', 'old/exclusion'],
+      minStars: 3,
+    });
     const [notice] = takeStateNotices();
     const keptPath = /kept at (\S+?)\.$/.exec(notice)?.[1] ?? '';
     expect(JSON.parse(fs.readFileSync(keptPath, 'utf8'))).toMatchObject({ lastRunAt: MID });

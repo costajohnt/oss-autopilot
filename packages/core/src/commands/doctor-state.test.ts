@@ -1,6 +1,7 @@
 /** Doctor on state files and Gist sync (#2159, #2179), against real files in a temp HOME. */
 
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import * as fs from 'node:fs';
 import { FakeGists, TempMachine, userState } from '../test-lib/fake-gists.js';
 
 const t = {} as { gists: FakeGists; machine: TempMachine };
@@ -53,6 +54,24 @@ describe('checkStateFile', () => {
       message: expect.stringMatching(/keeps its state in a Gist/),
     });
   });
+
+  it.each(['{broken', JSON.stringify({ version: 4, config: { persistence: 'gist', languages: 1 } })])(
+    'does not advise a backup for a damaged leftover on a Gist machine: %s',
+    (damaged) => {
+      gistMachine();
+      t.machine.write('state.json', damaged);
+      const then = new Date('2026-01-01T00:00:00.000Z');
+      fs.utimesSync(t.machine.file('state.json'), then, then);
+      const check = checkStateFile();
+      expect(check.status).toBe('warning');
+      expect(check.remediation).toMatch(/next command that syncs moves the file aside.*Do not restore a backup/);
+    },
+  );
+
+  it('still advises a backup for a damaged state.json on a machine without a Gist', () => {
+    t.machine.write('state.json', '{broken');
+    expect(checkStateFile()).toMatchObject({ status: 'error', remediation: expect.stringMatching(/^Restore from/) });
+  });
 });
 
 describe('checkGistSync', () => {
@@ -66,6 +85,12 @@ describe('checkGistSync', () => {
   it('confirms a working Gist machine', async () => {
     gistMachine();
     expect(await checkGistSync('token')).toEqual({ name: 'Gist sync', status: 'ok', message: 'On, using Gist g1' });
+  });
+
+  it('knows a linked machine is in Gist mode although its cache says local', async () => {
+    gistMachine();
+    t.machine.write('state-cache.json', userState(NOW, { persistence: 'local' }));
+    expect(await checkGistSync('token')).toMatchObject({ status: 'ok', message: 'On, using Gist g1' });
   });
 
   it('flags a machine that dropped out of Gist mode but is still linked', async () => {

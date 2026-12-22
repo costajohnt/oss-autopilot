@@ -72,6 +72,15 @@ describe('a damaged state.json', () => {
     expect(t.machine.read('state.json')).toBe('{broken');
   });
 
+  it('still counts as lost after another command has saved over it', async () => {
+    t.machine.write('state.json', '{broken');
+    getStateManager().updateConfig({ minStars: 7 });
+    resetStateManager();
+    expect(getStateManager().getLoadRecovery()).toBeNull();
+    expect(await runStartup()).toMatchObject({ setupComplete: false });
+    expect(getStateManager().isSetupComplete()).toBe(false);
+  });
+
   it('is not blamed on Gist sync on a machine that never used it', async () => {
     t.machine.write('state.json', '{broken');
     expect(await bootstrapGistBestEffort(() => Promise.resolve('token'))).toBeNull();
@@ -89,7 +98,33 @@ describe('the notice store', () => {
     const shown = ['c', 'd', 'e', 'f', 'kept at x.rejected-1.'];
     expect(peekStateNotices()).toEqual([expect.stringMatching(/^2 earlier/), ...shown]);
     expect(takeStateNotices().slice(1)).toEqual(shown);
+    // Those only counted have not been shown, so they wait for the next time.
+    expect(takeStateNotices()).toEqual(['a', 'b']);
     expect(takeStateNotices()).toEqual([]);
+  });
+
+  it('keeps a notice another process adds while the waiting ones are read', () => {
+    recordStateNotice('first');
+    const added = `${JSON.stringify({ message: 'meanwhile', at: Date.now() })}\n`;
+    const { parse } = JSON;
+    let reads = 0;
+    const spy = vi.spyOn(JSON, 'parse').mockImplementation((text: string) => {
+      reads++;
+      // The first read only looks whether anything waits; the second is the one that takes it.
+      if (reads === 2) fs.appendFileSync(t.machine.file('state-notices.jsonl'), added);
+      return parse(text) as unknown;
+    });
+    expect(takeStateNotices()).toEqual(['first']);
+    spy.mockRestore();
+    expect(takeStateNotices()).toEqual(['meanwhile']);
+  });
+
+  it('does not let an expired notice hide a new one, and drops it on the next write', () => {
+    const expired = JSON.stringify({ message: 'same', at: Date.now() - 15 * 86_400_000 });
+    t.machine.write('state-notices.jsonl', `${expired}\n`);
+    recordStateNotice('same');
+    expect(peekStateNotices()).toEqual(['same']);
+    expect(t.machine.read('state-notices.jsonl')).not.toContain(expired);
   });
 
   it('skips a line it cannot read and is owner-only', () => {

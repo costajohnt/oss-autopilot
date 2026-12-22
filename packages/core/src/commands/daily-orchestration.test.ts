@@ -13,6 +13,7 @@ import * as path from 'node:path';
 import * as os from 'node:os';
 import type { FetchedPR, DailyDigest, CommentedIssue, StoredMergedPR } from '../core/types.js';
 import { makeFetchedPR } from '../core/test-utils.js';
+import { GistConcurrencyError } from '../core/errors.js';
 import type { FetchPRsResult } from '../core/pr-monitor.js';
 import type { ReleaseIssueResult } from '../core/state.js';
 
@@ -43,6 +44,8 @@ const mockReleaseIssue = vi.fn<(issueUrl: string, claimedBefore?: string) => Rel
 // StateManager method mocks
 const mockGetState = vi.fn();
 const mockIsGistMode = vi.fn(() => false);
+const mockCheckpoint = vi.fn(() => Promise.resolve(true));
+const mockForgetUnpushedChanges = vi.fn();
 const mockUpdateRepoScore = vi.fn();
 const mockAddTrustedProject = vi.fn();
 const mockSetMonthlyMergedCounts = vi.fn();
@@ -131,6 +134,8 @@ vi.mock('../core/index.js', async (importOriginal) => {
       getStateStaleness: vi.fn(() => null),
       getLoadRecovery: vi.fn(() => null),
       isGistMode: mockIsGistMode,
+      checkpoint: mockCheckpoint,
+      forgetUnpushedChanges: mockForgetUnpushedChanges,
       isGistDegraded: vi.fn(() => false),
       // Mirrors the real StateManager.getGistHealth (#1444), derived from
       // the same mocks so existing isGistMode/getState setups keep driving
@@ -374,6 +379,18 @@ describe('executeDailyCheck()', () => {
     // State persistence is handled by batch() + autoSave() inside mutations
     // Verify the key mutation was called (setLastDigest)
     expect(mockSetLastDigest).toHaveBeenCalled();
+  });
+
+  it.each([
+    ['drops its changes after a conflict, which would undo removals made during the run', true, 1],
+    ['keeps them for the next sync after any other failure', false, 0],
+  ])('%s', async (_what, isConflict, times) => {
+    mockIsGistMode.mockReturnValue(true);
+    mockCheckpoint.mockRejectedValueOnce(isConflict ? new GistConcurrencyError(null, null) : new Error('offline'));
+    const { warnings } = await executeDailyCheck('test-token');
+    mockIsGistMode.mockReturnValue(false);
+    expect(mockForgetUnpushedChanges).toHaveBeenCalledTimes(times);
+    expect(warnings).toContainEqual(expect.objectContaining({ phase: 'gist-checkpoint' }));
   });
 
   it('calls setLastDigest to persist digest in state', async () => {

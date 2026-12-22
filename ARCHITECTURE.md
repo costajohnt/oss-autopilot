@@ -358,7 +358,9 @@ PRs are **not** stored in state. On every `daily` run, all open PRs are fetched 
 ├── gist-id               # Gist ID for cross-machine state sync (opt-in)
 ├── machine-id            # Random UUID identifying this machine on work claims (local only, never synced)
 ├── local-config.json     # Per-machine paths and local repo cache (local only, never synced)
-├── state-cache.json      # Local cache of gist state for offline access
+├── state-cache.json      # Local copy of gist state; the only one read and written while the Gist cannot be used
+├── state-unsynced.json   # Changes that could not be pushed to the Gist, until a sync has merged them
+├── state-notices.jsonl   # What happened to the state (recovered, Gist recreated), until `startup` has shown it
 └── dashboard-server.pid  # Running dashboard server PID + port
 ```
 

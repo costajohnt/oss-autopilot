@@ -25,6 +25,8 @@ const MAX_AGE_MS = 14 * 24 * 60 * 60 * 1000;
 interface Notice {
   at: number;
   message: string;
+  /** The user's settings were lost: a state that looks new belongs to an existing user. */
+  isReset?: boolean;
 }
 
 function noticesPath(): string {
@@ -56,48 +58,94 @@ function eventOf(message: string): string {
   return message.replaceAll(/\.rejected-\d+/g, '');
 }
 
-function appendNotice(message: string): void {
-  const file = noticesPath();
-  if (readNotices(file).some((n) => eventOf(n.message) === eventOf(message))) return;
-  fs.mkdirSync(resolveDataDir(), { recursive: true, mode: 0o700 });
-  fs.appendFileSync(file, `${JSON.stringify({ message, at: Date.now() })}\n`, { mode: 0o600 });
+function isRecent(notice: Notice): boolean {
+  return notice.at > Date.now() - MAX_AGE_MS;
 }
 
-/** Log `message` and keep it for the user. Never throws: it runs while state loads. */
-export function recordStateNotice(message: string): void {
-  warn(MODULE, message);
+function append(notices: Notice[]): void {
+  if (notices.length === 0) return;
+  fs.mkdirSync(resolveDataDir(), { recursive: true, mode: 0o700 });
+  const lines = notices.map((notice) => `${JSON.stringify(notice)}\n`);
+  fs.appendFileSync(noticesPath(), lines.join(''), { mode: 0o600 });
+}
+
+/**
+ * Take the recent notices out of the file and put back those `keep` returns.
+ * The file is moved away before it is read, so a notice another process adds
+ * meanwhile starts a new file instead of being deleted unread.
+ */
+function takeOut(keep: (recent: Notice[]) => Notice[]): Notice[] {
+  const taken = `${noticesPath()}.${process.pid}.taken`;
+  fs.renameSync(noticesPath(), taken);
+  let recent: Notice[];
   try {
-    appendNotice(message);
+    recent = readNotices(taken).filter((notice) => isRecent(notice));
+    append(keep(recent));
+  } catch (err) {
+    fs.renameSync(taken, noticesPath());
+    throw err;
+  }
+  fs.rmSync(taken);
+  return recent;
+}
+
+function addNotice(notice: Notice): void {
+  const stored = readNotices(noticesPath());
+  const recent = stored.filter((n) => isRecent(n));
+  if (recent.some((n) => eventOf(n.message) === eventOf(notice.message))) return;
+  append([notice]);
+  // Last: a failure to drop the expired ones must not cost the new one.
+  if (recent.length < stored.length) takeOut((kept) => kept);
+}
+
+/**
+ * Log `message` and keep it for the user. `isReset` marks the loss of the
+ * user's settings, see {@link hasResetNotice}. Never throws: it runs while
+ * state loads.
+ */
+export function recordStateNotice(message: string, options: { isReset?: boolean } = {}): void {
+  warn(MODULE, message);
+  const notice: Notice = { message, at: Date.now(), ...(options.isReset && { isReset: true }) };
+  try {
+    addNotice(notice);
   } catch (err) {
     warn(MODULE, `Could not keep the notice for the next command: ${errorMessage(err)}`);
   }
 }
 
-function messagesOf(notices: Notice[]): string[] {
-  const recent = notices.filter((n) => n.at > Date.now() - MAX_AGE_MS).map((n) => n.message);
+function messagesOf(recent: Notice[]): string[] {
   const omitted = recent.length - MAX_NOTICES;
-  const shown = recent.slice(-MAX_NOTICES);
-  return omitted > 0 ? [`${omitted} earlier notice(s) omitted; they are in the log output.`, ...shown] : shown;
+  const shown = recent.slice(-MAX_NOTICES).map((n) => n.message);
+  return omitted > 0 ? [`${omitted} earlier notice(s) omitted; a later \`startup\` shows them.`, ...shown] : shown;
 }
 
-/** The waiting notices, oldest first, left in place. Never throws: output must not fail over a notice. */
-export function peekStateNotices(): string[] {
+/** The waiting notices. Never throws: output must not fail over a notice. */
+function waitingNotices(): Notice[] {
   try {
-    return messagesOf(readNotices(noticesPath()));
+    return readNotices(noticesPath()).filter((notice) => isRecent(notice));
   } catch (err) {
     warn(MODULE, `Could not read the waiting state notices: ${errorMessage(err)}`);
     return [];
   }
 }
 
-/** {@link peekStateNotices}, and remove them: only for output that is shown to the user. */
+/** The waiting notices, oldest first, left in place. */
+export function peekStateNotices(): string[] {
+  return messagesOf(waitingNotices());
+}
+
+/** Whether the user has yet to be told that their settings were lost. */
+export function hasResetNotice(): boolean {
+  return waitingNotices().some((notice) => notice.isReset === true);
+}
+
+/** {@link peekStateNotices}, and remove those returned: only for output that is shown to the user. */
 export function takeStateNotices(): string[] {
-  const messages = peekStateNotices();
-  if (messages.length === 0) return [];
+  if (waitingNotices().length === 0) return [];
   try {
-    fs.rmSync(noticesPath());
+    return messagesOf(takeOut((recent) => recent.slice(0, -MAX_NOTICES)));
   } catch (err) {
     warn(MODULE, `Could not clear the state notices; they are shown again: ${errorMessage(err)}`);
+    return peekStateNotices();
   }
-  return messages;
 }
