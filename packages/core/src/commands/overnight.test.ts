@@ -101,6 +101,13 @@ const pr = (type: string, n: number) => ({
 
 const attention = { needsAttention: 2, stuckCI: 1, dormantFollowup: 0, waiting: 3 };
 
+/** An existing directory under the worktrees root of the temp home, the only place `record` accepts (#2177). */
+function preparerWorktree(name: string): string {
+  const dir = path.join(tmp.dir, '.oss-autopilot', 'worktrees', name);
+  fs.mkdirSync(dir, { recursive: true });
+  return dir;
+}
+
 beforeEach(() => {
   tmp.dir = fs.mkdtempSync(path.join(os.tmpdir(), 'overnight-'));
   listPath.current = undefined;
@@ -184,7 +191,7 @@ describe('renderReport', () => {
 describe('replacePreparedSection', () => {
   it('swaps the section without touching the sections around it', () => {
     const before = '# H\n\n## Prepared branches (0)\n\n_None recorded yet._\n\n## Queued for preparation (0)\n\nx\n';
-    const section = renderPreparedSection([{ url: 'u', branch: 'b', recordedAt: 'now' }]);
+    const section = renderPreparedSection([{ url: 'u', branch: 'b', recordedAt: 'now' }], 'now');
     const after = replacePreparedSection(before, section);
     expect(after).toContain('## Prepared branches (1)');
     expect(after).toContain('- u — branch `b`');
@@ -192,6 +199,24 @@ describe('replacePreparedSection', () => {
     expect(after).toContain('## Queued for preparation (0)\n\nx\n');
     // The blank line between the rewritten section and the next heading survives.
     expect(after).toContain('- u — branch `b`\n\n## Queued for preparation (0)');
+  });
+
+  it('lists earlier nights apart, and swaps them with the section on the next rewrite', () => {
+    // No zone: local noon, whatever zone the test runs in.
+    const [yesterday, runAt] = ['2026-09-05T12:00:00', '2026-09-06T12:00:00'];
+    const old = { url: 'u1', branch: 'old', recordedAt: yesterday };
+    const tonight = { url: 'u2', branch: 'new', recordedAt: runAt };
+    const before = replacePreparedSection('# H\n\n## Queued\n', renderPreparedSection([old], runAt));
+    expect(before).toContain(
+      '## Prepared branches (0)\n\n_None recorded yet._\n\n### Earlier prepared branches (1)\n\n- u1',
+    );
+    const report = `${before}\n\n## Blocked\n\n- x\n`;
+    const after = replacePreparedSection(report, renderPreparedSection([old, tonight], runAt));
+    expect(after).toContain(
+      '## Prepared branches (1)\n\n- u2 — branch `new`\n\n### Earlier prepared branches (1)\n\n- u1',
+    );
+    expect(after.match(/### Earlier/g)).toHaveLength(1);
+    expect(after).toContain('## Blocked\n\n- x\n');
   });
 
   it('appends the section when the report lost it', () => {
@@ -290,6 +315,36 @@ describe('runOvernight', () => {
     expect(fs.readFileSync(reportPath, 'utf8')).toContain('## Prepared branches (1)');
   });
 
+  it('a same-day re-run keeps the Blocked and Learnings lines the first run appended (#2177)', async () => {
+    const reportPath = path.join(tmp.dir, `overnight-${reportDateFor(new Date())}.md`);
+    const blocked = '## Blocked\n\n- [CI] https://github.com/o/r/pull/1 — agent returned no result\n';
+    const learnings = '## Learnings\n\n- 2 merged PR(s) in o/r have review feedback to distill\n';
+    fs.writeFileSync(
+      reportPath,
+      `# Overnight report\n\n## Prepared branches (0)\n\n_None recorded yet._\n\n${blocked}\n${learnings}`,
+    );
+    const sm = fakeStateManager({ reportPath, runAt: 'earlier', prepareCount: 0, judgmentCount: 0, prepared: [] });
+    mockGetStateManager.mockReturnValue(sm);
+    mockDaily.mockResolvedValue({
+      attention,
+      actionableIssues: [pr('ci_failing', 1)],
+      commentedIssues: [],
+      digest: { openPRs: [] },
+      failures: [],
+      warnings: [],
+    } as never);
+
+    const out = await runOvernight();
+
+    const md = fs.readFileSync(out.reportPath, 'utf8');
+    expect(md).toContain('## Queued for preparation (1)');
+    expect(md).toContain(blocked);
+    expect(md).toContain(learnings);
+    // Prepared, Implement, Queued, Needs your judgment, Check problems, and the two copied once each.
+    expect(md.match(/^## /gm)).toHaveLength(7);
+    expect(md).not.toContain('_None recorded yet._\n\n## Blocked');
+  });
+
   it('forwards pendingLearnings from the daily check (#1696)', async () => {
     const pending = { repos: ['a/b'], prCount: 1, proposals: [] };
     mockDaily.mockResolvedValue({
@@ -336,10 +391,11 @@ describe('runOvernightRecord', () => {
     mockGetStateManager.mockReturnValue(sm);
 
     mockCheckpoint.mockResolvedValueOnce('push failed');
+    const worktree = preparerWorktree('w');
     const first = await runOvernightRecord({
       url: 'https://github.com/o/r/pull/1',
       branch: 'b1',
-      worktree: '/w',
+      worktree,
       note: 'fixed lint',
     });
     const second = await runOvernightRecord({ url: 'https://github.com/o/r/pull/2', branch: 'b2' });
@@ -353,7 +409,7 @@ describe('runOvernightRecord', () => {
     expect(sm.setLastOvernight.mock.invocationCallOrder[0]).toBeLessThan(mockCheckpoint.mock.invocationCallOrder[0]);
     const md = fs.readFileSync(reportPath, 'utf8');
     expect(md).toContain('## Prepared branches (2)');
-    expect(md).toContain('- https://github.com/o/r/pull/1 — branch `b1` at /w: fixed lint');
+    expect(md).toContain(`- https://github.com/o/r/pull/1 — branch \`b1\` at ${worktree}: fixed lint`);
     expect(md).toContain('- https://github.com/o/r/pull/2 — branch `b2`');
     expect(md).toContain('## Needs your judgment (0)');
     expect(sm.getLastOvernight()?.prepared.map((p) => p.branch)).toEqual(['b1', 'b2']);
@@ -404,16 +460,35 @@ describe('runOvernightRecord --from-report', () => {
     const agentReport = path.join(tmp.dir, 'preparer.txt');
     // A note like this inside `--note "..."` on a shell line would run `gh`.
     const hostileNote = 'fixed `gh api -X POST /repos/o/r/issues/1/comments` and $(git push) "done"';
+    const worktree = preparerWorktree('o-r-42');
     fs.writeFileSync(
       agentReport,
-      `BRANCH: prep/o-r-42-ci\nWORKTREE: /w/o-r-42\nSTATUS: prepared\nNOTE: ${hostileNote}\n`,
+      `BRANCH: prep/o-r-42-ci\nWORKTREE: ${worktree}\nSTATUS: prepared\nNOTE: ${hostileNote}\n`,
     );
 
     await runOvernightRecord({ url: 'https://github.com/o/r/pull/42', fromReport: agentReport });
 
     const entry = sm.getLastOvernight()?.prepared[0];
-    expect(entry).toMatchObject({ branch: 'prep/o-r-42-ci', worktree: '/w/o-r-42', note: hostileNote });
+    expect(entry).toMatchObject({ worktree, branch: 'prep/o-r-42-ci', note: hostileNote });
     expect(fs.readFileSync(reportPath, 'utf8')).toContain(hostileNote);
+  });
+
+  it('refuses a WORKTREE that is not a directory under the worktrees root (#2177)', async () => {
+    // The path is the preparer's text; the next run would repeat it in a warning the unattended agent reads.
+    const outside = path.join(tmp.dir, 'outside');
+    fs.mkdirSync(outside);
+    const link = path.join(preparerWorktree('links'), 'link');
+    fs.symlinkSync(outside, link);
+    for (const worktree of [path.join(tmp.dir, 'missing'), outside, link, '/w; echo `id`']) {
+      const { sm } = seed();
+      const agentReport = path.join(tmp.dir, 'preparer.txt');
+      fs.writeFileSync(agentReport, `BRANCH: prep/x\nWORKTREE: ${worktree}\n`);
+      await expect(runOvernightRecord({ url: U, fromReport: agentReport })).rejects.toThrow(/unusual worktree/);
+      await expect(runOvernightRecord({ url: U, branch: 'prep/x', worktree })).rejects.toThrow(/unusual worktree/);
+      // The error says why, but never repeats the preparer's text.
+      await expect(runOvernightRecord({ url: U, branch: 'prep/x', worktree })).rejects.not.toThrow(worktree);
+      expect(sm.getLastOvernight()?.prepared).toEqual([]);
+    }
   });
 
   it('lets an explicit flag win over the report', async () => {
@@ -834,6 +909,8 @@ describe('implement tonight (#1715)', () => {
     const out = await runOvernight();
 
     expect(out.implement?.url).toBe('https://github.com/o/b/issues/2');
+    // The title is a stranger's text and the unattended agent reads this output (#2173).
+    expect(out.implement).not.toHaveProperty('title');
     const saved = sm.setLastOvernight.mock.calls[0][0];
     expect(saved.implementUrl).toBe('https://github.com/o/b/issues/2');
     expect((saved.implementAttempts ?? []).map((a: { url: string }) => a.url)).toEqual([

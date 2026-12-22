@@ -33,61 +33,40 @@ import * as path from 'node:path';
 import { errorMessage } from '../core/errors.js';
 import { warn } from '../core/logger.js';
 import type { DailyWarning, MergedPRListUpdate } from '../formatters/json.js';
-import { ENTRY_LINE_RE, lineMentionsUrl } from './curated-list.js';
+import { ENTRY_LINE_RE, fencedLines, hasOwnPrNote, ownUrl, splitListLines } from './curated-list.js';
 import { markIssueAsDone } from './list-mark-done.js';
 import { detectIssueListPath } from './locate-issue-list.js';
 
 const MODULE = 'merge-loop';
 
-/** First GitHub issue-or-PR URL on a line, without trailing punctuation. */
-const GITHUB_URL_RE = /https:\/\/github\.com\/[^/\s]+\/[^/\s]+\/(?:issues|pull)\/\d+/;
+/** An entry that opens with a link or URL, after an optional checkbox. */
+const LEADING_URL_RE = /^\S+\s+(?:\[[ x]\]\s+)?(?:\[[^[\]]*\]\()?https:/i;
+
+/** `- [#45](pr) Title`; not `- After [#45](pr) lands ...`, nor a line that has an issue as well. */
+function isPrEntry(line: string, prUrl: string): boolean {
+  return ownUrl(line) === prUrl && LEADING_URL_RE.test(line) && !/\/issues\/\d/.test(line);
+}
 
 /**
- * A line counts as a STATUS sub-bullet only when it carries one of the
- * markers the workflows write next to an entry's own PR (`**Done**`,
- * `**In Progress**`, or a `PR [#N](...)` reference). A bare URL mention
- * (e.g. a hand-written "blocked by <pr-url>" note under a DIFFERENT
- * entry) must not auto-strike that entry (#1463 review).
- */
-const STATUS_MARKER_RE = /\*\*(?:Done|In Progress)\*\*|PR \[#?\d/;
-
-/**
- * Find the curated-list entry whose block (entry line plus indented
- * sub-bullets) mentions `prUrl` on a STATUS-marked line, and return the
- * entry line's own GitHub URL — the URL `markIssueAsDone` needs to locate
- * the block again.
+ * Find the curated-list entry that is the PR itself, or that has a direct note
+ * naming `prUrl` as its own PR, and return the entry line's own GitHub URL —
+ * the URL `markIssueAsDone` needs to locate the block again. This runs
+ * unattended, so a PR mentioned in any other way must not strike an entry.
  *
- * Returns undefined when no entry block mentions the PR URL on a marked
- * line, or when the mentioning block's entry line carries no GitHub URL
- * (nothing for the mark-done transform to anchor on).
+ * Returns undefined when there is none, or when the entry line carries no
+ * GitHub URL (nothing for the mark-done transform to anchor on).
  */
 export function findListEntryUrlByPrUrl(content: string, prUrl: string): string | undefined {
-  const lines = content.split('\n');
-  let i = 0;
-  while (i < lines.length) {
-    if (!ENTRY_LINE_RE.test(lines[i])) {
-      i++;
-      continue;
-    }
-    // Block = entry line + following indented sub-bullets (same shape as
-    // list-mark-done's findIssueBlock).
-    let end = i + 1;
-    while (end < lines.length && /^\s{2,}/.test(lines[end])) end++;
-    // The entry line mentioning the PR itself is self-anchored (no
-    // cross-entry ambiguity); sub-bullets must carry a status marker.
-    const entryMentions = lineMentionsUrl(lines[i], prUrl);
-    const markedSubBulletMentions = lines
-      .slice(i + 1, end)
-      .some((line) => lineMentionsUrl(line, prUrl) && STATUS_MARKER_RE.test(line));
-    if (entryMentions || markedSubBulletMentions) {
-      const match = GITHUB_URL_RE.exec(lines[i]);
-      if (match) return match[0];
-      // Entry line has no URL to anchor a mark-done on — keep scanning in
-      // case a later block also mentions the PR (e.g. duplicate sections).
-    }
-    i = end;
-  }
-  return undefined;
+  const { lines } = splitListLines(content);
+  const fenced = fencedLines(lines);
+  const entry = lines.find(
+    (line, i) =>
+      !fenced[i] &&
+      ENTRY_LINE_RE.test(line) &&
+      ownUrl(line) !== undefined &&
+      (isPrEntry(line, prUrl) || hasOwnPrNote(lines, i, fenced, prUrl)),
+  );
+  return entry && ownUrl(entry);
 }
 
 export interface ReconcileMergedPRsInput {

@@ -765,6 +765,8 @@ export const OvernightRecordSchema = z
     prepareCount: z.number().int().nonnegative(),
     judgmentCount: z.number().int().nonnegative(),
     prepared: z.array(OvernightPreparedSchema).default([]),
+    /** Branches of an earlier run this one dropped or could not check (#2177); a same-date re-run repeats them. */
+    carryNotices: z.array(z.string()).optional(),
     /** The one curated-list issue picked for implementation this run, if any (#1715). */
     implementUrl: z.string().optional(),
     implementAttempts: z.array(OvernightImplementAttemptSchema).optional(),
