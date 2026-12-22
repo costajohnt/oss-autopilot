@@ -20,8 +20,11 @@ import {
   type PRTemplateResult,
 } from '../core/index.js';
 import { ValidationError, assertAttended } from '../core/errors.js';
+import { PACING_WINDOW_MS } from '../core/pacing.js';
 import {
   ACCEPTABLE_FAIL,
+  HTML_COMMENT,
+  TICKED_TASK,
   runPreflightChecks,
   type PreflightCheck,
   type PreflightFacts,
@@ -122,9 +125,15 @@ function blindSpots(facts: PreflightFacts): string[] {
   return spots;
 }
 
+/** Every line of the given texts, trimmed, as a set. */
+function trimmedLines(texts: string[]): Set<string> {
+  return new Set(texts.flatMap((t) => t.split('\n')).map((line) => line.trim()));
+}
+
 /**
  * The lines of the given template that the repo's own templates have, and a note saying what was used. The
- * template is the caller's text, so a line only it has (a ticked attestation, say) exempts nothing.
+ * template is the caller's text, so a line only it has (a ticked attestation, say) exempts nothing; nor does a
+ * ticked box the repo's template keeps inside an HTML comment, which is not on the page as a ticked box.
  */
 async function repoTemplateLines(octokit: Octokit, target: Repo, given: string | undefined) {
   if (given === undefined) return { lines: null, note: null };
@@ -141,9 +150,10 @@ async function repoTemplateLines(octokit: Octokit, target: Repo, given: string |
         : `the repo's template could not be read (${found.error})`;
     return { lines: null, note: `given, but ${why}: no line is exempt from the description check` };
   }
-  const real = new Set(found.templates.flatMap((t) => t.template.split('\n')).map((line) => line.trim()));
+  const real = trimmedLines(found.templates.map((t) => t.template));
+  const visible = trimmedLines(found.templates.map((t) => t.template.replaceAll(HTML_COMMENT, ' ')));
   const lines = given.split('\n').filter((line) => line.trim() !== '');
-  const exempt = lines.filter((line) => real.has(line.trim()));
+  const exempt = lines.filter((line) => (TICKED_TASK.test(line.trim()) ? visible : real).has(line.trim()));
   // File names are the target repo's text: quoted, so one cannot read as part of the note.
   const sources = found.templates.map((t) => JSON.stringify(quote(t.source))).join(', ');
   const partial = found.error === undefined ? '' : `; ${found.error}`;
@@ -310,13 +320,25 @@ async function existingPr(octokit: Octokit, request: CreateRequest, createError:
       { cause: createError },
     );
   }
-  return { prUrl: found.html_url, number: found.number, draft: found.draft === true, alreadyExisted: true };
+  return {
+    prUrl: found.html_url,
+    number: found.number,
+    draft: found.draft === true,
+    alreadyExisted: true,
+    createdAt: found.created_at,
+  };
 }
 
-/** After a create without a usable reply: the PR it opened, counted for pacing. Throws when there is none. */
+/**
+ * After a create without a usable reply: the PR it opened, counted for pacing when GitHub opened it inside the
+ * pacing window (a reply lost moments ago), not when it is an older PR found by a repeated create: that would take
+ * a `maxNewPrsPerDay` slot for a PR that is not new. Throws when there is none.
+ */
 async function findAndRecord(...args: Parameters<typeof existingPr>) {
-  const found = await existingPr(...args);
-  return { ...found, recordWarning: await recordForPacing(found.prUrl) };
+  const { createdAt, ...found } = await existingPr(...args);
+  // An unreadable time counts as now, so the PR is recorded rather than lost to the caps.
+  const isOld = Date.parse(createdAt) <= Date.now() - PACING_WINDOW_MS;
+  return { ...found, recordWarning: isOld ? undefined : await recordForPacing(found.prUrl) };
 }
 
 /**

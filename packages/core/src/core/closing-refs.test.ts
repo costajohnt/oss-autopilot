@@ -66,6 +66,28 @@ describe('closing keywords across consumers (#2048)', () => {
     ['Fixes [#12](https://github.com/owner/repo/issues/12)', OWN, 'pass', true],
     ['Closes [GH-12](https://github.com/owner/repo/issues/12)', OWN, 'pass', true],
     ['Fixes [other/lib#12](https://example.com)', 'https://github.com/other/lib/issues/12', 'pass', true],
+    // A link to a github.com issue names the issue GitHub links, whatever the text says.
+    [
+      'Fixes [#3018](https://github.com/other/repo/issues/3018)',
+      'https://github.com/other/repo/issues/3018',
+      'pass',
+      true,
+    ],
+    ['Fixes [GH-5](https://github.com/other/repo/issues/5)', 'https://github.com/other/repo/issues/5', 'pass', true],
+    [
+      'Fixes [owner/repo#12](https://github.com/other/lib/issues/40)',
+      'https://github.com/other/lib/issues/40',
+      'pass',
+      true,
+    ],
+    [
+      'Fixes [#12](https://github.com/other/repo/issues/12#issuecomment-5)',
+      'https://github.com/other/repo/issues/12',
+      'pass',
+      true,
+    ],
+    ['Fixes [#12](https://github.com/other/repo/pull/12)', OWN, 'pass', true],
+    ['Fixes [#12](https://github.com/other/repo/issues/12abc)', OWN, 'pass', true],
     ['fix: gh-pages build', undefined, 'fail', false],
     ['Fixes GH-12abc', undefined, 'fail', false],
     ['Fixes [the crash](https://example.com/12)', undefined, 'fail', false],
@@ -101,9 +123,32 @@ describe('findClosingRefs (#2048)', () => {
     ]);
   });
 
+  it('a ref linked to a github.com issue is that issue, as GitHub reads it', () => {
+    const text = [
+      'Fixes [#1](https://github.com/o/r/issues/10)',
+      'closes [GH-2](https://github.com/o/r/issues/20)',
+      'resolves [a/b#3](https://github.com/o/r/issues/30)',
+      'fixes [#4](https://github.com/o/r/pull/40)',
+      'fixes [#5](https://example.com/o/r/issues/50)',
+      'fixes [#6](https://github.com/o/r/issues/60/)',
+      'fixes #7',
+    ].join(', ');
+    expect(findClosingRefs(text)).toEqual([
+      { repo: 'o/r', number: 10 },
+      { repo: 'o/r', number: 20 },
+      { repo: 'o/r', number: 30 },
+      { repo: null, number: 4 },
+      { repo: null, number: 5 },
+      { repo: 'o/r', number: 60 },
+      { repo: null, number: 7 },
+    ]);
+  });
+
   it.each([
     ['keywords with an open bracket', 'fixes ['],
     ['keywords before a number-less gh-', 'fixes [gh-'],
+    ['linked refs with no closing parenthesis', '#1](https://github.com/a/b/issues/'],
+    ['linked refs with a long fragment', 'fixes [#1](https://github.com/a/b/issues/1#'],
     ['one long repo name', 'a'],
     ['many path segments', 'a/'],
     ['spaces after a keyword', ' '],

@@ -51,6 +51,7 @@ vi.mock('../core/prose-script.js', async () => {
 });
 
 import { ConcurrencyError, UNATTENDED_ENV } from '../core/errors.js';
+import { PACING_WINDOW_MS, isoAt } from '../core/pacing.js';
 import { StateManager } from '../core/state.js';
 import { PrCreateOutputSchema } from '../formatters/json.js';
 import { git } from './overnight-push-prep.js';
@@ -393,6 +394,7 @@ describe('runPrCreate: the head and the create call (#2085)', () => {
           user: { login: 'Me' },
           title: options().title,
           body: options().body,
+          created_at: isoAt(Date.now() - 60_000),
         },
       ],
     });
@@ -407,7 +409,37 @@ describe('runPrCreate: the head and the create call (#2085)', () => {
       state: 'open',
     });
     expect(data).toMatchObject({ prUrl: 'https://github.com/up/proj/pull/11', number: 11, alreadyExisted: true });
+    expect(data).not.toHaveProperty('createdAt');
     expect(mocks.recordNewPR).toHaveBeenCalledWith(data.prUrl, expect.any(Number));
+  });
+
+  it.each([
+    ['two days ago', isoAt(Date.now() - 2 * PACING_WINDOW_MS), false],
+    ['exactly 24 hours ago', isoAt(Date.now() - PACING_WINDOW_MS), false],
+    ['an hour ago', isoAt(Date.now() - 60 * 60 * 1000), true],
+    ['an unreadable time', 'not a date', true],
+  ])('a failed create that finds the PR opened %s records it for pacing: %s', async (_label, createdAt, recorded) => {
+    mocks.pullsCreate.mockRejectedValue(new Error('A pull request already exists for me:fix/thing.'));
+    mocks.pullsList.mockResolvedValue({
+      data: [
+        {
+          html_url: 'https://github.com/up/proj/pull/11',
+          number: 11,
+          draft: false,
+          head: { sha: ctx.localHead },
+          user: { login: 'me' },
+          title: options().title,
+          body: options().body,
+          created_at: createdAt,
+        },
+      ],
+    });
+
+    const data = await runPrCreate(options());
+
+    expect(data).toMatchObject({ number: 11, alreadyExisted: true });
+    expect(data.recordWarning).toBeUndefined();
+    expect(mocks.recordNewPR).toHaveBeenCalledTimes(recorded ? 1 : 0);
   });
 
   it.each([
@@ -680,6 +712,16 @@ describe("runPrCreate: only the repo's own template exempts a body line", () => 
     const template = `${TEMPLATE}\n${TICKED}\n`;
     await expect(runPrCreate(options({ body, template }))).rejects.toThrow(
       /pr-description \(fail\): ticked attestation.*Template: given; 4 of its 5 line\(s\) are in "PULL_REQUEST_TEMPLATE.md"/,
+    );
+    expect(mocks.pullsCreate).not.toHaveBeenCalled();
+  });
+
+  it("a box ticked inside an HTML comment of the repo's template exempts nothing; the comment's other lines stay exempt", async () => {
+    const comment = '<!-- What does this change? -->';
+    templates(['PULL_REQUEST_TEMPLATE.md', `## Summary\n\n${comment}\n\n<!--\n${TICKED}\n-->\n`]);
+    const template = `## Summary\n\n${comment}\n\n${TICKED}\n`;
+    await expect(runPrCreate(options({ body, template }))).rejects.toThrow(
+      /pr-description \(fail\): ticked attestation.*Template: given; 2 of its 3 line\(s\) are in "PULL_REQUEST_TEMPLATE.md"/,
     );
     expect(mocks.pullsCreate).not.toHaveBeenCalled();
   });

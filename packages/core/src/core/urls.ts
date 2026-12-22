@@ -226,13 +226,15 @@ export function stripNonProse(markdown: string): string {
  * GitHub's closing keyword (close, closes, closed, fix, fixes, fixed, resolve,
  * resolves, resolved; any case), an optional colon, then one ref: `#12`,
  * `GH-12`, `owner/repo#12` or an issue URL, also as the text of a Markdown
- * link (`[#12](url)`). Each ref needs its own keyword, as on GitHub, so
+ * link (`[#12](url)`). When that link points at a github.com issue, GitHub
+ * links the issue the URL names, whatever the text says, so the URL's repo
+ * and number win. Each ref needs its own keyword, as on GitHub, so
  * `Fixes #1, #2` closes only #1.
  */
 const CLOSING_REF_RE =
-  /\b(?:close[sd]?|fix(?:e[sd])?|resolve[sd]?)(?::\s*|\s+)\[?(?:https?:\/\/github\.com\/([\w.-]+\/[\w.-]+)\/issues\/(\d+)|(?:([\w.-]+\/[\w.-]+)?#|gh-)(\d+))\b/gi;
+  /\b(?:close[sd]?|fix(?:e[sd])?|resolve[sd]?)(?::\s*|\s+)\[?(?:https?:\/\/github\.com\/([\w.-]+\/[\w.-]+)\/issues\/(\d+)|(?:([\w.-]+\/[\w.-]+)?#|gh-)(\d+))\b(?:\]\(https?:\/\/github\.com\/([\w.-]+\/[\w.-]+)\/issues\/(\d+)(?:[#/?][^)\s]*)?\))?/gi;
 
-/** One closing reference: `repo` is the `owner/repo` the text names, null for a bare `#N`. */
+/** One closing reference: `repo` is the `owner/repo` the text or its issue link names, null for a bare `#N`. */
 export interface ClosingRef {
   repo: string | null;
   number: number;
@@ -246,8 +248,9 @@ export interface ClosingRef {
  */
 export function findClosingRefs(text: string, options: { markdown?: boolean } = {}): ClosingRef[] {
   const scanned = options.markdown ? stripNonProse(text.slice(0, MAX_BODY_CHARS)) : text;
+  // Groups: 1-2 an issue URL, 3-4 `#N`/`GH-N`/`owner/repo#N`, 5-6 the issue URL a Markdown link points at.
   return Array.from(scanned.matchAll(CLOSING_REF_RE), (m) => ({
-    repo: m[1] ?? m[3] ?? null,
-    number: Number(m[2] ?? m[4]),
+    repo: m[5] ?? m[1] ?? m[3] ?? null,
+    number: Number(m[6] ?? m[2] ?? m[4]),
   }));
 }

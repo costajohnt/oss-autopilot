@@ -510,7 +510,7 @@ function disclosureStatement(line: string): string {
 }
 
 /** HTML comments (a closed one, or an unclosed one to the end) and unchecked task-list lines: template text, not a statement. */
-const HTML_COMMENT = /<!--[\s\S]*?(?:-->|$)/g;
+export const HTML_COMMENT = /<!--[\s\S]*?(?:-->|$)/g;
 // A list item (bullet or number), also inside a blockquote, whose box is not ticked.
 const UNCHECKED_TASK = /^[\s>]*(?:[-*+]|\d{1,9}[.)])\s+\[ \]/;
 const WORD_CHAR = /[\p{L}\p{N}_]/u;
@@ -945,7 +945,7 @@ function emptyLabelLines(lines: readonly string[], dropped: readonly boolean[]):
 }
 
 /** A ticked task item, at any blockquote depth (`> > - [x] ...`). */
-const TICKED_TASK = /^(?:>\s*)*(?:[-*+]|\d{1,9}[.)])\s+\[x\]\s+(\S.*)$/i;
+export const TICKED_TASK = /^(?:>\s*)*(?:[-*+]|\d{1,9}[.)])\s+\[x\]\s+(\S.*)$/i;
 const LIST_ITEM = /^(?:>\s*)*(?:[-*+]|\d{1,9}[.)])\s/;
 /** "I tested", "I Have Read": the pronoun and a word after it, so "I/O" and "Part I" are not first person. */
 const ATTESTATION_FIRST_PERSON = /\bI(?:'m|'ve|’m|’ve)?\s+[A-Za-z]/;
