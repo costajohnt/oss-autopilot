@@ -181,6 +181,26 @@ describe('fetchUserPRCounts caching', () => {
     expect(complete.truncated).toBe(false);
   });
 
+  it('flags an incomplete search as truncated with no total, and does not cache it (#2137)', async () => {
+    const octokit = makeOctokit([makeMergedItem('org', 'repo', '2025-06-01T00:00:00Z')]);
+    octokit.search.issuesAndPullRequests.mockResolvedValueOnce({
+      data: { total_count: 0, incomplete_results: true, items: [] },
+    });
+
+    const partial = await fetchUserMergedPRCounts(octokit, 'testuser');
+    expect(partial).toMatchObject({ truncated: true, totalCount: undefined });
+    const next = await fetchUserMergedPRCounts(octokit, 'testuser');
+    expect(next).toMatchObject({ truncated: false, totalCount: 1 });
+  });
+
+  it('rejects when a later page of the count search fails', async () => {
+    const octokit = makeSearchOver(makeMergedSeries(150));
+    const page1 = await octokit.search.issuesAndPullRequests({ q: '', page: 1 });
+    octokit.search.issuesAndPullRequests.mockResolvedValueOnce(page1).mockRejectedValueOnce(new Error('boom'));
+
+    await expect(fetchUserMergedPRCounts(octokit, 'testuser')).rejects.toThrow('boom');
+  });
+
   it('should exclude own repos via -user: qualifier in search query', async () => {
     const items = [makeMergedItem('org', 'repo', '2025-06-01T00:00:00Z')];
     const octokit = makeOctokit(items);
@@ -679,6 +699,28 @@ describe('fetchMergedPRsSince', () => {
     octokit.search.issuesAndPullRequests.mockRejectedValueOnce(new Error('boom'));
 
     await expect(fetchMergedPRsSince(octokit, { githubUsername: 'testuser' })).rejects.toThrow('boom');
+  });
+
+  it('rejects when a later page fails, returning nothing partial (#2137)', async () => {
+    const octokit = makeSearchOver(makeMergedSeries(250));
+    const page1 = await octokit.search.issuesAndPullRequests({ q: '', page: 1 });
+    octokit.search.issuesAndPullRequests.mockResolvedValueOnce(page1).mockRejectedValueOnce(new Error('boom'));
+
+    await expect(fetchMergedPRsSince(octokit, { githubUsername: 'testuser' })).rejects.toThrow('boom');
+  });
+
+  it.each([
+    ['flagged incomplete with every counted item', { total_count: 1, incomplete_results: true }, 1],
+    ['flagged incomplete and empty', { total_count: 0, incomplete_results: true }, 0],
+    ['an empty page before the total', { total_count: 250 }, 0],
+    ['an empty only page', { total_count: 80 }, 0],
+  ])('rejects a partial search instead of reading it as the end: %s (#2137)', async (_label, data, count) => {
+    const octokit = makeOctokit([]);
+    octokit.search.issuesAndPullRequests.mockResolvedValue({ data: { ...data, items: makeMergedSeries(count) } });
+
+    await expect(fetchMergedPRsSince(octokit, { githubUsername: 'testuser' })).rejects.toThrow(
+      'GitHub returned incomplete search results',
+    );
   });
 
   it('should skip PRs with no merge date', async () => {

@@ -286,6 +286,18 @@ export function isRateLimitError(error: unknown): boolean {
 }
 
 /**
+ * Detect GitHub's primary GraphQL rate limit. Unlike a REST 429/403, an
+ * exhausted GraphQL point budget arrives as an HTTP 200 with an
+ * `errors[].type === 'RATE_LIMITED'` entry and NO numeric `.status`, so the
+ * HTTP-status-based {@link isRateLimitOrAuthError} misses it. Treat it as fatal
+ * (rethrow) rather than silently absorbing it into the REST fallback.
+ */
+export function isGraphqlRateLimited(err: unknown): boolean {
+  const errors = (err as { errors?: Array<{ type?: string } | null> } | null)?.errors;
+  return Array.isArray(errors) && errors.some((e) => e?.type === 'RATE_LIMITED');
+}
+
+/**
  * Match-text used to discriminate the user-resolution failure from sibling
  * `resource: 'Search', code: 'invalid'` 422s (query-too-long,
  * too-many-OR-operators, malformed qualifier). Both the structured and the
