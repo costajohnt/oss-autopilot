@@ -374,7 +374,38 @@ describe('runVet', () => {
       linkedPRClassification: 'none',
       slmTriage: null,
       grade: { score: 10, reason: expect.stringMatching(/respons|merge|commit/i) },
+      // The verify call fails in this suite unless a test says otherwise.
+      verifyError: 'offline',
     });
+  });
+
+  it.each([
+    ['taken', 'skip'],
+    ['own-open-pr', 'skip'],
+    ['closed', 'skip'],
+    ['at-risk', 'approve'],
+    ['available', 'approve'],
+  ] as const)('returns the verify-issue verdict: %s makes an approve %s (#2166)', async (verdict, recommendation) => {
+    mockVetIssue.mockResolvedValue({
+      issue: { repo: 'owner/repo', number: 5, title: 'Fix bug', url: TEST_ISSUE_URL, labels: [] },
+      recommendation: 'approve' as const,
+      reasonsToApprove: ['No existing PR'],
+      reasonsToSkip: ['Unclear requirements'],
+      projectHealth: { avgIssueResponseDays: 2, daysSinceLastCommit: 1 },
+      vettingResult: {},
+    });
+    mockGetRepoScore.mockReturnValue({ mergedPRCount: 17, closedWithoutMergeCount: 3 });
+    const facts = { verdict, verdictReason: `because ${verdict}`, state: 'open', stateReason: null, assignees: ['x'] };
+    mockFetchVerification.mockResolvedValue({ ...facts, owner: 'owner', repo: 'repo', title: 't', linkedPRs: [] });
+
+    const result = await runVet({ issueUrl: TEST_ISSUE_URL });
+
+    expect(result.recommendation).toBe(recommendation);
+    expect(result.verification).toEqual({ ...facts, linkedPRs: [] });
+    expect(result.reasonsToSkip).toEqual(
+      recommendation === 'skip' ? ['Unclear requirements', `because ${verdict}`] : ['Unclear requirements'],
+    );
+    expect('verifyError' in result).toBe(false);
   });
 
   it('passes complexityUnlocked through from scout and omits the key otherwise', async () => {

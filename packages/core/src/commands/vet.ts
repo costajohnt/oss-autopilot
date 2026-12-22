@@ -4,7 +4,7 @@
  */
 
 import { adaptScoutLinkedPR, buildCandidateLinkedPR, createAutopilotScout } from './scout-bridge.js';
-import { type VetOutput } from '../formatters/json.js';
+import { type VerificationSummary, type VetOutput } from '../formatters/json.js';
 import { ISSUE_URL_PATTERN, validateGitHubUrl, validateUrl } from './validation.js';
 import { gradeFromCandidate, reconcileRecommendation } from '../core/issue-grading.js';
 import { repoCapField } from '../core/repo-cap.js';
@@ -38,6 +38,7 @@ import {
   errorMessage,
   warn,
   workClaimVetFields,
+  type IssueVerification,
   type PickSnapshot,
 } from '../core/index.js';
 
@@ -105,8 +106,51 @@ export async function runVet(options: VetOptions): Promise<VetOutput> {
     return { ...output, ...claimed, reasonsToSkip: [...output.reasonsToSkip, ...claimed.reasonsToSkip] };
   }
 
-  const pick = await pickFor(output);
-  return { ...output, ...(await persistPickSnapshots(getStateManager(), pick ? [pick] : [])) };
+  const checked = await verify(output);
+  const verified = { ...output, ...verificationFields(output, checked) };
+  const pick = pickFor(verified, checked.verification);
+  return { ...verified, ...(await persistPickSnapshots(getStateManager(), pick ? [pick] : [])) };
+}
+
+/** The verdict and the facts behind it, projected from the full {@link IssueVerification}. */
+export function toVerificationSummary(v: IssueVerification): VerificationSummary {
+  return {
+    verdict: v.verdict,
+    verdictReason: v.verdictReason,
+    state: v.state,
+    stateReason: v.stateReason,
+    assignees: v.assignees,
+    linkedPRs: v.linkedPRs,
+  };
+}
+
+/** The verify-issue check. A failure never fails the vet: it is warned about and returned. */
+async function verify(output: VetOutput): Promise<{ verification?: IssueVerification; verifyError?: string }> {
+  const { repo, number, url } = output.issue;
+  const [owner, name] = repo.split('/', 2);
+  try {
+    const octokit = getOctokit(requireGitHubToken());
+    return { verification: await fetchIssueVerification(octokit, { repo: name, owner, number }) };
+  } catch (error) {
+    const verifyError = errorMessage(error);
+    warn('vet', `Could not verify ${url}: ${verifyError}`);
+    return { verifyError };
+  }
+}
+
+/** What the verify-issue check adds to the output; a ruled-out issue becomes a skip, as in vet-list (#2166). */
+function verificationFields(
+  output: VetOutput,
+  { verification, verifyError }: Awaited<ReturnType<typeof verify>>,
+): Partial<VetOutput> {
+  if (!verification) return { verifyError };
+  const summary = { verification: toVerificationSummary(verification) };
+  if (!RULED_OUT_VERDICTS.has(verification.verdict)) return summary;
+  return {
+    ...summary,
+    recommendation: 'skip',
+    reasonsToSkip: [...output.reasonsToSkip, verification.verdictReason],
+  };
 }
 
 const BANNED_REASON = 'repo policy: the project does not accept AI-assisted contributions';
@@ -265,21 +309,13 @@ export function policyFields(candidate: ScoutCandidate, derived: RepoPolicy | nu
 }
 
 /**
- * The pick to record for this vet. One verify GraphQL call supplies the issue
- * author, comment count and competing PRs, and applies vet-list's rule: no pick
- * for a closed, taken or own-PR issue (scout's first-linked-PR check can miss these). A failed verify never fails the vet:
- * the pick then falls back to scout's facts.
+ * The pick to record for this vet. The verification supplies the issue author,
+ * comment count and competing PRs, and applies vet-list's rule: no pick for a
+ * closed, taken or own-PR issue (scout's first-linked-PR check can miss these).
+ * Without one, the pick falls back to scout's facts.
  */
-async function pickFor(output: VetOutput): Promise<PickSnapshot | undefined> {
-  if (output.linkedPRClassification?.startsWith('user_')) return undefined;
-  const { repo, number, url } = output.issue;
-  const [owner, name] = repo.split('/', 2);
-  let verification: Awaited<ReturnType<typeof fetchIssueVerification>> | undefined;
-  try {
-    verification = await fetchIssueVerification(getOctokit(requireGitHubToken()), { repo: name, owner, number });
-  } catch (error) {
-    warn('vet', `Could not verify ${url} for pick traits: ${errorMessage(error)}`);
-  }
+function pickFor(output: VetOutput, verification: IssueVerification | undefined): PickSnapshot | undefined {
+  const { repo } = output.issue;
   if (verification && RULED_OUT_VERDICTS.has(verification.verdict)) return undefined;
   return pickSnapshotFromVet(output, 'vet', {
     ...(verification && traitsFromVerification(verification)),

@@ -20,12 +20,47 @@ import type { RepoMetadata } from '../core/pr-monitor.js';
 import { findRepoTransfers } from '../core/repo-score-manager.js';
 import type { ClosedPR, DailyDigest, MergedPR, StoredClosedPR, StoredMergedPR } from '../core/types.js';
 import type { DailyWarning } from '../formatters/json.js';
-import { recordWarning } from './daily-warnings.js';
+import { splitRepo } from '../core/urls.js';
+import { isGoneError, recordWarning } from './daily-warnings.js';
 
 const MODULE = 'daily';
 
 type StateManagerLike = ReturnType<typeof getStateManager>;
-type LedgerStateManager = Pick<StateManagerLike, 'getMergedPRs' | 'getClosedPRs' | 'renameRepo' | 'evictClosedPRs'>;
+
+/**
+ * The stored repos GitHub now reports under another name, as old name to
+ * current name. A matching PR number and title in another repo only makes a
+ * candidate (two "Fix typo" PRs numbered 12 are enough), so each one is
+ * confirmed by reading the old name: GitHub redirects a renamed repo to its
+ * current one (#2141). A repo that cannot be read keeps its name; anything but
+ * a 404 is recorded in `warnings`, and the next run asks again.
+ *
+ * @param searchedPRs - every merged/closed PR the count searches returned
+ * @param options - which errors to rethrow instead, as for the gap fetches
+ */
+export async function confirmRepoTransfers(
+  octokit: Octokit,
+  stateManager: Pick<StateManagerLike, 'getMergedPRs' | 'getClosedPRs'>,
+  searchedPRs: ReadonlyArray<{ url: string; title: string }>,
+  warnings: DailyWarning[],
+  options: LedgerGapOptions = {},
+): Promise<Map<string, string>> {
+  const stored = [...stateManager.getMergedPRs(), ...stateManager.getClosedPRs()];
+  const confirmed = new Map<string, string>();
+  const candidates = findRepoTransfers(stored, searchedPRs).keys();
+  for (const from of candidates) {
+    try {
+      const { data } = await octokit.repos.get(splitRepo(from));
+      confirmed.set(from, data.full_name);
+    } catch (error) {
+      if (options.rethrowIf?.(error)) throw error;
+      if (isGoneError(error)) debug(MODULE, `${from} is gone; its stored PRs keep that name`);
+      else recordWarning(warnings, 'repo-scores', `check whether ${from} was renamed`, error);
+    }
+  }
+  // A repo that still answers to its old name was never renamed.
+  return new Map([...confirmed].filter(([from, to]) => from !== to));
+}
 
 /**
  * Bring the stored merged/closed ledgers in line with what GitHub reports now.
@@ -40,18 +75,15 @@ type LedgerStateManager = Pick<StateManagerLike, 'getMergedPRs' | 'getClosedPRs'
  *    This runs every day, so state inflated before the fix heals on the next
  *    run, as does an entry another machine's older copy brought back.
  *
- * @param searchedPRs - every merged/closed PR the count searches returned
+ * @param transfers - renamed repos, from {@link confirmRepoTransfers}
  * @param openPRs - the user's currently open PRs, as just fetched
  */
 export function syncLedgersWithGitHub(
-  stateManager: LedgerStateManager,
-  searchedPRs: ReadonlyArray<{ url: string; title: string }>,
+  stateManager: Pick<StateManagerLike, 'renameRepo' | 'evictClosedPRs'>,
+  transfers: ReadonlyMap<string, string>,
   openPRs: ReadonlyArray<{ url: string }>,
 ): void {
-  const stored = [...stateManager.getMergedPRs(), ...stateManager.getClosedPRs()];
-  for (const [from, to] of findRepoTransfers(stored, searchedPRs)) {
-    stateManager.renameRepo(from, to);
-  }
+  for (const [from, to] of transfers) stateManager.renameRepo(from, to);
   stateManager.evictClosedPRs(openPRs.map((pr) => pr.url));
 }
 

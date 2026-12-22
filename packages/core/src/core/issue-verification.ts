@@ -4,19 +4,22 @@
  * One GraphQL round-trip answers the two questions the issue-scout agent
  * historically hallucinated: "is this issue actually open?" and "is it
  * actually taken?". The query fetches the issue's `state`/`stateReason`,
- * its assignees, every cross-referenced PR with `closingIssuesReferences`,
- * and `viewer.login` — so "is this my PR?" is derived from the same token
- * that fetched the data instead of a cached username.
+ * its assignees, the PRs GitHub lists as closing it
+ * (`closedByPullRequestsReferences`, sidebar links included, #2166), every
+ * cross-referenced PR with `closingIssuesReferences`, and `viewer.login` — so
+ * "is this my PR?" is derived from the same token that fetched the data
+ * instead of a cached username.
  *
  * Classification is a pure function (`classifyIssueAvailability`) so the
  * verdict rules are unit-testable without network access. The distinction
- * that matters (#1353): a PR whose `closingIssuesReferences` includes this
- * issue is a real claim (`closing`); a PR that merely mentions the issue in
+ * that matters (#1353): a PR in either closing list is a real claim
+ * (`closing`); a PR that merely mentions the issue in
  * its timeline is just a mention (`cross-referenced`) and must not drive a
  * "Taken" verdict.
  */
 
 import { ValidationError } from './errors.js';
+import { parseGitHubUrl } from './urls.js';
 import type { Octokit } from '@octokit/rest';
 
 /** How a PR found in the issue's timeline relates to the issue. */
@@ -33,8 +36,8 @@ export interface VerifiedLinkedPR {
   author: string | null;
   /** True when the PR author is the authenticated user (case-insensitive). */
   isOwn: boolean;
-  /** `closing` = the PR's closingIssuesReferences names this issue (a real
-   * claim). `cross-referenced` = timeline mention only (NOT a claim). */
+  /** `closing` = GitHub links the PR as closing this issue, by keyword or from
+   * the sidebar (a real claim). `cross-referenced` = timeline mention only (NOT a claim). */
   linkType: LinkedPRLinkType;
   updatedAt: string | null;
 }
@@ -176,7 +179,7 @@ export function classifyIssueAvailability(input: ClassifyIssueAvailabilityInput)
 // ── GraphQL fetch ──────────────────────────────────────────────────────
 
 const VERIFY_ISSUE_QUERY = /* GraphQL */ `
-  query VerifyIssue($owner: String!, $repo: String!, $number: Int!, $after: String) {
+  query VerifyIssue($owner: String!, $repo: String!, $number: Int!, $after: String, $closingAfter: String) {
     viewer {
       login
     }
@@ -199,6 +202,23 @@ const VERIFY_ISSUE_QUERY = /* GraphQL */ `
         assignees(first: 10) {
           nodes {
             login
+          }
+        }
+        closedByPullRequestsReferences(first: 100, after: $closingAfter, includeClosedPrs: true) {
+          pageInfo {
+            hasNextPage
+            endCursor
+          }
+          nodes {
+            number
+            url
+            title
+            state
+            isDraft
+            updatedAt
+            author {
+              login
+            }
           }
         }
         timelineItems(itemTypes: [CROSS_REFERENCED_EVENT], first: 100, after: $after) {
@@ -237,6 +257,22 @@ const VERIFY_ISSUE_QUERY = /* GraphQL */ `
   }
 `;
 
+interface PageInfo {
+  hasNextPage: boolean;
+  endCursor: string | null;
+}
+
+/** PR fields both connections select. All optional: a cross-reference source can be an issue. */
+interface PullRequestNode {
+  number?: number;
+  url?: string;
+  title?: string;
+  state?: 'OPEN' | 'CLOSED' | 'MERGED';
+  isDraft?: boolean;
+  updatedAt?: string | null;
+  author?: { login: string } | null;
+}
+
 /** Raw GraphQL response shape — only the fields the query selects. */
 interface VerifyIssueQueryResponse {
   viewer: { login: string };
@@ -252,21 +288,18 @@ interface VerifyIssueQueryResponse {
       author?: { __typename?: string; login: string } | null;
       comments?: { totalCount: number };
       assignees: { nodes: Array<{ login: string } | null> };
+      /** Every PR GitHub lists as closing this issue, sidebar links included (#2166). */
+      closedByPullRequestsReferences?: { pageInfo?: PageInfo; nodes: Array<PullRequestNode | null> } | null;
       timelineItems: {
-        pageInfo?: { hasNextPage: boolean; endCursor: string | null };
+        pageInfo?: PageInfo;
         nodes: Array<{
-          source?: {
-            number?: number;
-            url?: string;
-            title?: string;
-            state?: 'OPEN' | 'CLOSED' | 'MERGED';
-            isDraft?: boolean;
-            updatedAt?: string | null;
-            author?: { login: string } | null;
-            closingIssuesReferences?: {
-              nodes: Array<{ number: number; repository: { nameWithOwner: string } } | null>;
-            };
-          } | null;
+          source?:
+            | (PullRequestNode & {
+                closingIssuesReferences?: {
+                  nodes: Array<{ number: number; repository: { nameWithOwner: string } } | null>;
+                };
+              })
+            | null;
         } | null>;
       };
     } | null;
@@ -304,12 +337,34 @@ function isGraphqlNotFound(error: unknown): boolean {
 }
 
 /**
- * Hard ceiling on timeline pages (100 events each). Timeline events arrive
- * oldest-first, so silently stopping early would drop the NEWEST events —
- * exactly the ones most likely to be the active claiming PR. Past the cap we
- * fail loudly instead of returning a possibly-false `available`.
+ * Hard ceiling on pages (100 cross-references and 100 closing PRs each).
+ * Timeline events arrive oldest-first, so silently stopping early would drop
+ * the NEWEST events — exactly the ones most likely to be the active claiming
+ * PR. Past the cap we fail loudly instead of returning a possibly-false
+ * `available`.
  */
 const MAX_TIMELINE_PAGES = 20;
+
+/** The verified shape of a PR node; undefined for a source that is not a PR (an issue has no `state` here). */
+function toLinkedPR(
+  node: PullRequestNode | null | undefined,
+  linkType: LinkedPRLinkType,
+  userLogin: string,
+): VerifiedLinkedPR | undefined {
+  if (!node || typeof node.number !== 'number' || !node.url || !node.state) return undefined;
+  const author = node.author?.login ?? null;
+  return {
+    number: node.number,
+    url: node.url,
+    title: node.title ?? '',
+    state: node.state.toLowerCase() as VerifiedLinkedPR['state'],
+    isDraft: node.isDraft ?? false,
+    isOwn: isSameLogin(author, userLogin),
+    updatedAt: node.updatedAt ?? null,
+    author,
+    linkType,
+  };
+}
 
 export async function fetchIssueVerification(octokit: Octokit, params: VerifyIssueParams): Promise<IssueVerification> {
   const { owner, repo, number } = params;
@@ -318,12 +373,14 @@ export async function fetchIssueVerification(octokit: Octokit, params: VerifyIss
   let issue: IssuePage | undefined;
   let userLogin: string | undefined;
   const timelineNodes: IssuePage['timelineItems']['nodes'] = [];
+  const closingNodes: Array<PullRequestNode | null> = [];
 
   let after: string | null = null;
+  let closingAfter: string | null = null;
   for (let page = 0; ; page++) {
     if (page >= MAX_TIMELINE_PAGES) {
       throw new Error(
-        `Issue ${owner}/${repo}#${number} has more than ${MAX_TIMELINE_PAGES * 100} cross-reference events; ` +
+        `Issue ${owner}/${repo}#${number} has more than ${MAX_TIMELINE_PAGES * 100} cross-reference events or closing PRs; ` +
           'refusing to verify on a truncated timeline. Check the issue manually.',
       );
     }
@@ -335,6 +392,7 @@ export async function fetchIssueVerification(octokit: Octokit, params: VerifyIss
         repo,
         number,
         after,
+        closingAfter,
       });
     } catch (error) {
       // GitHub reports a missing repo/issue as a NOT_FOUND GraphQL error (the
@@ -361,10 +419,14 @@ export async function fetchIssueVerification(octokit: Octokit, params: VerifyIss
     issue ??= pageIssue;
     userLogin = response.viewer.login;
     timelineNodes.push(...pageIssue.timelineItems.nodes);
+    closingNodes.push(...(pageIssue.closedByPullRequestsReferences?.nodes ?? []));
 
     const pageInfo = pageIssue.timelineItems.pageInfo;
-    if (!pageInfo?.hasNextPage) break;
-    after = pageInfo.endCursor;
+    const closingPageInfo = pageIssue.closedByPullRequestsReferences?.pageInfo;
+    if (!pageInfo?.hasNextPage && !closingPageInfo?.hasNextPage) break;
+    // A connection that is done keeps its last cursor and returns an empty page.
+    after = pageInfo?.endCursor ?? after;
+    closingAfter = closingPageInfo?.endCursor ?? closingAfter;
   }
 
   // The loop above either assigns both then breaks, or throws.
@@ -372,39 +434,31 @@ export async function fetchIssueVerification(octokit: Octokit, params: VerifyIss
     throw new Error('unreachable: timeline pagination exited without an issue');
   }
 
-  const issueRepo = `${owner}/${repo}`.toLowerCase();
+  // GitHub answers a renamed repo's old name with the current one, in the issue
+  // URL and in every closing reference (#2166), so take the name from the URL.
+  const { owner: issueOwner, repo: issueRepoName } = parseGitHubUrl(issue.url) ?? { owner, repo };
+  const issueRepo = `${issueOwner}/${issueRepoName}`.toLowerCase();
 
-  const linkedPRs: VerifiedLinkedPR[] = [];
-  const seenUrls = new Set<string>();
+  // One entry per PR URL. GitHub's own closing list goes first: a PR linked in
+  // the Development sidebar has no cross-reference event, or one whose
+  // `closingIssuesReferences` does not name this issue (#2166).
+  const byUrl = new Map<string, VerifiedLinkedPR>();
+  const add = (pr: VerifiedLinkedPR | undefined): void => {
+    if (pr && !byUrl.has(pr.url)) byUrl.set(pr.url, pr);
+  };
+  for (const node of closingNodes) add(toLinkedPR(node, 'closing', userLogin));
   for (const node of timelineNodes) {
     const source = node?.source;
-    // CrossReferencedEvent sources can be issues too; PRs are the ones that
-    // carry a `state` from the inline fragment. Skip everything else.
-    if (!source || typeof source.number !== 'number' || !source.url || !source.state) continue;
-    if (seenUrls.has(source.url)) continue;
-    seenUrls.add(source.url);
-
     // A "closing" link must name THIS issue in THIS repo — closing references
     // to same-numbered issues in other repos don't count. Deliberate cap:
     // `closingIssuesReferences(first: 50)` — a PR closing 50+ issues is
     // pathological; its claim on this one would downgrade to a mention.
-    const closesThisIssue = (source.closingIssuesReferences?.nodes ?? []).some(
+    const isClosing = (source?.closingIssuesReferences?.nodes ?? []).some(
       (ref) => ref !== null && ref.number === number && ref.repository.nameWithOwner.toLowerCase() === issueRepo,
     );
-
-    const author = source.author?.login ?? null;
-    linkedPRs.push({
-      number: source.number,
-      url: source.url,
-      title: source.title ?? '',
-      state: source.state.toLowerCase() as VerifiedLinkedPR['state'],
-      isDraft: source.isDraft ?? false,
-      author,
-      isOwn: isSameLogin(author, userLogin),
-      linkType: closesThisIssue ? 'closing' : 'cross-referenced',
-      updatedAt: source.updatedAt ?? null,
-    });
+    add(toLinkedPR(source, isClosing ? 'closing' : 'cross-referenced', userLogin));
   }
+  const linkedPRs = [...byUrl.values()];
 
   const state = issue.state.toLowerCase() as IssueVerification['state'];
   const stateReason = (issue.stateReason?.toLowerCase() ?? null) as IssueVerification['stateReason'];
@@ -421,8 +475,8 @@ export async function fetchIssueVerification(octokit: Octokit, params: VerifyIss
 
   return {
     url: issue.url,
-    owner,
-    repo,
+    owner: issueOwner,
+    repo: issueRepoName,
     number: issue.number,
     title: issue.title,
     state,

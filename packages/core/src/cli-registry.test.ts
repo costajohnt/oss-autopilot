@@ -593,6 +593,10 @@ describe('search empty-result display', () => {
     await buildProgram('search').parseAsync(['node', 'cli', 'search']);
     expect(consoleLogSpy).toHaveBeenCalledWith('No matching issues found.');
 
+    mockRunSearch.mockResolvedValueOnce({ ...empty, noResultsMessage: 'Phase 2 (general): timed out' });
+    await buildProgram('search').parseAsync(['node', 'cli', 'search']);
+    expect(consoleLogSpy).toHaveBeenCalledWith('Phase 2 (general): timed out');
+
     mockRunSearch.mockResolvedValueOnce({ ...empty, rateLimitWarning: 'rate limited' });
     await buildProgram('search').parseAsync(['node', 'cli', 'search']);
     expect(consoleWarnSpy).toHaveBeenCalledWith('\nrate limited\n');
@@ -1944,6 +1948,30 @@ describe('vet command', () => {
     expect(out).toContain('Success score: 4/10 (contested)');
     expect(out).toContain('Approve: small');
     expect(out).toContain('Skip: claimed');
+    expect(out).not.toContain('Availability');
+  });
+
+  it.each([
+    [
+      { verification: { verdict: 'at-risk', verdictReason: 'a merged PR closes it' } },
+      'at-risk — a merged PR closes it',
+    ],
+    [{ verifyError: 'rate limited' }, 'not verified (rate limited); check before starting'],
+  ])('prints the availability check: %j (#2166)', async (fields, line) => {
+    const issue = { repo: 'octo/alpha', number: 3, title: 'Add flag', url: ISSUE_URL };
+    const grade = { score: 7, reason: 'merges 60% of PRs' };
+    mockRunVet.mockResolvedValue({
+      issue,
+      grade,
+      recommendation: 'approve',
+      reasonsToApprove: [],
+      reasonsToSkip: [],
+      ...fields,
+    });
+
+    await buildProgram('vet').parseAsync(['node', 'cli', 'vet', ISSUE_URL]);
+
+    expect(consoleLogSpy).toHaveBeenCalledWith(`  Availability: ${line}`);
   });
 
   it('--json routes through outputJson (tier-2)', async () => {
@@ -2827,6 +2855,18 @@ describe('repo-vet command', () => {
     expect(out).toContain('Stars: 120  Last push: 2026-08-01');
     expect(out).toContain('Median merge time (90d): 3.5 days (12 samples)');
     expect(out).toContain('Merge rate (90d): 67% (2/3)');
+    expect(out).not.toContain('Too many PRs');
+  });
+
+  it('says since when the merge rate counts on a repo with too many PRs to read (#2168)', async () => {
+    const mergeRate = { ...base.mergeRate, incomplete: true, coveredSince: '2026-08-20T00:00:00Z' };
+    mockRunRepoVet.mockResolvedValue({ ...base, mergeRate });
+
+    await buildProgram('repo-vet').parseAsync(['node', 'cli', 'repo-vet', 'octo/alpha']);
+
+    expect(consoleLogSpy).toHaveBeenCalledWith(
+      expect.stringContaining('merge rate and score cover only PRs opened since 2026-08-20T00:00:00Z'),
+    );
   });
 
   it.each([

@@ -109,14 +109,34 @@ function classifyTitle(title: string): keyof StrategyPatterns['prTypeDistributio
   if (tag === 'feat') return 'features';
   if (tag === 'refactor') return 'refactors';
   if (tag === 'test') return 'tests';
-  // Heuristic fallbacks for non-conventional titles.
-  if (/\b(?:doc|readme|comment|typo)\b/i.test(t)) return 'docs';
-  if (/\b(?:fix|bug|crash|regression|broken)\b/i.test(t)) return 'fixes';
-  if (/\b(?:add|implement|introduce|support|new)\b/i.test(t)) return 'features';
-  if (/\b(?:refactor|cleanup|extract|simplify|rename)\b/i.test(t)) return 'refactors';
-  if (/\btest|spec\b/i.test(t)) return 'tests';
-  return 'other';
+  // Heuristic fallbacks for non-conventional titles. "document" is a verb only
+  // when it opens the title.
+  if (/^document(?:s|ed|ing)?\b/.test(t)) return 'docs';
+  const words = new Set(t.replaceAll(/\bclean(?:s|ed|ing)?[ -]up\b/g, 'cleanup').split(/\W+/));
+  return KEYWORD_TYPES.find(([, keywords]) => keywords.some((k) => words.has(k)))?.[0] ?? 'other';
 }
+
+/** Title words per PR type, with plurals and verb endings (#2169); the first type that matches wins. */
+const KEYWORD_TYPES = (
+  [
+    ['docs', 'doc docs documentation readme readmes comment comments typo typos'],
+    [
+      'fixes',
+      'fix fixes fixed fixing bug bugs bugfix bugfixes crash crashes crashed crashing regression regressions broken',
+    ],
+    [
+      'features',
+      'add adds added adding implement implements implemented implementing introduce introduces introduced introducing ' +
+        'support supports supported supporting new',
+    ],
+    [
+      'refactors',
+      'refactor refactors refactored refactoring cleanup cleanups extract extracts extracted extracting ' +
+        'simplify simplifies simplified simplifying rename renames renamed renaming',
+    ],
+    ['tests', 'test tests tested testing spec specs'],
+  ] as const
+).map(([type, words]) => [type, words.split(' ')] as const);
 
 function topNByCount(counts: Record<string, number>, n: number): string[] {
   return Object.entries(counts)
@@ -140,14 +160,20 @@ function determineStyle(_totalPRs: number, primaryLanguages: string[], favoriteR
 }
 
 function determineTrajectory(state: AgentState): TrajectoryDirection {
-  // Compare the last three months' merged PR counts against the prior
-  // three months. If each window has at least one merge, ratio >1.2 is
-  // growing, <0.8 is declining, otherwise steady.
+  // Compare the last three complete months' merged PR counts against the
+  // three before. If each window has at least one merge, ratio >1.2 is
+  // growing, <0.8 is declining, otherwise steady. Only months with a merge
+  // are stored, so the months come from the calendar and a missing one is 0;
+  // the current month is left out because it is not over yet (#2169).
   const counts = state.monthlyMergedCounts ?? {};
-  const months = Object.keys(counts).sort();
-  if (months.length < 6) return 'steady';
-  const recent = months.slice(-3).reduce((sum, m) => sum + (counts[m] ?? 0), 0);
-  const prior = months.slice(-6, -3).reduce((sum, m) => sum + (counts[m] ?? 0), 0);
+  const now = new Date();
+  /** Merges in these months, each given as how many months ago it was. */
+  const mergedIn = (monthsAgo: number[]): number =>
+    monthsAgo
+      .map((n) => new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth() - n, 1)))
+      .reduce((sum, month) => sum + (counts[month.toISOString().slice(0, 7)] ?? 0), 0);
+  const recent = mergedIn([1, 2, 3]);
+  const prior = mergedIn([4, 5, 6]);
   if (prior === 0) return recent > 0 ? 'growing' : 'steady';
   const ratio = recent / prior;
   if (ratio >= 1.2) return 'growing';
@@ -263,7 +289,9 @@ export function computeStrategy(state: AgentState): StrategyResult | null {
   // Capacity: read from the last digest. When no digest exists yet,
   // default to zero (the agent has nothing to recommend without a
   // digest). The DailyDigest schema does not store a `dormantCount`
-  // directly — derive it from the "awaiting maintainer review" bucket.
+  // directly — derive it from the "awaiting maintainer review" bucket, taking
+  // only the PRs past the dormancy threshold: a PR opened today waits too
+  // (#2169). eval-report.ts reads the same tier.
   //
   // Status-basis reconciliation (#1416): persisted digests keep RAW
   // statuses in `openPRs` (so override CLEARS stay visible on rebuild) while
@@ -279,11 +307,12 @@ export function computeStrategy(state: AgentState): StrategyResult | null {
     openPRs.length > 0
       ? openPRs.filter((pr) => effectiveStatus(pr, state) === 'waiting_on_maintainer')
       : (state.lastDigest?.waitingOnMaintainerPRs ?? []);
-  const dormantPRCount = waiting.length;
+  const dormant = waiting.filter((pr) => (pr as { stalenessTier?: unknown }).stalenessTier === 'dormant');
+  const dormantPRCount = dormant.length;
   // Overextended: dormant PRs spread across 2+ repos. Same definition
   // the issue body uses.
   const dormantRepos = new Set(
-    waiting
+    dormant
       .map((pr) => (typeof (pr as { url?: unknown }).url === 'string' ? parseRepo((pr as { url: string }).url) : null))
       .filter((r): r is string => r !== null),
   );
@@ -374,9 +403,10 @@ export function shouldComputeStrategy(state: AgentState, nowIso: string): boolea
 
 function deriveIssueTypePreferences(distribution: StrategyPatterns['prTypeDistribution']): string[] {
   // Recommend the user's two strongest PR types — they have a track
-  // record there, so issues in those buckets are higher-yield.
+  // record there, so issues in those buckets are higher-yield. A type with
+  // no PRs is no track record (#2169).
   return Object.entries(distribution)
-    .filter(([type]) => type !== 'other')
+    .filter(([type, count]) => type !== 'other' && count > 0)
     .sort((a, b) => b[1] - a[1])
     .slice(0, 2)
     .map(([type]) => type);

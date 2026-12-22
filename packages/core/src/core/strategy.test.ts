@@ -7,7 +7,7 @@
  * test here.
  */
 
-import { describe, it, expect } from 'vitest';
+import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import {
   computeStrategy,
   shouldComputeStrategy,
@@ -118,6 +118,20 @@ describe('computeStrategy — profile', () => {
   });
 });
 
+/** The result for ten merges with these titles, repeated to reach the minimum. */
+function forTitles(titles: string[]) {
+  const mergedPRs = Array.from({ length: 10 }, (_, i) =>
+    makeMergedPR('a/r', i + 1, { title: titles[i % titles.length] }),
+  );
+  return computeStrategy(makeState({ mergedPRs }));
+}
+
+/** The trend for stored counts as the app writes them: only months that had a merge. */
+function trend(monthlyMergedCounts: Record<string, number>) {
+  const mergedPRs = Array.from({ length: 10 }, (_, i) => makeMergedPR('a/r', i + 1));
+  return computeStrategy(makeState({ mergedPRs, monthlyMergedCounts }))?.patterns.trajectoryDirection;
+}
+
 describe('computeStrategy — pr type distribution', () => {
   it('classifies titles by Conventional Commits prefix and keyword fallbacks', () => {
     const recent = new Date().toISOString();
@@ -144,6 +158,34 @@ describe('computeStrategy — pr type distribution', () => {
     expect(dist?.refactors).toBe(1);
     expect(dist?.tests).toBe(1);
     expect(dist?.other).toBe(1);
+  });
+
+  it.each([
+    ['Update docs for x', 'docs'],
+    ['Improve documentation', 'docs'],
+    ['Documents the retry option', 'docs'],
+    ['Correct typos in the READMEs', 'docs'],
+    ['Fixes the pager', 'fixes'],
+    ['Two bugs in the parser', 'fixes'],
+    ['Server crashes on start', 'fixes'],
+    ['Adds z', 'features'],
+    ['Implemented retries', 'features'],
+    ['Introduces a cache', 'features'],
+    ['Renamed the helpers', 'refactors'],
+    ['Simplifies the loader', 'refactors'],
+    ['Clean up the loader', 'refactors'],
+    ['More tests', 'tests'],
+    ['Specs for the loader', 'tests'],
+    ['Use the latest runtime', 'other'],
+    ['Resize document uploads', 'other'],
+  ] as const)('classifies "%s" as %s (#2169)', (title, type) => {
+    expect(forTitles([title])?.patterns.prTypeDistribution[type]).toBe(10);
+  });
+
+  it('recommends only issue types the user has merged PRs of (#2169)', () => {
+    expect(forTitles(['Bump the runtime'])?.recommendations.issueTypes).toEqual([]);
+    expect(forTitles(['Bump the runtime', 'test: a'])?.recommendations.issueTypes).toEqual(['tests']);
+    expect(forTitles(['fix: a', 'fix: b', 'feat: c'])?.recommendations.issueTypes).toEqual(['fixes', 'features']);
   });
 
   it('excludes PRs older than the recent window from distribution', () => {
@@ -175,8 +217,20 @@ describe('computeStrategy — capacity', () => {
         openPRs: [],
         needsAddressingPRs: [],
         waitingOnMaintainerPRs: [
-          { url: 'https://github.com/x/y/pull/1', repo: 'x/y', number: 1, status: 'waiting_on_maintainer' },
-          { url: 'https://github.com/m/n/pull/2', repo: 'm/n', number: 2, status: 'waiting_on_maintainer' },
+          {
+            url: 'https://github.com/x/y/pull/1',
+            repo: 'x/y',
+            number: 1,
+            status: 'waiting_on_maintainer',
+            stalenessTier: 'dormant',
+          },
+          {
+            url: 'https://github.com/m/n/pull/2',
+            repo: 'm/n',
+            number: 2,
+            status: 'waiting_on_maintainer',
+            stalenessTier: 'dormant',
+          },
         ] as any,
         recentlyClosedPRs: [],
         recentlyMergedPRs: [],
@@ -198,8 +252,20 @@ describe('computeStrategy — capacity', () => {
         openPRs: [],
         needsAddressingPRs: [],
         waitingOnMaintainerPRs: [
-          { url: 'https://github.com/x/y/pull/1', repo: 'x/y', number: 1, status: 'waiting_on_maintainer' },
-          { url: 'https://github.com/x/y/pull/2', repo: 'x/y', number: 2, status: 'waiting_on_maintainer' },
+          {
+            url: 'https://github.com/x/y/pull/1',
+            repo: 'x/y',
+            number: 1,
+            status: 'waiting_on_maintainer',
+            stalenessTier: 'dormant',
+          },
+          {
+            url: 'https://github.com/x/y/pull/2',
+            repo: 'x/y',
+            number: 2,
+            status: 'waiting_on_maintainer',
+            stalenessTier: 'dormant',
+          },
         ] as any,
         recentlyClosedPRs: [],
         recentlyMergedPRs: [],
@@ -235,6 +301,7 @@ describe('computeStrategy — capacity', () => {
             repo: 'x/y',
             number: 1,
             status: 'needs_addressing',
+            stalenessTier: 'dormant',
             updatedAt: '2026-05-01T00:00:00Z',
           },
           {
@@ -242,6 +309,7 @@ describe('computeStrategy — capacity', () => {
             repo: 'm/n',
             number: 2,
             status: 'waiting_on_maintainer',
+            stalenessTier: 'dormant',
             updatedAt: '2026-05-01T00:00:00Z',
           },
         ] as any,
@@ -249,7 +317,13 @@ describe('computeStrategy — capacity', () => {
         // Stored raw-basis array deliberately disagrees — it must be ignored
         // when openPRs is available.
         waitingOnMaintainerPRs: [
-          { url: 'https://github.com/m/n/pull/2', repo: 'm/n', number: 2, status: 'waiting_on_maintainer' },
+          {
+            url: 'https://github.com/m/n/pull/2',
+            repo: 'm/n',
+            number: 2,
+            status: 'waiting_on_maintainer',
+            stalenessTier: 'dormant',
+          },
         ] as any,
         recentlyClosedPRs: [],
         recentlyMergedPRs: [],
@@ -286,6 +360,7 @@ describe('computeStrategy — capacity', () => {
             repo: 'x/y',
             number: 1,
             status: 'needs_addressing',
+            stalenessTier: 'dormant',
             updatedAt: '2026-05-01T00:00:00Z',
           },
         ] as any,
@@ -324,6 +399,7 @@ describe('computeStrategy — capacity', () => {
             repo: 'x/y',
             number: 1,
             status: 'needs_addressing',
+            stalenessTier: 'dormant',
             updatedAt: '2026-05-01T00:00:00Z',
             latestCommitDate: '2026-03-30T00:00:00Z',
           },
@@ -340,6 +416,42 @@ describe('computeStrategy — capacity', () => {
     const cap = computeStrategy(state)?.capacity;
     expect(cap?.dormantPRCount).toBe(1);
   });
+
+  it.each(['active', 'approaching_dormant', undefined])(
+    'does not count a waiting PR as dormant when its tier is %s (#2169)',
+    (stalenessTier) => {
+      const waiting = ['x/y', 'm/n'].map((repo) => ({
+        repo,
+        stalenessTier,
+        url: `https://github.com/${repo}/pull/1`,
+        number: 1,
+        status: 'waiting_on_maintainer',
+      }));
+      const mergedPRs = Array.from({ length: 10 }, (_, i) => makeMergedPR('a/r', i + 1));
+      const lastDigest = {
+        generatedAt: '2026-05-01T00:00:00Z',
+        openPRs: waiting,
+        needsAddressingPRs: [],
+        waitingOnMaintainerPRs: waiting,
+        recentlyClosedPRs: [],
+        recentlyMergedPRs: [],
+        shelvedPRs: [],
+        autoUnshelvedPRs: [],
+        summary: { totalActivePRs: 2, totalNeedingAttention: 0, totalMergedAllTime: 10, mergeRate: 1 },
+      };
+      // Read from openPRs, and from the stored bucket of a digest without them.
+      for (const digest of [lastDigest, { ...lastDigest, openPRs: [] }]) {
+        const state = makeState({ mergedPRs, lastDigest: digest as any });
+        expect(computeStrategy(state)?.capacity).toEqual({
+          openPRCount: 2,
+          dormantPRCount: 0,
+          dormantRepoCount: 0,
+          overExtended: false,
+          suggestedAction: null,
+        });
+      }
+    },
+  );
 
   it('suggests open_more when no PRs are open and no dormant follow-ups', () => {
     const state = makeState({
@@ -361,6 +473,31 @@ describe('computeStrategy — capacity', () => {
 });
 
 describe('computeStrategy — trajectory', () => {
+  beforeEach(() => {
+    vi.useFakeTimers({ toFake: ['Date'], now: new Date('2026-03-04T00:00:00Z') });
+  });
+
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  it('does not read merges from last year as growth (#2169)', () => {
+    vi.setSystemTime(new Date('2026-12-15T00:00:00Z'));
+    const firstHalf2025 = { '2025-01': 1, '2025-02': 1, '2025-03': 1, '2025-04': 5, '2025-05': 5, '2025-06': 5 };
+    expect(trend(firstHalf2025)).toBe('steady');
+  });
+
+  it('counts a month without merges as 0 (#2169)', () => {
+    expect(trend({ '2025-09': 3, '2025-10': 3, '2025-11': 3, '2026-02': 2 })).toBe('declining');
+    expect(trend({ '2025-09': 1, '2026-02': 3 })).toBe('growing');
+  });
+
+  it('leaves out the current, unfinished month (#2169)', () => {
+    const steady = { '2025-09': 4, '2025-10': 4, '2025-11': 4, '2025-12': 4, '2026-01': 4, '2026-02': 4 };
+    expect(trend(steady)).toBe('steady');
+    expect(trend({ ...steady, '2026-03': 40 })).toBe('steady');
+  });
+
   it('returns steady when monthly history is too thin', () => {
     const state = makeState({
       mergedPRs: Array.from({ length: 10 }, (_, i) => makeMergedPR('a/r', i + 1)),
@@ -391,7 +528,6 @@ describe('computeStrategy — trajectory', () => {
         '2025-10': 6,
         '2025-11': 4,
         '2025-12': 1,
-        '2026-01': 0,
         '2026-02': 1,
       },
     });

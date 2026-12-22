@@ -123,9 +123,9 @@ Route on `verdict` with short-circuit semantics:
 - `at-risk` — open PRs merely cross-reference the issue (`linkType: cross-referenced` — a mention, NOT a claim), or a merged closing PR awaits issue close. Apply a small score penalty and a "risk of being superseded" note. This is NOT a taken verdict; the issue is still available.
 - `available` — proceed to the full `vet` below.
 
-The `linkedPRs` array distinguishes `closing` (the PR's `closingIssuesReferences` names this issue — a real claim) from `cross-referenced` (timeline mention only). Only `closing` PRs may drive a Taken verdict. `isOwn: true` flags the authenticated user's own PRs.
+The `linkedPRs` array distinguishes `closing` (GitHub links the PR as closing this issue, by keyword or from the Development sidebar — a real claim) from `cross-referenced` (timeline mention only). Only `closing` PRs may drive a Taken verdict. `isOwn: true` flags the authenticated user's own PRs.
 
-**Primary:** call `vet` (MCP tool or CLI). It runs the full checklist: availability (assignment, linked PRs, author classification via `linked-pr-classification.ts`), contribution guidelines (CONTRIBUTING.md, CLA, PR templates), existing PR analysis, issue quality, repo health — and returns `grade: {score, reason}` (1-10) alongside the viability score.
+**Primary:** call `vet` (MCP tool or CLI). It runs the full checklist: availability (assignment, linked PRs, author classification via `linked-pr-classification.ts`), contribution guidelines (CONTRIBUTING.md, CLA, PR templates), existing PR analysis, issue quality, repo health — and returns `grade: {score, reason}` (1-10) alongside the viability score. It also returns the Step 0 verdict as `verification`, and a `closed`, `taken` or `own-open-pr` verdict makes its recommendation `skip`. A `verifyError` instead means that check failed: re-run `verify-issue` before acting on the recommendation.
 
 ### Linked-PR classification
 

@@ -98,6 +98,8 @@ Task(general-purpose, "Run the CLI search command and return the raw JSON output
 **If `data.candidates` is empty:**
 > "No matching issues found. Scout's search returned zero candidates — the skip list, exclude list, or filters may be too narrow."
 
+Add `data.noResultsMessage` or `data.rateLimitWarning` when present: it names any search phase that failed. A retry starts from the next rotation position, not the same one.
+
 Use AskUserQuestion: "Retry" / "Done for now".
 
 ## Present Results
