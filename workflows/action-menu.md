@@ -31,10 +31,10 @@ Your curated issue list has {blockedCount} queued, all blocked. Time to find new
 `data.daily.workClaims` lists the live work claims: implementations running or finished in the background (`kind: "implementation"`, on issue URLs) and PRs a session is doing Tier 2 work on (`kind: "pr"`). Each carries `session`, `startedAt`, `expiresAt`, `status` (`running` | `finished`) and, for implementations, `branch`, `worktree` (with `host`, the short hostname to show, and `machineId`, which says which machine the path is on) or `runId`. The field is absent when nothing is claimed. Every time the menu is shown after the first, refresh the list first; it is cheap (local state, or in Gist mode a refresh throttled to once per 30 s, so a claim another machine pushed since startup shows up):
 
 ```bash
-WORK_OUT=$(node "${CLAUDE_PLUGIN_ROOT}/packages/core/dist/cli.bundle.cjs" work list --json)
+node "${CLAUDE_PLUGIN_ROOT}/packages/core/dist/cli.bundle.cjs" work list --json
 ```
 
-Use the `claims` array of that output in place of `data.daily.workClaims` (same shape). If the command fails, keep the startup list and say so once. If the output carries `warnings` (the Gist refresh failed, so the list is this machine's copy and another machine's claims may be missing), append `(may be stale: {warnings[0].message})` to the header line below and do not treat an item as free just because no claim shows for it.
+Run it as is, so the output and exit code reach you (a `VAR=$(...)` capture prints nothing, #2163). Use the `claims` array of that output in place of `data.daily.workClaims` (same shape). If the command fails (non-zero exit), keep the startup list and say so once. If the output carries `warnings` (the Gist refresh failed, so the list is this machine's copy and another machine's claims may be missing), append `(may be stale: {warnings[0].message})` to the header line below and do not treat an item as free just because no claim shows for it.
 
 Render one header line above the PR list whenever there is at least one implementation claim, counting `running` and `finished` separately and deriving the age from `startedAt` (`12 min`, `3 h`):
 

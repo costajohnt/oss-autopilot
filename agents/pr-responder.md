@@ -114,13 +114,16 @@ When `formatting_complaint` is detected: identify formatting-only hunks via `git
 **Temporal sanity check first (#1273 Improvement 3).** Before applying the "Code Over Comments" default, confirm the user actually pushed in response to the maintainer's comment. The default only makes sense when there's NEW code for the maintainer to read — if the head ref hasn't moved since the comment landed, the diff carries no answer.
 
 ```bash
-# Compare the maintainer comment's createdAt against the PR head ref pushed_at.
-gh api repos/OWNER/REPO/pulls/N --jq '.head.sha,.head.repo.pushed_at,.updated_at'
+# The newest author date among the PR's non-merge commits the user (co-)authored: when the user last wrote code here.
+# USER is the user's GitHub login (githubUsername from `config --json`) in lower case: logins compare case-insensitively. The last 100 commits are read.
+gh api graphql -f owner='OWNER' -f repo='REPO' -F number=N -f query='query($owner: String!, $repo: String!, $number: Int!) { repository(owner: $owner, name: $repo) { pullRequest(number: $number) { commits(last: 100) { nodes { commit { authoredDate parents { totalCount } authors(first: 10) { nodes { user { login } } } } } } } } }' --jq '[.data | .repository.pullRequest.commits.nodes[].commit | select(.parents.totalCount < 2) | select([.authors.nodes[].user.login // "" | ascii_downcase] | index("USER")) | .authoredDate] | max'
 ```
+
+Only the user's own non-merge commits count: a maintainer's commit on the branch, or a merge of the base branch (by anyone), is not the user's reply, so `[.commits[].authoredDate] | max` from `gh pr view --json commits` overstates the date. `null` means no non-merge commit on the branch has the user among its authors (none written, or the commit email is not linked to the GitHub account; in that case ask the user rather than conclude). Do not use `.head.repo.pushed_at` from `gh api repos/OWNER/REPO/pulls/N` for this: it is the last push to any branch of the fork, so a push to an unrelated branch makes the comment look answered (#2164). Do not use `committedDate` either: a rebase rewrites it, so the routine rebase-and-push in `workflows/work-through-issues.md` Phase A/B would read as a reply even though no code changed; `authoredDate` survives a rebase.
 
 For the comment time, reuse the `comments` output from step 1 (MCP tool or `comments <pr-url> --json`), not a raw `gh api` read of the thread: `data.issueComments` is sorted newest first, so the first entry whose `user` is the maintainer carries the `createdAt` to compare.
 
-If `pushed_at <= maintainer_comment.created_at`, the user has not pushed in response. Code-Over-Comments default does NOT apply — surface to the user that no code change has happened yet, and either draft a response (acknowledging the feedback in words rather than code) or wait for code changes before responding. If `pushed_at > maintainer_comment.created_at`, proceed with the normal logic below.
+If `newest_authored_date` is `null` or `<= maintainer_comment.created_at`, the user has not pushed new work in response. Code-Over-Comments default does NOT apply — surface to the user that no code change has happened yet, and either draft a response (acknowledging the feedback in words rather than code) or wait for code changes before responding. If `newest_authored_date > maintainer_comment.created_at`, proceed with the normal logic below. A commit written before the comment but pushed after it reads as "not pushed" here; if the user says they pushed in response, take their word over the date.
 
 When the temporal check is inconclusive (API call fails, ambiguous timestamps), default to drafting — better to present a verified draft for review than to skip silently on a stale assumption.
 
