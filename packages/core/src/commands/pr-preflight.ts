@@ -427,9 +427,12 @@ function resolveTarget(remotes: GitRemote[], issue: string | undefined, staged: 
 /**
  * `target.uncheckedIssues` plus the issues only a commit message closes: GitHub closes those too once the commit
  * reaches the default branch (#2226). Only for a new PR: on an update they are what the open PR is about.
+ * With no remote for the target, the commits are measured against another repository and may not be ours.
+ * shortcut: merge commits and commits past MAX_BRANCH_COMMITS are not read; read them too if one hides a reference.
  */
 function withCommitIssues(target: TargetFacts, branchCommits: string[] | null): string[] {
-  if (!target.isNewPr || branchCommits === null) return target.uncheckedIssues;
+  const isMeasuredAgainstTarget = target.repo?.toLowerCase() === target.remoteRepo?.toLowerCase();
+  if (!target.isNewPr || branchCommits === null || !isMeasuredAgainstTarget) return target.uncheckedIssues;
   const known = new Set([target.issueUrl, ...target.uncheckedIssues].map((url) => url && issueRefKey(url)));
   const refs = branchCommits.flatMap((message) => findClosingRefs(message));
   const fromCommits = closedIssueUrls(refs, target.repo).filter((url) => !known.has(issueRefKey(url)));

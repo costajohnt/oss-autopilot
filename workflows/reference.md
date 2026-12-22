@@ -213,7 +213,7 @@ The draft protocol, "Before drafting a comment" and "Approval to post" live in [
 # whole-line, so a placeholder edited by one character counts as prose.
 # A title, a body or an issue makes it a new PR: repo-cap and pacing then run, with or without an issue (#2130). With no
 # issue given, the first one of the target repo the body closes is checked; competing-work warns about any other issue
-# the body closes. acceptKeys on a check lists the keys pr-create --accept needs for it. The base field is always a plain
+# the body or a branch commit closes. acceptKeys on a check lists the keys pr-create --accept needs for it. The base field is always a plain
 # branch name (the command fails on any other), and remoteRepo is the repository the remote field points at.
 # pr-description comes back skipped without --title-file and --body-file: the gate did not run.
 # pacing fails with "deferred:" at a maxNewPrsPerDay / maxNewForksPerDay cap. The fork cap is a soft limit: it counts a repo's

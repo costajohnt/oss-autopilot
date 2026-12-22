@@ -404,7 +404,7 @@ export async function runVetList(options: VetListOptions = {}): Promise<VetListO
       const verifyErrorTag = {
         verifyError:
           verifyError === undefined
-            ? `not verified: ${item.url} is not a verifiable issue URL`
+            ? `${item.url} is not a verifiable issue URL`
             : toMessage(verifyError),
       };
       try {

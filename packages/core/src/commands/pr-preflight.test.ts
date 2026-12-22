@@ -916,6 +916,18 @@ describe('runPrPreflight: issues a commit message closes (#2226)', () => {
     expect(competing(data)?.details?.uncheckedIssues).toEqual(['https://github.com/up/proj/issues/34']);
   });
 
+  it('leaves commits out when no remote points at the target repo', async () => {
+    commitWithMessage('fix: handle empty input\n\nFixes #34');
+    git(ctx.seed, ['push', '-q', ctx.fork, 'main']);
+    git(ctx.clone, ['remote', 'remove', 'upstream']);
+    git(ctx.clone, ['fetch', '-q', 'origin']);
+
+    const data = await runPrPreflight({ issue: ISSUE_URL, dir: ctx.clone, fetch: false, local: true });
+
+    expect(data).toMatchObject({ repo: 'up/proj', remoteRepo: 'me/proj', ahead: 2 });
+    expect(competing(data)?.details?.uncheckedIssues).toBeUndefined();
+  });
+
   it('says nothing when the run is not about a new PR', async () => {
     commitWithMessage('fix: handle empty input\n\nFixes #34');
 
