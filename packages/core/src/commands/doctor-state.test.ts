@@ -84,13 +84,17 @@ describe('checkGistSync', () => {
 
   it('confirms a working Gist machine', async () => {
     gistMachine();
-    expect(await checkGistSync('token')).toEqual({ name: 'Gist sync', status: 'ok', message: 'On, using Gist g1' });
+    expect(await checkGistSync('token')).toEqual({
+      name: 'Gist sync',
+      status: 'ok',
+      message: 'On (`state --show` names the Gist)',
+    });
   });
 
   it('knows a linked machine is in Gist mode although its cache says local', async () => {
     gistMachine();
     t.machine.write('state-cache.json', userState(NOW, { persistence: 'local' }));
-    expect(await checkGistSync('token')).toMatchObject({ status: 'ok', message: 'On, using Gist g1' });
+    expect(await checkGistSync('token')).toMatchObject({ status: 'ok', message: 'On (`state --show` names the Gist)' });
   });
 
   it('flags a machine that dropped out of Gist mode but is still linked', async () => {
@@ -114,12 +118,33 @@ describe('checkGistSync', () => {
     expect(check.message).toMatch(text);
   });
 
+  it('never names the Gist, whose ID opens it to anyone', async () => {
+    const id = 'a1b2c3d4e5f6a7b8c9d0';
+    const output = async (): Promise<string> => JSON.stringify(await checkGistSync('token'));
+    t.gists.setState(id, userState(NOW));
+    t.machine.write('gist-id', id);
+    t.machine.write('state-cache.json', userState(NOW));
+    const outputs = [await output()];
+    t.gists.failure = new Error(`request to https://api.github.com/gists/${id} failed`);
+    outputs.push(await output());
+    t.gists.failure = null;
+    t.gists.gists.clear();
+    outputs.push(await output());
+    t.gists.setState(id, userState(NOW));
+    t.machine.write('state.json', userState(NOW, { persistence: 'local' }));
+    outputs.push(await output());
+    expect(outputs.join('\n')).not.toContain(id);
+    expect(outputs[1]).toContain('Could not reach the state Gist');
+    expect(outputs[2]).toContain('no longer exists');
+    expect(outputs[3]).toContain('still linked to a state Gist');
+  });
+
   it('reports a saved Gist that was deleted', async () => {
     gistMachine();
     t.gists.gists.clear();
     expect(await checkGistSync('token')).toMatchObject({
       status: 'warning',
-      message: 'The saved state Gist g1 no longer exists',
+      message: 'The saved state Gist no longer exists',
     });
   });
 
