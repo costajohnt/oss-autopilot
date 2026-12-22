@@ -492,6 +492,33 @@ describe('fork-prune --apply (#1912)', () => {
   });
 });
 
+describe('fork-prune --apply when a delete fails (#2196)', () => {
+  it('stops at a delete answered 404 while the fork can still be read (#2196)', async () => {
+    const w = world({ deleteStatus: 404 });
+    const reviewed = await digest(w);
+    use(w);
+    const out = await runForkPrune({ apply: true, expect: reviewed });
+    expect(out.deleted).toEqual([]);
+    expect(out.error).toBe('stopped at me/done: HTTP 404: HTTP 404');
+  });
+
+  it('says the fork may be deleted when the check after a failed delete fails too (#2196)', async () => {
+    const w = world();
+    const reviewed = await digest(w);
+    const octokit = use(w);
+    octokit.repos.delete.mockImplementation(async () => {
+      octokit.repos.get.mockRejectedValue(Object.assign(new Error('API rate limit exceeded'), { status: 403 }));
+      throw Object.assign(new Error('Server Error'), { status: 502 });
+    });
+    const out = await runForkPrune({ apply: true, expect: reviewed });
+    expect(out.deleted).toEqual([]);
+    expect(out.error).toBe(
+      'stopped at me/done: the delete failed (HTTP 502: Server Error) and so did the check whether the fork is gone ' +
+        '(HTTP 403: API rate limit exceeded); it may be deleted',
+    );
+  });
+});
+
 describe('fork-prune --apply re-checks (review)', () => {
   it('gives no scope hint for a rate limit when the token lists no scopes', async () => {
     const w = world({

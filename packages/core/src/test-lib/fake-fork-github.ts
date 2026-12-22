@@ -339,7 +339,10 @@ function answer(world: FakeWorld, query: string, vars: Record<string, unknown>):
 }
 
 /** Fail a REST read of `name` the way the world says it fails. */
-function throwIfUnreadable(world: FakeWorld, name: string): void {
+function throwIfUnreadable(world: FakeWorld, name: string, initialForks: ReadonlySet<string>): void {
+  // Deleted since. A repository that never was one of the forks, such as a parent, can be read.
+  const isDeleted = initialForks.has(name) && world.forks.every((f) => f.repo.toLowerCase() !== name);
+  if (isDeleted) throw httpError(404, 'Not Found');
   if (world.missingRepos?.includes(name)) throw httpError(404, 'Not Found');
   const failure = world.readFailures?.[name];
   if (failure) throw httpError(failure.status, failure.message);
@@ -351,6 +354,7 @@ function lineageOf(world: FakeWorld, name: string, fork: FakeFork | undefined) {
 }
 
 export function fakeOctokit(world: FakeWorld) {
+  const initialForks = new Set(world.forks.map((f) => f.repo.toLowerCase()));
   const graphql = vi.fn(async (query: string, vars: Record<string, unknown> = {}) => answer(world, query, vars));
   const del = vi.fn(async ({ owner, repo }: { owner: string; repo: string }) => {
     const status = world.deleteFailures?.[`${owner}/${repo}`] ?? world.deleteStatus;
@@ -360,7 +364,7 @@ export function fakeOctokit(world: FakeWorld) {
   });
   const get = vi.fn(async ({ owner, repo }: { owner: string; repo: string }) => {
     const name = `${owner}/${repo}`;
-    throwIfUnreadable(world, name.toLowerCase());
+    throwIfUnreadable(world, name.toLowerCase(), initialForks);
     const override = world.restOverride?.[name];
     const fork = find(world, owner, repo);
     const isFork = override ? override.fork : (fork?.isFork ?? true);
