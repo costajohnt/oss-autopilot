@@ -7,7 +7,8 @@
  * comment is also allowed and ignored:
  *   2026-04-15 https://github.com/owner/repo/issues/123  # reason for skipping
  * The comment delimiter is whitespace followed by `#`, so a `#fragment` inside
- * the URL (no preceding whitespace) is preserved, not treated as a comment.
+ * the URL (no preceding whitespace) is read as part of the URL, not as a
+ * comment. The returned URL is canonical, without its query or fragment.
  *
  * Produces SkippedIssue entries that plug directly into oss-scout's ScoutState
  * so the search engine filters already-skipped URLs out of results.

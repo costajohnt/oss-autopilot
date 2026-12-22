@@ -16,6 +16,7 @@
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 import { errorMessage, ValidationError } from '../core/errors.js';
+import { canonicalGitHubUrl } from '../core/urls.js';
 import { ENTRY_LINE_RE, entryBlockEnd, lineMentionsUrl, splitListLines } from './curated-list.js';
 import { configuredIssueListPath } from './locate-issue-list.js';
 
@@ -40,7 +41,7 @@ export interface ListMoveTierOutput {
   moved: boolean;
   /** Fully-resolved file path that was inspected. */
   filePath: string;
-  /** The issue URL that was searched for. */
+  /** The issue URL that was searched for, without query or fragment. */
   url: string;
   /** The target tier (always normalized to one of pursue/maybe/skip). */
   toTier: Tier;
@@ -224,6 +225,9 @@ export function moveIssueToTier(
 
 // eslint-disable-next-line @typescript-eslint/require-await -- async keeps the Promise-returning contract callers rely on; the body has no await yet
 export async function runListMoveTier(options: ListMoveTierOptions): Promise<ListMoveTierOutput> {
+  // An empty or repo-only URL would match, and move, every entry it is part of.
+  const issueUrl = canonicalGitHubUrl(options.issueUrl);
+  if (!issueUrl) throw new ValidationError(`Invalid GitHub issue or PR URL: ${options.issueUrl}`);
   const filePath = path.resolve(options.listPath ?? configuredIssueListPath());
 
   if (!fs.existsSync(filePath)) {
@@ -237,13 +241,13 @@ export async function runListMoveTier(options: ListMoveTierOptions): Promise<Lis
     throw new Error(`Failed to read file: ${errorMessage(error)}`, { cause: error });
   }
 
-  const result = moveIssueToTier(content, options.issueUrl, options.tier);
+  const result = moveIssueToTier(content, issueUrl, options.tier);
 
   // #1355: a missing entry is a caller error, not a quiet success. Idempotent
   // re-runs (already-in-target) still resolve normally.
   if (result.reasonCode === 'not-found') {
     throw new ValidationError(
-      `Issue URL not found in the list: ${options.issueUrl} (${filePath}). ` +
+      `Issue URL not found in the list: ${issueUrl} (${filePath}). ` +
         'Add the entry to the list first, then re-run list-move-tier.',
     );
   }
@@ -268,7 +272,7 @@ export async function runListMoveTier(options: ListMoveTierOptions): Promise<Lis
   return {
     moved: result.moved,
     filePath,
-    url: options.issueUrl,
+    url: issueUrl,
     toTier: options.tier,
     fromTier: result.fromTier,
     count: result.count,

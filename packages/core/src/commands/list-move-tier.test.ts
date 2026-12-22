@@ -237,6 +237,39 @@ describe('runListMoveTier (filesystem)', () => {
   });
 });
 
+describe('issue URL check', () => {
+  let tmpDir: string;
+  let listPath: string;
+  const original = `## Pursue\n\n- [A](${URL_A})\n- [B](${URL_B})\n\n## Skip\n`;
+
+  beforeEach(() => {
+    tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'list-move-tier-input-'));
+    listPath = path.join(tmpDir, 'list.md');
+    fs.writeFileSync(listPath, original);
+  });
+
+  afterEach(() => {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  });
+
+  it.each(['', '- ', 'https://github.com/foo/bar', 'https://github.com/foo/bar/issues/'])(
+    'rejects %j and leaves the file alone',
+    async (issueUrl) => {
+      await expect(runListMoveTier({ issueUrl, listPath, tier: 'skip' })).rejects.toMatchObject({
+        code: 'VALIDATION_ERROR',
+        message: expect.stringContaining('Invalid GitHub issue or PR URL'),
+      });
+      expect(fs.readFileSync(listPath, 'utf8')).toBe(original);
+    },
+  );
+
+  it('finds the entry by a URL with a comment fragment', async () => {
+    const out = await runListMoveTier({ issueUrl: `${URL_A}#issuecomment-5`, tier: 'skip', listPath });
+    expect(out).toMatchObject({ moved: true, count: 1, url: URL_A });
+    expect(fs.readFileSync(listPath, 'utf8')).toBe(`## Pursue\n\n- [B](${URL_B})\n\n## Skip\n- [A](${URL_A})\n`);
+  });
+});
+
 describe('URL matching precision (#1442)', () => {
   it('does not drag issues/10 along when moving issues/1', () => {
     const urlOne = 'https://github.com/foo/bar/issues/1';

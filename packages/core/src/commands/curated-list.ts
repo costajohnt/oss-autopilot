@@ -1,12 +1,10 @@
 /**
  * Shared line-matching helpers for the curated issue-list commands
- * (`list-move-tier`, `list-mark-done`) and the daily merge loop. All of them
- * locate entries in the same markdown file, so they must agree on what counts
- * as an entry line, where its block ends (#2153) and on URL matching
- * semantics — they had drifted (#1442).
+ * (`list-move-tier`, `list-mark-done`, the `vet-list` prune) and the daily
+ * merge loop. All of them locate entries in the same markdown file, so they
+ * must agree on what counts as an entry line, where its block ends (#2153) and
+ * on URL matching semantics — they had drifted (#1442).
  */
-
-import { indentWidth } from './parse-list.js';
 
 /** Top-level list entry — `- `, `* `, `+ `, or `1.` at the start (no leading whitespace). */
 export const ENTRY_LINE_RE = /^[*+-]\s|^\d+\.\s/;
@@ -29,10 +27,26 @@ export function lineMentionsUrl(line: string, issueUrl: string): boolean {
   return Number.isNaN(next) || next < 48 /* '0' */ || next > 57; /* '9' */
 }
 
-/** Exclusive end index of the entry at `start`: its line plus the indented notes below it (one tab counts, #2153). */
+/** Leading-whitespace width with tabs expanded to two columns. */
+export function indentWidth(line: string): number {
+  return line.match(/^\s*/)![0].replaceAll('\t', '  ').length;
+}
+
+/**
+ * Exclusive end index of the entry at `start`: its line plus the notes
+ * indented under it (one tab counts, #2153). Blank lines between notes, also
+ * inside a code block, belong to the entry; blank lines after the last note
+ * do not.
+ */
 export function entryBlockEnd(lines: string[], start: number): number {
+  const entryIndent = indentWidth(lines[start]);
   let end = start + 1;
-  while (end < lines.length && indentWidth(lines[end]) >= 2) end++;
+  for (let i = end; i < lines.length; i++) {
+    const isBlank = lines[i].trim() === '';
+    const indent = indentWidth(lines[i]);
+    if (!isBlank && (indent < 2 || indent <= entryIndent)) break;
+    if (!isBlank) end = i + 1;
+  }
   return end;
 }
 
