@@ -164,6 +164,17 @@ describe('runConfig', () => {
       );
     });
 
+    it.each(['remove-exclude-repo', 'remove-exclude-org'])('refuses %s without a value, as a mutator', async (key) => {
+      await expect(runConfig({ key })).rejects.toThrow(new RegExp(`"${key}" changes the exclude(Repos|Orgs) list`));
+      expect(mockUpdateConfig).not.toHaveBeenCalled();
+    });
+
+    it('reads a never-set exclusion list as null instead of refusing it (#2185)', async () => {
+      const config = Object.fromEntries(Object.entries(DEFAULT_CONFIG).filter(([field]) => field !== 'excludeOrgs'));
+      mockGetStateManager.mockReturnValue({ getState: vi.fn().mockReturnValue({ config }) } as any);
+      await expect(runConfig({ key: 'excludeOrgs' })).resolves.toEqual({ key: 'excludeOrgs', value: null });
+    });
+
     it.each(['languages', 'labels', 'scope', 'excludeRepos', 'excludeOrgs', 'avoidRepos', 'boostIssueTypes'])(
       'reads %s, the list a mutator refusal points at',
       async (list) => {

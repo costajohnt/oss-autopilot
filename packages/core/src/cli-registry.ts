@@ -1217,7 +1217,7 @@ export const commands: CLICommandDef[] = [
     register(program) {
       program
         .command('config [key] [value]')
-        .description('Show or update configuration')
+        .description('Show configuration, read one setting (key only) or update it (key and value)')
         .option('--json', 'Output as JSON')
         .option('--list-keys', 'List every known config key with descriptions')
         .action(async (key, value, options) => {
@@ -1267,7 +1267,7 @@ export const commands: CLICommandDef[] = [
     register(program) {
       program
         .command('init <username>')
-        .description('Initialize with your GitHub username and import open PRs')
+        .description('Save your GitHub username (open PRs are fetched fresh by `daily`, nothing is imported)')
         .option('--json', 'Output as JSON')
         .action(async (username, options) => {
           const { InitOutputSchema } = await import('./formatters/json.js');

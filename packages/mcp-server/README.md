@@ -117,7 +117,7 @@ The token persists across restarts. To rotate, delete the file and restart — a
 |------|-------------|-----------|
 | `daily` | Run daily PR monitoring check with prioritized summary | No |
 | `status` | Show current PR tracking status | Yes |
-| `search` | Search GitHub for contributable issues; records the issues it showed in state. `full: true` runs every discovery strategy in one call instead of one per call in rotation (the CLI's `--full`) | No |
+| `search` | Search GitHub for contributable issues; records the issues it showed in state (`seenRecordError` in the result means that record failed and the next search may show the same issues again). `full: true` runs every discovery strategy in one call instead of one per call in rotation (the CLI's `--full`) | No |
 | `features` | Find feature-scoped opportunities in repos with 3+ merged PRs (relationship-anchored) | Yes |
 | `vet` | Analyze an issue for contribution suitability; records the vet-time prediction and issue traits (labels, author association, competing PRs, first PR in the repo) for calibration | No |
 | `verify-issue` | Deterministically verify issue state and linked-PR claims before vetting; also returns the issue author, author association and comment count | Yes |
@@ -133,7 +133,7 @@ The token persists across restarts. To rotate, delete the file and restart — a
 | `post` | Post a comment on an issue or PR; asks the user to approve first (see below) | No |
 | `claim` | Claim an issue by posting a comment; asks the user to approve first (see below) | No |
 | `pr-create` | Run the PR preflight checks on a title and body, then open the PR with exactly that text; nothing is created when a check fails, a warn is not accepted, or a GitHub read fails. Runs the checks first, then asks the user to approve, showing the repo, base, issue, head commit and every check's own result (see below) | No |
-| `config` | Get or set configuration values (not the terminal-only settings, see below) | No |
+| `config` | Show all configuration, read one setting (key alone) or set it (not the terminal-only settings, see below) | No |
 | `init` | Initialize with a GitHub username | No |
 | `setup` | Configure preferences (languages, interests); same settings refused. `reset: true` only returns the setup prompts again; it restores no defaults | No |
 | `check-setup` | Check if setup is complete | Yes |

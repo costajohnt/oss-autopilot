@@ -28,9 +28,9 @@ export async function runStatus(options: StatusOptions): Promise<StatusOutput> {
 
   // Status always reads from local state (no API calls), so offline mode
   // simply adds metadata about cache freshness.
-  // Both times come from the last daily run and are absent before the first
-  // one. `state.lastRunAt` is no substitute: it defaults to now and every save
-  // moves it (#2184).
+  // Both times come from the last saved digest (a daily run, or a dashboard
+  // refresh) and are absent before the first one. `state.lastRunAt` is no
+  // substitute: it defaults to now and every save moves it (#2184).
   const lastRunAt = state.lastDigestAt;
 
   // Extract only the stats we want to output (exclude totalTracked)

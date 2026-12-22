@@ -507,7 +507,7 @@ export const StatusOutputSchema = z.object({
     mergeRate: z.string(),
     needsResponse: z.number().int().nonnegative(),
   }),
-  /** When `daily` last ran; absent when it never did (#2184). */
+  /** When `daily` (or a dashboard refresh) last saved a digest; absent before the first one (#2184). */
   lastRunAt: z.string().optional(),
   offline: z.boolean().optional(),
   /** With `offline`: same time as `lastRunAt`, absent under the same condition. */

@@ -76,16 +76,22 @@ const MUTATOR_LISTS: Readonly<Record<string, string>> = {
   'remove-scope': 'scope',
   'exclude-repo': 'excludeRepos',
   'exclude-org': 'excludeOrgs',
+  'remove-exclude-repo': 'excludeRepos',
+  'remove-exclude-org': 'excludeOrgs',
   'add-avoid-repo': 'avoidRepos',
   'remove-avoid-repo': 'avoidRepos',
   'add-boost-issue-type': 'boostIssueTypes',
   'remove-boost-issue-type': 'boostIssueTypes',
 };
 
+/** The lists the mutators edit: readable by name even while unset (`excludeOrgs` has no default). */
+const MUTATED_LISTS: ReadonlySet<string> = new Set(Object.values(MUTATOR_LISTS));
+
 /**
- * The current value of `key` (#2201): a registry key, or any stored config
- * field by its name (`excludeRepos` has no key of its own). A list mutator
- * such as `add-label` is an action, not a setting: it says which to read.
+ * The current value of `key` (#2201): a registry key, a list a mutator edits
+ * (`excludeRepos` has no key of its own), or any other stored config field by
+ * its name. A list mutator such as `add-label` is an action, not a setting:
+ * it says which to read.
  * @throws {ValidationError} For an unknown key or a list mutator.
  */
 function readConfigKey(stateManager: StateManager, key: string): ConfigValueOutput {
@@ -97,7 +103,9 @@ function readConfigKey(stateManager: StateManager, key: string): ConfigValueOutp
   }
   const shown = showConfig(stateManager.getState().config).config as Record<string, unknown>;
   const field = Object.hasOwn(KEY_FIELDS, key) ? KEY_FIELDS[key] : key;
-  if (!getKeyDef(key) && !Object.hasOwn(shown, field)) throw new ValidationError(formatUnknownKeyError(key, 'config'));
+  if (!getKeyDef(key) && !MUTATED_LISTS.has(key) && !Object.hasOwn(shown, field)) {
+    throw new ValidationError(formatUnknownKeyError(key, 'config'));
+  }
   return { key, value: shown[field] ?? null };
 }
 
