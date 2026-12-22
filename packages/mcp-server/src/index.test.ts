@@ -183,7 +183,7 @@ function spawnHttpServer(args: string[], env: Record<string, string> = {}): Prom
 
 /**
  * Spawn the HTTP server on a random port, retrying with a fresh port when
- * the spawn dies with EADDRINUSE. randomPort()'s 10k-60k range overlaps the
+ * the spawn dies because the port is in use. randomPort()'s 10k-60k range overlaps the
  * OS ephemeral range (Linux: 32768-60999), so on a busy CI runner a
  * collision with an OS-assigned socket kills the spawned server (#1402).
  * Three attempts make a repeat collision negligible; any other failure
@@ -199,7 +199,7 @@ async function spawnHttpServerOnFreePort(
     try {
       return await spawnHttpServer(argsForPort(port), env);
     } catch (err) {
-      if (!(err instanceof Error) || !err.message.includes('EADDRINUSE')) throw err;
+      if (!(err instanceof Error) || !err.message.includes('already in use')) throw err;
       lastErr = err;
     }
   }
