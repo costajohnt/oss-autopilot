@@ -252,6 +252,16 @@ export function getHttpStatusCode(error: unknown): number | undefined {
   return undefined;
 }
 
+/**
+ * Whether a failed request may have been carried out all the same. A 4xx was
+ * refused; after a 5xx or a dropped connection only the reply may be missing,
+ * so a write must be looked up before it is sent again (#2196).
+ */
+export function isOutcomeUnknown(error: unknown): boolean {
+  const status = getHttpStatusCode(error);
+  return status === undefined || status >= 500;
+}
+
 /** `HTTP 404` when the error carries a status, else undefined. */
 export function httpStatusLabel(error: unknown): string | undefined {
   const status = getHttpStatusCode(error);

@@ -77,6 +77,7 @@ import {
   GistFileSizeError,
   NewerStateVersionError,
   getHttpStatusCode,
+  isOutcomeUnknown,
   isRateLimitError,
   isTransientNetworkError,
   errorMessage,
@@ -289,9 +290,9 @@ export class GistStateStore {
 
       // Step 3: Create a new Gist
       debug(MODULE, 'No existing Gist found, creating new one');
-      const { id, state } = await this.createGist();
+      const { id, state, created } = await this.createGist();
       this.writeLocalGistId(id);
-      return { gistId: id, state, created: true };
+      return { gistId: id, state, created };
     } catch (err) {
       // Configuration errors (GistPermissionError, GistCorruptError) and rate
       // limits must surface, not degrade (#1367). A corrupt Gist especially:
@@ -395,9 +396,9 @@ export class GistStateStore {
 
       // Step 3: No existing Gist found — create one seeded with the provided state
       debug(MODULE, 'bootstrapWithMigration: no existing Gist found, creating one seeded with local state');
-      const { id, state } = await this.createGistFromState(existingState);
+      const { id, state, created } = await this.createGistFromState(existingState);
       this.writeLocalGistId(id);
-      return { gistId: id, state, created: true, migrated: true };
+      return { gistId: id, state, created, migrated: created };
     } catch (err) {
       // Same surfacing contract as bootstrap() (#1367): configuration errors
       // and rate limits rethrow; only genuine API unavailability degrades.
@@ -985,19 +986,49 @@ export class GistStateStore {
   }
 
   /**
+   * After a failed create: adopt the state Gist when GitHub made it and only
+   * the reply was lost, else rethrow (#2196). `created` is false when the Gist
+   * found does not hold what this machine sent: it is another machine's.
+   */
+  private async findLostCreate(
+    createError: unknown,
+    sentContent: string,
+  ): Promise<{ id: string; state: AgentState; created: boolean }> {
+    if (!isOutcomeUnknown(createError)) throw createError;
+    const failed = `Creating the state Gist failed (${errorMessage(createError)})`;
+    let id: string | null;
+    try {
+      id = await this.searchForGist();
+    } catch (searchError) {
+      warn(MODULE, `${failed} and so did the search for it; it may exist, and the next run searches again`);
+      throw searchError;
+    }
+    if (!id) throw createError;
+    warn(MODULE, `${failed}, but Gist ${id} exists; using it`);
+    const state = await this.fetchAndCache(id);
+    return { id, state, created: this.cachedFiles.get(STATE_FILE_NAME) === sentContent };
+  }
+
+  /**
    * Create a new private Gist with seed files and store it in memory.
    */
-  private async createGist(): Promise<{ id: string; state: AgentState }> {
+  private async createGist(): Promise<{ id: string; state: AgentState; created: boolean }> {
     const freshState = createFreshState();
     const stateContent = serializeState(freshState);
 
-    const { data } = await this.octokit.gists.create({
-      description: GIST_DESCRIPTION,
-      public: false,
-      files: {
-        [STATE_FILE_NAME]: { content: stateContent },
-      },
-    });
+    let data: GistResponseData;
+    try {
+      ({ data } = await this.octokit.gists.create({
+        description: GIST_DESCRIPTION,
+        public: false,
+        files: {
+          [STATE_FILE_NAME]: { content: stateContent },
+        },
+      }));
+    } catch (err) {
+      return this.findLostCreate(err, stateContent);
+    }
+    if (!data.id) return this.findLostCreate(new Error('the reply was cut off'), stateContent);
 
     this.gistId = data.id;
 
@@ -1013,22 +1044,30 @@ export class GistStateStore {
     // Write-through to local cache
     this.writeLocalStateCache(freshState);
 
-    return { id: data.id, state: freshState };
+    return { id: data.id, state: freshState, created: true };
   }
 
   /**
    * Create a new private Gist seeded with the provided state (for migration).
    */
-  private async createGistFromState(seedState: AgentState): Promise<{ id: string; state: AgentState }> {
+  private async createGistFromState(
+    seedState: AgentState,
+  ): Promise<{ id: string; state: AgentState; created: boolean }> {
     const stateContent = serializeState(seedState);
 
-    const { data } = await this.octokit.gists.create({
-      description: GIST_DESCRIPTION,
-      public: false,
-      files: {
-        [STATE_FILE_NAME]: { content: stateContent },
-      },
-    });
+    let data: GistResponseData;
+    try {
+      ({ data } = await this.octokit.gists.create({
+        description: GIST_DESCRIPTION,
+        public: false,
+        files: {
+          [STATE_FILE_NAME]: { content: stateContent },
+        },
+      }));
+    } catch (err) {
+      return this.findLostCreate(err, stateContent);
+    }
+    if (!data.id) return this.findLostCreate(new Error('the reply was cut off'), stateContent);
 
     this.gistId = data.id;
 
@@ -1044,7 +1083,7 @@ export class GistStateStore {
     // Write-through to local cache
     this.writeLocalStateCache(seedState);
 
-    return { id: data.id, state: seedState };
+    return { id: data.id, state: seedState, created: true };
   }
 
   /** Read the locally persisted Gist ID, or return null if not found. */

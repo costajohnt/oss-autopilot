@@ -3,9 +3,16 @@
  * Handles GitHub comment interactions
  */
 
+import type { Octokit } from '@octokit/rest';
 import { getStateManager, getOctokit, parseGitHubUrl, requireGitHubToken, maybeCheckpoint } from '../core/index.js';
 import { wrapUntrustedContent } from '../core/untrusted-content.js';
-import { ValidationError, assertAttended, isRateLimitOrAuthError } from '../core/errors.js';
+import {
+  ValidationError,
+  assertAttended,
+  errorMessage,
+  isOutcomeUnknown,
+  isRateLimitOrAuthError,
+} from '../core/errors.js';
 import { warn } from '../core/logger.js';
 import { checkRepoScript } from '../core/prose-script.js';
 
@@ -208,6 +215,73 @@ export async function runComments(options: CommentsOptions): Promise<CommentsOut
   };
 }
 
+interface Thread {
+  owner: string;
+  repo: string;
+  issue_number: number;
+}
+
+/** GitHub times are whole seconds, rounded down. */
+const TIME_ROUNDING_MS = 1000;
+const normalizeText = (text: string): string => text.replaceAll('\r\n', '\n').trim();
+
+/** URL of the user's comment with this text made since `startedAt` (a `performance.now()` value), if there is one. */
+async function findPostedComment(octokit: Octokit, thread: Thread, body: string, startedAt: number) {
+  const { data: me, headers } = await octokit.users.getAuthenticated();
+  // Counted back from GitHub's clock, so a wrong local clock cannot hide the comment or match an older one.
+  const serverNow = Date.parse(headers.date ?? '') || Date.now();
+  const sinceMs = serverNow - (performance.now() - startedAt) - TIME_ROUNDING_MS;
+  const since = new Date(sinceMs);
+  const { data: comments } = await octokit.issues.listComments({
+    ...thread,
+    since: since.toISOString(),
+    per_page: 100,
+  });
+  const text = normalizeText(body);
+  // `since` filters on the update time, so an older comment edited just now comes back too.
+  const isPosted = (c: (typeof comments)[number]) =>
+    c.user?.id === me.id && Date.parse(c.created_at) >= sinceMs && normalizeText(c.body ?? '') === text;
+  return comments.find((c) => isPosted(c))?.html_url;
+}
+
+/**
+ * Post a comment once and return its URL. When the reply is lost, GitHub may
+ * have stored the comment, so it is looked up instead of sent again (#2196).
+ */
+async function postComment(octokit: Octokit, thread: Thread, body: string, unknownNote = ''): Promise<string> {
+  assertAttended('post a comment');
+  const startedAt = performance.now();
+  let postedUrl: string | undefined;
+  // Octokit returns a reply that broke off after its headers as a success, with the text it got as data.
+  let failure: unknown = new Error('the reply was cut off');
+  try {
+    const { data } = await octokit.issues.createComment({ ...thread, body });
+    postedUrl = data.html_url;
+  } catch (error) {
+    if (!isOutcomeUnknown(error)) throw error;
+    failure = error;
+  }
+  if (postedUrl) return postedUrl;
+
+  const where = `${thread.owner}/${thread.repo}#${thread.issue_number}`;
+  const failed = `Posting the comment failed (${errorMessage(failure)})`;
+  try {
+    postedUrl = await findPostedComment(octokit, thread, body, startedAt);
+  } catch (lookupError) {
+    throw new Error(
+      `${failed} and the lookup for it failed too (${errorMessage(lookupError)}); it may be on ${where}: check there before posting again${unknownNote}`,
+      { cause: lookupError },
+    );
+  }
+  if (!postedUrl) {
+    throw new Error(`${failed} and it was not found on ${where}; check there before posting again${unknownNote}`, {
+      cause: failure,
+    });
+  }
+  warn(MODULE, `${failed}, but GitHub stored it: ${postedUrl}`);
+  return postedUrl;
+}
+
 /**
  * Post a comment on a GitHub issue or PR.
  *
@@ -246,15 +320,10 @@ export async function runPost(options: PostOptions): Promise<PostOutput> {
     options.allowScriptMismatch === true,
   );
 
-  const { data: comment } = await octokit.issues.createComment({
-    owner,
-    repo,
-    issue_number: number,
-    body: options.message,
-  });
+  const commentUrl = await postComment(octokit, { owner, repo, issue_number: number }, options.message);
 
   return {
-    commentUrl: comment.html_url,
+    commentUrl,
     url: options.url,
     ...(scriptMismatchWarning && { scriptMismatchWarning }),
   };
@@ -327,12 +396,12 @@ export async function runClaim(options: ClaimOptions): Promise<ClaimOutput> {
     );
   }
 
-  const { data: comment } = await octokit.issues.createComment({
-    owner,
-    repo,
-    issue_number: number,
-    body: message,
-  });
+  const commentUrl = await postComment(
+    octokit,
+    { owner, repo, issue_number: number },
+    message,
+    '. The issue was not recorded as claimed locally',
+  );
 
   // Add to tracked issues — non-fatal if state save fails (comment already posted)
   let gistSyncWarning: string | null = null;
@@ -356,6 +425,10 @@ export async function runClaim(options: ClaimOptions): Promise<ClaimOutput> {
     // threaded into the structured output so MCP/dashboard consumers see
     // the degraded-sync signal, not just the stderr log (#1036 audit H1, #1370).
     gistSyncWarning = await maybeCheckpoint(stateManager, MODULE, () => stateManager.addIssue(issue));
+    // The shared text says to re-run the command, which here would post a second comment (#2196).
+    if (gistSyncWarning) {
+      gistSyncWarning += ' The claim comment is already posted: do not run claim again, it would post a second one.';
+    }
   } catch (error) {
     // The claim comment is live on GitHub but local state never tracked it —
     // an otherwise-clean envelope would hide an invisible untracked claim, so
@@ -367,7 +440,7 @@ export async function runClaim(options: ClaimOptions): Promise<ClaimOutput> {
   }
 
   return {
-    commentUrl: comment.html_url,
+    commentUrl,
     issueUrl: options.issueUrl,
     ...(gistSyncWarning && { gistSyncWarning }),
     ...(stateSaveWarning && { stateSaveWarning }),
