@@ -39,10 +39,17 @@ describe('scanForAntiLLMPolicy', () => {
 
     it('matches "LLMs must not be used" modal prohibition phrasing', () => {
       const result = scanForAntiLLMPolicy(
-        'Use of generative AI\n\nLLMs must not be used to fix GitHub issues labelled good first issue. This is forbidden, and those PRs will be closed automatically.',
+        'Use of generative AI\n\nLLMs must not be used to write contributions. Those PRs will be closed automatically.',
       );
       expect(result.matched).toBe(true);
       expect(result.matches.some((m) => m.category === 'explicit_ban')).toBe(true);
+    });
+
+    it('does not read a rule for one issue label as a ban (#2131)', () => {
+      const result = scanForAntiLLMPolicy(
+        'Use of generative AI\n\nLLMs must not be used to fix GitHub issues labelled good first issue. This is forbidden, and those PRs will be closed automatically.',
+      );
+      expect(result.matches).toEqual([]);
     });
   });
 
@@ -287,6 +294,11 @@ describe('scanAIDisclosureRequirement (#1269)', () => {
       // "credit" appears, but not paired with an AI-tool noun.
       const result = scanAIDisclosureRequirement('See the CREDITS file for our list of contributors.');
       expect(result.matched).toBe(false);
+    });
+
+    it('does not link a first sentence to the last one', () => {
+      const result = scanAIDisclosureRequirement('It must be disclosed. Run the tests. We use AI to label issues.');
+      expect(result.matches).toEqual([]);
     });
 
     it('does not match "we use AI to label issues" (workflow description, not policy)', () => {

@@ -904,3 +904,135 @@ describe('getStandingApprovalDate (#1920)', () => {
     expect(getStandingApprovalDate(reviews, 'review-bot[bot]')).toBeUndefined();
   });
 });
+
+const verdict = (login: string, state: string, canPush: boolean | null | undefined, day = 2) => ({
+  ...review(login, state, `2026-02-0${day}T00:00:00Z`),
+  author_can_push: canPush,
+});
+
+describe('reviewers without write access (#2192)', () => {
+  it('neither approve nor block', () => {
+    expect(determineReviewDecision([verdict('visitor', 'APPROVED', false)])).toBe('review_required');
+    expect(determineReviewDecision([verdict('visitor', 'CHANGES_REQUESTED', false)])).toBe('review_required');
+    const mixed = [verdict('owner', 'APPROVED', true), verdict('visitor', 'CHANGES_REQUESTED', false)];
+    expect(determineReviewDecision(mixed)).toBe('approved');
+  });
+
+  it.each([true, undefined, null])('a verdict counts when write access reads %s', (canPush) => {
+    expect(determineReviewDecision([verdict('owner', 'APPROVED', canPush)])).toBe('approved');
+    expect(determineReviewDecision([verdict('owner', 'CHANGES_REQUESTED', canPush)])).toBe('changes_requested');
+  });
+
+  it('do not move the date changes were last requested', () => {
+    const reviews = [verdict('owner', 'CHANGES_REQUESTED', true), verdict('visitor', 'CHANGES_REQUESTED', false, 5)];
+    expect(getLatestChangesRequestedDate(reviews)).toBe('2026-02-02T00:00:00Z');
+  });
+
+  it('still settle their own comments by approving', () => {
+    expect(getStandingApprovalDate([verdict('visitor', 'APPROVED', false)], 'visitor')).toBe('2026-02-02T00:00:00Z');
+  });
+});
+
+/** A verdict from `member`, who cannot push to the repository. */
+const memberSays = (state: string, association: string, day = 2) => ({
+  ...verdict('member', state, false, day),
+  author_association: association,
+});
+
+describe('a project member without push access (#2192 review)', () => {
+  it.each(['OWNER', 'MEMBER', 'COLLABORATOR'])('still blocks the PR by requesting changes as %s', (association) => {
+    const reviews = [memberSays('CHANGES_REQUESTED', association)];
+    expect(determineReviewDecision(reviews)).toBe('changes_requested');
+    expect(getLatestChangesRequestedDate(reviews)).toBe('2026-02-02T00:00:00Z');
+  });
+
+  it('holds the PR over an approval from someone with push access', () => {
+    const reviews = [verdict('owner', 'APPROVED', true), memberSays('CHANGES_REQUESTED', 'MEMBER', 3)];
+    expect(determineReviewDecision(reviews)).toBe('changes_requested');
+  });
+
+  it.each(['CONTRIBUTOR', 'NONE', 'FIRST_TIME_CONTRIBUTOR', undefined])(
+    'does not block the PR when the association is %s',
+    (association) => {
+      const reviews = [{ ...verdict('visitor', 'CHANGES_REQUESTED', false), author_association: association }];
+      expect(determineReviewDecision(reviews)).toBe('review_required');
+      expect(getLatestChangesRequestedDate(reviews)).toBeUndefined();
+    },
+  );
+
+  it.each(['OWNER', 'MEMBER', 'COLLABORATOR'])('does not approve the PR as %s', (association) => {
+    expect(determineReviewDecision([memberSays('APPROVED', association)])).toBe('review_required');
+  });
+});
+
+const maintainerSays = (body: string, day: number) => ({
+  body,
+  user: { login: 'maintainer' },
+  author_association: 'MEMBER',
+  created_at: `2026-02-0${day}T00:00:00Z`,
+});
+
+describe('checkUnrespondedComments with bot commands (#2195)', () => {
+  it('a comment made only of harmless commands needs no answer', () => {
+    expect(checkUnrespondedComments([maintainerSays('/ok-to-test', 2)], [], [], 'me').hasUnrespondedComment).toBe(
+      false,
+    );
+    expect(
+      checkUnrespondedComments([maintainerSays('/lgtm\n/approve\n/hold cancel', 2)], [], [], 'me')
+        .hasUnrespondedComment,
+    ).toBe(false);
+  });
+
+  it.each([
+    '/hold',
+    '/wait',
+    '/close',
+    '/reject',
+    '/needs-rebase',
+    '/hold needs-tests',
+    '/request-changes missing-tests',
+  ])('a %s command is shown: it asks the contributor for something or settles the PR', (body) => {
+    const result = checkUnrespondedComments([maintainerSays(body, 2)], [], [], 'me');
+    expect(result.hasUnrespondedComment).toBe(true);
+    expect(result.lastMaintainerComment?.body).toBe(body);
+  });
+
+  it('a harmless command next to another command is shown', () => {
+    const result = checkUnrespondedComments([maintainerSays('/ok-to-test\n/hold', 2)], [], [], 'me');
+    expect(result.hasUnrespondedComment).toBe(true);
+  });
+
+  it('a CHANGES_REQUESTED review whose body is only /hold is shown', () => {
+    const at = '2026-02-02T00:00:00Z';
+    const result = checkUnrespondedComments(
+      [],
+      [{ user: { login: 'maintainer' }, body: '/hold', state: 'CHANGES_REQUESTED', submitted_at: at, id: 5 }],
+      [],
+      'me',
+    );
+    expect(result.hasUnrespondedComment).toBe(true);
+    expect(result.lastMaintainerComment).toEqual({ author: 'maintainer', body: '/hold', createdAt: at });
+  });
+
+  it('a later command does not hide an earlier request', () => {
+    const result = checkUnrespondedComments(
+      [maintainerSays('Please rebase', 2), maintainerSays('/retest', 3)],
+      [],
+      [],
+      'me',
+    );
+    expect(result.lastMaintainerComment?.body).toBe('Please rebase');
+  });
+
+  it('a command review that carries inline comments still needs an answer', () => {
+    const at = '2026-02-02T00:00:00Z';
+    const user = { login: 'maintainer' };
+    const result = checkUnrespondedComments(
+      [],
+      [{ user, body: '/hold', state: 'COMMENTED', submitted_at: at, id: 5 }],
+      [{ user, id: 1, body: 'Rename this', created_at: at, pull_request_review_id: 5 }],
+      'me',
+    );
+    expect(result.hasUnrespondedComment).toBe(true);
+  });
+});

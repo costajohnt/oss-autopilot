@@ -250,6 +250,7 @@ oss-autopilot config maxActivePRs 5      # set one value
 | `excludeRepos` | `[]` | Repos to leave out of issue discovery. PRs already open there are still tracked; the pre-push `pr-preflight` gate (its `repo-cap` check) warns before opening a new one. Add with `config exclude-repo owner/repo`, undo with `config remove-exclude-repo owner/repo` |
 | `excludeOrgs` | `[]` | Orgs to leave out of issue discovery. PRs already open there are still tracked. Add with `config exclude-org name`, undo with `config remove-exclude-org name` |
 | `untrackedOrgs` | `[]` | Orgs whose PRs are not tracked at all (for example, your employer). Discovery is unaffected |
+| `botAccounts` | `[]` | GitHub logins to treat as bots when the built-in rules miss them. Their comments and reviews never count as maintainer activity |
 | `avoidRepos` | `[]` | Repos to rank lower in search without excluding them |
 | `boostIssueTypes` | `[]` | Issue label types to rank higher in search (for example `bug`) |
 | `includeDocIssues` | `true` | Include documentation issues in search |

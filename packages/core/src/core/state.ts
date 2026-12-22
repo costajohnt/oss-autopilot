@@ -81,6 +81,7 @@ export const OVERNIGHT_REPORT_DOCUMENT = 'overnight-report.md';
 import { renderGistWarning, renderUnknownModeWarning, type GistHealth, type GistWarningCause } from './gist-health.js';
 import { getStatePath, getStateCachePath, getGistIdPath } from './paths.js';
 import { parseGitHubUrl, issueRefKey, findRefKey } from './urls.js';
+import { setBotAccountSource } from './comment-utils.js';
 
 export { acquireLock, releaseLock, atomicWriteFileSync } from './state-persistence.js';
 export type { LoadRecoveryInfo } from './state-persistence.js';
@@ -2431,6 +2432,9 @@ function gistCopyFromCache(): GistCopy {
 // Singleton instance
 let stateManager: StateManager | null = null;
 let asyncManagerPromise: Promise<StateManager> | null = null;
+
+// Reads the singleton without creating it: before a command loads state there is no setting to apply.
+setBotAccountSource(() => stateManager?.getState().config.botAccounts ?? []);
 
 /**
  * Get the singleton StateManager instance, creating it on first call.

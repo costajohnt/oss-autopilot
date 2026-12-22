@@ -30,6 +30,7 @@ import {
   isReactionOnlyComment,
   isQuoteReplyTo,
   isStatusNudge,
+  mentionPattern,
 } from './comment-utils.js';
 import { paginateAll, paginateAllDetailed, searchAllPages, type SearchPagesResult } from './pagination.js';
 import { getHttpCache, cachedRequest } from './http-cache.js';
@@ -596,7 +597,7 @@ export class IssueConversationMonitor {
       return null;
     }
 
-    const userMention = `@${username.toLowerCase()}`;
+    const userMention = mentionPattern(username);
     const userLastCommentBody = userLastComment?.body;
     // Directed at the user (#343, extended by #1862 with quote replies):
     //   1. From a maintainer (OWNER/MEMBER/COLLABORATOR) — inherently authoritative
@@ -605,7 +606,7 @@ export class IssueConversationMonitor {
     // This filters out community "+1" and "me too" noise.
     const isDirectedAtUser = (entry: TimelineEntry): boolean =>
       MAINTAINER_ASSOCIATIONS.has(entry.authorAssociation) ||
-      entry.body.toLowerCase().includes(userMention) ||
+      userMention.test(entry.body) ||
       (userLastCommentBody !== undefined && isQuoteReplyTo(entry.body, userLastCommentBody));
     // On an engaged issue (#1862) a comment is relevant when it is directed
     // at the user (a maintainer's "any update?" is short but still a reply),

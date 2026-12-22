@@ -214,6 +214,14 @@ export const CONFIG_KEY_REGISTRY: readonly ConfigKeyDef[] = [
     trust: 'preference',
   },
   {
+    key: 'botAccounts',
+    description:
+      'Automation accounts to treat as bots on top of the built-in rules; their comments and reviews never count as maintainer activity (whole-list replace).',
+    settableVia: 'setup',
+    valueHint: 'comma-separated list of GitHub logins',
+    trust: 'preference',
+  },
+  {
     key: 'aiPolicyBlocklist',
     description: 'Repos (owner/repo) with anti-AI contribution policies to block from discovery.',
     settableVia: 'setup',

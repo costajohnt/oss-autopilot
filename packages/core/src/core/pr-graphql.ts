@@ -304,6 +304,7 @@ interface GraphQLPullRequestNode {
       submittedAt: string | null;
       author: GraphQLActor | null;
       authorAssociation?: string | null;
+      authorCanPushToRepository?: boolean | null;
       commit?: GraphQLCommitRef;
     }>;
   };
@@ -369,7 +370,7 @@ const PR_FIELDS = `
   }
   reviews(last: ${REVIEWS_CAP}) {
     totalCount
-    nodes { databaseId state body submittedAt author { login __typename } authorAssociation commit { oid parents(first: 1) { nodes { oid } } } }
+    nodes { databaseId state body submittedAt author { login __typename } authorAssociation authorCanPushToRepository commit { oid parents(first: 1) { nodes { oid } } } }
   }
   reviewThreads(last: ${REVIEW_THREADS_CAP}) {
     totalCount
@@ -537,6 +538,7 @@ export function normalizePRNode(node: GraphQLPullRequestNode | null | undefined)
       state: r.state,
       id: r.databaseId ?? undefined,
       commit_id: r.commit?.oid ?? null,
+      author_can_push: r.authorCanPushToRepository,
     }));
 
   const reviewComments: ReviewComment[] = node.reviewThreads.nodes.flatMap((thread) =>
@@ -571,6 +573,56 @@ export function normalizePRNode(node: GraphQLPullRequestNode | null | undefined)
       branchHistory: toBranchHistory(node, forcePushes),
     },
   };
+}
+
+const REVIEW_ACCESS_QUERY = `query reviewPushAccess($owner: String!, $repo: String!, $number: Int!, $after: String) {
+  repository(owner: $owner, name: $repo) {
+    pullRequest(number: $number) {
+      reviews(first: 100, after: $after) {
+        pageInfo { hasNextPage endCursor }
+        nodes { databaseId authorCanPushToRepository }
+      }
+    }
+  }
+}`;
+
+interface ReviewAccessResponse {
+  repository: {
+    pullRequest: {
+      reviews: {
+        pageInfo: { hasNextPage: boolean; endCursor: string | null };
+        nodes: Array<{ databaseId: number | null; authorCanPushToRepository: boolean }>;
+      };
+    } | null;
+  } | null;
+}
+
+/**
+ * Whether each review's author can push to the repository, by review id
+ * (#2192). For PRs enriched through REST, whose reviews do not say. Throws
+ * when GraphQL fails; the caller decides what an unknown answer means.
+ */
+export async function fetchReviewPushAccess(
+  octokit: Octokit,
+  pr: Pick<PRRef, 'owner' | 'repo' | 'number'>,
+): Promise<Map<number, boolean>> {
+  const access = new Map<number, boolean>();
+  let after: string | null = null;
+  do {
+    const response: ReviewAccessResponse = await octokit.graphql<ReviewAccessResponse>(REVIEW_ACCESS_QUERY, {
+      after,
+      owner: pr.owner,
+      repo: pr.repo,
+      number: pr.number,
+    });
+    const reviews = response.repository?.pullRequest?.reviews;
+    if (!reviews) throw new Error('GitHub returned no reviews for the pull request');
+    for (const review of reviews.nodes) {
+      if (review.databaseId !== null) access.set(review.databaseId, review.authorCanPushToRepository);
+    }
+    after = reviews.pageInfo.hasNextPage ? reviews.pageInfo.endCursor : null;
+  } while (after);
+  return access;
 }
 
 /** Split an array into fixed-size chunks. Shared with the engaged-issue lookup. */
