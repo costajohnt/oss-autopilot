@@ -421,6 +421,18 @@ describe('runPrCreate: the head and the create call (#2085)', () => {
     expect(mocks.reposGet).not.toHaveBeenCalled();
   });
 
+  it('a body over 1000 characters but under the GitHub PR limit (65536) is accepted (#2119)', async () => {
+    const longBody = 'x'.repeat(1001) + '\n\nFixes #7';
+    const data = await runPrCreate(options({ body: longBody }));
+    expect(data.prUrl).toBe('https://github.com/up/proj/pull/12');
+    expect(mocks.pullsCreate).toHaveBeenCalledWith(expect.objectContaining({ body: longBody }));
+  });
+
+  it('refuses a body over the GitHub PR body limit (65536 characters) before any read', async () => {
+    await expect(runPrCreate(options({ body: 'x'.repeat(65537) }))).rejects.toThrow(/PR body exceeds maximum length/);
+    expect(mocks.reposGet).not.toHaveBeenCalled();
+  });
+
   it('prints the new PR and every check that warned', () => {
     const log = vi.spyOn(console, 'log').mockImplementation(() => {});
     printPrCreate({
