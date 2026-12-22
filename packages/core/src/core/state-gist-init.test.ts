@@ -42,8 +42,6 @@ vi.mock('./paths.js', async (importOriginal) => {
       if (!fs.existsSync(backupDir)) fs.mkdirSync(backupDir, { recursive: true, mode: 0o700 });
       return backupDir;
     },
-    getLegacyStatePath: () => path.join(mockTmpDir, 'legacy-data', 'state.json'),
-    getLegacyBackupDir: () => path.join(mockTmpDir, 'legacy-data', 'backups'),
     // `peekGistArtifacts()` reads these; without redirecting them the ...actual
     // versions resolve against the real ~/.oss-autopilot (their internal
     // getDataDir reference is not the mocked one), so the suite fails on any
@@ -174,6 +172,9 @@ describe('ensureGistPersistence retry/upgrade semantics (#1415)', () => {
 
   it('an unreadable state file reports state-unreadable, not a local-mode choice', async () => {
     fs.writeFileSync(path.join(mockTmpDir, 'state.json'), '{ not json', 'utf8');
+    // No Gist file on this machine: nothing to say about Gist sync (#2183).
+    expect(await ensureGistPersistence('token')).toBe('local-unreadable');
+    fs.writeFileSync(path.join(mockTmpDir, 'gist-id'), 'some-gist', 'utf8');
     expect(await ensureGistPersistence('token')).toBe('state-unreadable');
     expect(createWithGistSpy).not.toHaveBeenCalled();
   });
@@ -354,6 +355,9 @@ describe('bootstrapGistBestEffort — localOnly CLI entry points (#1431)', () =>
 
   it('unreadable state file: warning, command proceeds', async () => {
     fs.writeFileSync(path.join(mockTmpDir, 'state.json'), '{ not json', 'utf8');
+    // Never told that Gist persistence is configured without a sign of it (#2183).
+    expect(await bootstrapGistBestEffort(vi.fn().mockResolvedValue('token'))).toBeNull();
+    fs.writeFileSync(path.join(mockTmpDir, 'gist-id'), 'some-gist', 'utf8');
     const warning = await bootstrapGistBestEffort(vi.fn().mockResolvedValue('token'));
     expect(warning).toMatch(/state file could not be read/);
   });

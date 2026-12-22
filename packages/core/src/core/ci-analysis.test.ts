@@ -645,6 +645,8 @@ describe('getCIStatus with no checks or unreadable check runs (#1918)', () => {
     const result = await getCIStatus(ciOctokit(checkRunsOf([]), []), 'owner', 'repo', 'abc123');
 
     expect(result.status).toBe('unknown');
+    // No checks is not a failed lookup (#2164).
+    expect(result.lookupError).toBeUndefined();
   });
 
   it('reads unknown and warns when the check-runs fetch fails beside a passing status', async () => {
@@ -654,14 +656,59 @@ describe('getCIStatus with no checks or unreadable check runs (#1918)', () => {
 
     expect(result.status).toBe('unknown');
     expect(errorSpy).toHaveBeenCalledWith(expect.stringContaining('Non-404 error fetching check runs'));
+    // The result itself says the lookup failed, so a consumer can tell it
+    // from "no CI configured" (#2164).
+    expect(result.lookupError).toBe('the check runs could not be read');
   });
 
-  it('reads unknown when the check-runs fetch fails and there are no statuses', async () => {
+  it('names the error when the combined-status fetch fails (#2164)', async () => {
+    vi.spyOn(console, 'error').mockImplementation(() => {});
+    const octokit = {
+      repos: {
+        getCombinedStatusForRef: vi.fn().mockRejectedValue(Object.assign(new Error('Bad Gateway'), { status: 502 })),
+      },
+      checks: { listForRef: checkRunsOf([]) },
+      actions: { listWorkflowRunsForRepo: vi.fn().mockResolvedValue({ data: { workflow_runs: [] } }) },
+    } as unknown as Octokit;
+
+    const result = await getCIStatus(octokit, 'owner', 'repo', 'abc123');
+
+    expect(result.status).toBe('unknown');
+    expect(result.lookupError).toBe('Bad Gateway');
+  });
+
+  it('treats a combined-status 404 as no CI, not as a failed lookup (#2164)', async () => {
+    const octokit = {
+      repos: {
+        getCombinedStatusForRef: vi.fn().mockRejectedValue(Object.assign(new Error('Not Found'), { status: 404 })),
+      },
+      checks: { listForRef: checkRunsOf([]) },
+      actions: { listWorkflowRunsForRepo: vi.fn().mockResolvedValue({ data: { workflow_runs: [] } }) },
+    } as unknown as Octokit;
+
+    const result = await getCIStatus(octokit, 'owner', 'repo', 'abc123');
+
+    expect(result.status).toBe('unknown');
+    expect(result.lookupError).toBeUndefined();
+  });
+
+  it('reads unknown and names the failed lookup when the check-runs fetch fails and there are no statuses', async () => {
     vi.spyOn(console, 'error').mockImplementation(() => {});
 
     const result = await getCIStatus(ciOctokit(checkRunsFailing(500), []), 'owner', 'repo', 'abc123');
 
     expect(result.status).toBe('unknown');
+    // The common case: a repo with check runs only has no legacy statuses, so
+    // the merged result is already unknown. Without the reason, `track` reads
+    // it as "no CI configured" and prints no warning.
+    expect(result.lookupError).toBe('the check runs could not be read');
+  });
+
+  it('does not report a failed lookup for a check-runs 404 with no statuses (no CI configured)', async () => {
+    const result = await getCIStatus(ciOctokit(checkRunsFailing(404), []), 'owner', 'repo', 'abc123');
+
+    expect(result.status).toBe('unknown');
+    expect(result.lookupError).toBeUndefined();
   });
 
   it('keeps a failing status when the check-runs fetch fails', async () => {

@@ -12,6 +12,7 @@ import path from 'node:path';
 import { isBotAuthor } from '../core/comment-utils.js';
 import { resetStateManager } from '../core/state.js';
 import { CONFIG_KEY_REGISTRY } from '../core/config-registry.js';
+import { ValidationError } from '../core/errors.js';
 import { runConfig } from './config.js';
 import { runSetup } from './setup.js';
 
@@ -31,7 +32,7 @@ const SAMPLE: Record<string, string> = {
   maxNewPrsPerDay: '5',
   maxNewForksPerDay: '2',
   dormantDays: '45',
-  approachingDays: '40',
+  approachingDays: '20',
   languages: 'rust,go',
   labels: 'bug',
   scope: 'beginner',
@@ -56,6 +57,8 @@ const SAMPLE: Record<string, string> = {
   'remove-scope': 'beginner',
   'exclude-repo': 'o/r',
   'exclude-org': 'acme',
+  'remove-exclude-repo': 'o/r',
+  'remove-exclude-org': 'acme',
   'add-avoid-repo': 'o/r',
   'remove-avoid-repo': 'o/r',
   'add-boost-issue-type': 'bug',
@@ -80,8 +83,7 @@ const unsafePath = path.join(home, '$x');
 
 /**
  * A value each validating key refuses. Keys missing here store any value as
- * given (free-form lists, true/false coerced from any text) or, like
- * preferredOrgs, store an empty list when every entry is invalid.
+ * given (free-form lists).
  */
 const INVALID: Record<string, string> = {
   username: 'not a user!',
@@ -97,7 +99,13 @@ const INVALID: Record<string, string> = {
   maxIssueAgeDays: 'soon',
   skipBroadWhenSufficientResults: '-1',
   complexIssues: 'hot',
-  minRepoScoreThreshold: '-1',
+  minRepoScoreThreshold: '50',
+  includeDocIssues: 'yes',
+  squashByDefault: 'no',
+  scope: 'Beginner',
+  projectCategories: 'dev-tools',
+  preferredOrgs: 'vercel/next.js',
+  untrackedOrgs: 'my employer',
   aiPolicyBlocklist: 'foo',
   keepForks: 'foo',
   avoidRepos: 'foo',
@@ -106,6 +114,8 @@ const INVALID: Record<string, string> = {
   'remove-scope': 'expert',
   'exclude-repo': 'foo',
   'exclude-org': 'a/b',
+  'remove-exclude-repo': 'nope/x',
+  'remove-exclude-org': 'nope',
   'add-avoid-repo': 'foo',
   'remove-avoid-repo': 'nope/x',
   'remove-boost-issue-type': 'nope',
@@ -165,18 +175,35 @@ describe('config with every listed key (#1887)', () => {
   it.each(Object.keys(INVALID))('config %s rejects an invalid value and stores nothing', async (key) => {
     const before = await shown();
 
-    await expect(runConfig({ key, value: INVALID[key] })).rejects.toThrow();
+    // A ValidationError, so --json reports VALIDATION and not UNKNOWN (#2184).
+    await expect(runConfig({ key, value: INVALID[key] })).rejects.toBeInstanceOf(ValidationError);
     expect(await shown()).toBe(before);
+  });
+
+  it.each([
+    ['exclude-repo', 'remove-exclude-repo', 'excludeRepos', 'Owner/Repo', 'kept/one'],
+    ['exclude-org', 'remove-exclude-org', 'excludeOrgs', 'Acme', 'kept'],
+  ])('undoes %s with %s, whatever the letter case (#2182)', async (add, remove, field, value, kept) => {
+    await runConfig({ key: add, value: kept });
+    await runConfig({ key: add, value });
+    await runConfig({ key: remove, value: value.toLowerCase() });
+
+    resetStateManager();
+    expect(await runConfig({})).toMatchObject({ config: { [field]: [kept] } });
   });
 
   it.each([
     ['avoidRepos', 'o/r'],
     ['aiPolicyBlocklist', 'matplotlib/matplotlib'],
     ['keepForks', 'me/vendored-grammar'],
+    ['scope', 'beginner'],
+    ['projectCategories', 'devtools'],
+    ['preferredOrgs', 'vercel'],
+    ['untrackedOrgs', 'acme'],
   ])('config %s with only invalid entries fails and keeps the list', async (key, seeded) => {
     await runConfig({ key, value: seeded });
 
-    await expect(runConfig({ key, value: 'foo' })).rejects.toThrow(`${key} was not changed`);
+    await expect(runConfig({ key, value: 'foo_' })).rejects.toThrow(`${key} was not changed`);
     resetStateManager();
     expect(await runConfig({})).toMatchObject({ config: { [key]: [seeded] } });
   });

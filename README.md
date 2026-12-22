@@ -215,7 +215,7 @@ oss-autopilot overnight schedule --install --hour 2
 
 ![Dashboard](https://github.com/user-attachments/assets/680ce6d6-8192-499a-b85e-f2686319b961)
 
-`/oss-dashboard` opens a local web UI at `http://localhost:3000` with your PRs by status, contribution charts, and buttons to shelve or re-prioritize a PR. It binds to loopback only.
+`/oss-dashboard` opens a local web UI at `http://127.0.0.1:3000` with your PRs by status, contribution charts, and buttons to shelve or re-prioritize a PR. It binds to loopback only.
 
 Without Claude Code, run it from the CLI (needs `@oss-autopilot/core` 3.28.1 or newer, and one `daily` run so there is data to show):
 
@@ -247,8 +247,8 @@ oss-autopilot config maxActivePRs 5      # set one value
 | `languages` | (chosen at setup) | Languages for issue search |
 | `labels` | (chosen at setup) | Issue labels for issue search |
 | `squashByDefault` | `true` | Squash commits before merge (`true`, `false`, or `"ask"`) |
-| `excludeRepos` | `[]` | Repos to leave out of issue discovery. PRs already open there are still tracked; the pre-push `pr-preflight` gate (its `repo-cap` check) warns before opening a new one |
-| `excludeOrgs` | `[]` | Orgs to leave out of issue discovery. PRs already open there are still tracked |
+| `excludeRepos` | `[]` | Repos to leave out of issue discovery. PRs already open there are still tracked; the pre-push `pr-preflight` gate (its `repo-cap` check) warns before opening a new one. Add with `config exclude-repo owner/repo`, undo with `config remove-exclude-repo owner/repo` |
+| `excludeOrgs` | `[]` | Orgs to leave out of issue discovery. PRs already open there are still tracked. Add with `config exclude-org name`, undo with `config remove-exclude-org name` |
 | `untrackedOrgs` | `[]` | Orgs whose PRs are not tracked at all (for example, your employer). Discovery is unaffected |
 | `botAccounts` | `[]` | GitHub logins to treat as bots when the built-in rules miss them. Their comments and reviews never count as maintainer activity |
 | `avoidRepos` | `[]` | Repos to rank lower in search without excluding them |

@@ -9,7 +9,23 @@ import {
   isInvalidUserSearchError,
   resolveErrorCode,
   isTransientNetworkError,
+  isConcurrencyConflict,
+  ConcurrencyError,
+  GistConcurrencyError,
+  StateLockTimeoutError,
 } from './errors.js';
+
+describe('isConcurrencyConflict', () => {
+  it.each([
+    ['a changed state file', new ConcurrencyError(1, 2), true],
+    ['a changed Gist', new GistConcurrencyError('a', 'b'), true],
+    // A ConcurrencyError subclass, but reloading cannot free the lock (#2187).
+    ['a lock timeout', new StateLockTimeoutError('/x.lock', 1), false],
+    ['any other error', new Error('disk full'), false],
+  ])('%s: %#', (_label, error, expected) => {
+    expect(isConcurrencyConflict(error)).toBe(expected);
+  });
+});
 
 describe('Custom Error Hierarchy', () => {
   describe('OssAutopilotError', () => {

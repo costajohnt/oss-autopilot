@@ -67,14 +67,6 @@ vi.mock('./paths.js', async (importOriginal) => {
       }
       return backupDir;
     },
-    getLegacyStatePath: () => {
-      if (!mockTmpDir) throw new Error('mockTmpDir not set');
-      return path.join(mockTmpDir, 'legacy-data', 'state.json');
-    },
-    getLegacyBackupDir: () => {
-      if (!mockTmpDir) throw new Error('mockTmpDir not set');
-      return path.join(mockTmpDir, 'legacy-data', 'backups');
-    },
   };
 });
 

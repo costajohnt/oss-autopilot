@@ -78,6 +78,7 @@ describe('state --json contract', () => {
   it('--sync (not in gist mode) output matches the golden shape', async () => {
     mockGetStateManager.mockReturnValue({
       isGistMode: vi.fn().mockReturnValue(false),
+      getState: vi.fn().mockReturnValue({ config: { persistence: 'local' } }),
     } as unknown as ReturnType<typeof getStateManager>);
 
     const result = await runStateSync();
@@ -103,6 +104,10 @@ describe('state --json contract', () => {
       }),
       isGistMode: vi.fn().mockReturnValue(false),
       refreshFromGist: vi.fn().mockResolvedValue(undefined),
+      isMissingLocalCopy: vi.fn().mockReturnValue(false),
+      isGistDegraded: () => false,
+      getStateStaleness: () => null,
+      getLoadRecovery: () => null,
     } as unknown as ReturnType<typeof getStateManager>);
 
     const result = await runStateUnlink();

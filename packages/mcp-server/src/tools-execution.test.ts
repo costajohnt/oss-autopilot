@@ -96,6 +96,8 @@ vi.mock('@oss-autopilot/core', async (importOriginal) => {
     getGitHubTokenAsync: vi.fn().mockResolvedValue(null),
     ensureGistPersistence: vi.fn().mockResolvedValue(undefined),
     unknownPersistenceModeWarning: () => null,
+    peekStateNotices: () => [],
+    takeStateNotices: () => [],
     // Config-key registry access for the config tool's key enum (#1053).
     // Return a small known-set so the MCP schema validates against real keys.
     getSetupKeys: () => ['username', 'languages', 'minStars'],
@@ -192,6 +194,14 @@ describe('tool execution', () => {
       await client.callTool({ name: 'search', arguments: {} });
 
       expect(mockRunSearch).toHaveBeenCalledWith({ maxResults: 15 });
+    });
+
+    it('passes full through to runSearch, as the CLI --full does (#2147)', async () => {
+      mockRunSearch.mockResolvedValueOnce({ candidates: [] });
+
+      await client.callTool({ name: 'search', arguments: { full: true } });
+
+      expect(mockRunSearch).toHaveBeenCalledWith({ maxResults: 15, full: true });
     });
 
     // Previously the handler silently clamped maxResults > 100 to the cap.

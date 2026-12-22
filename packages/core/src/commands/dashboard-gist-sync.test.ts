@@ -22,7 +22,6 @@ let currentToken: string | null = null;
 
 vi.mock('../core/index.js', () => ({
   getStateManager: vi.fn(() => currentManager),
-  getGitHubToken: vi.fn(() => currentToken),
   maybeCheckpoint: (...args: unknown[]) => mockMaybeCheckpoint(...args),
   ensureGistPersistence: (...args: unknown[]) => mockEnsureGistPersistence(...args),
 }));
@@ -82,7 +81,7 @@ function makeDegradedLocalManager(): FakeManager {
 
 function makeCoordinator(token: string | null = null): GistSyncCoordinator {
   currentToken = token;
-  return new GistSyncCoordinator(token, 'dashboard-server');
+  return new GistSyncCoordinator(() => currentToken, 'dashboard-server');
 }
 
 describe('GistSyncCoordinator', () => {
@@ -101,6 +100,22 @@ describe('GistSyncCoordinator', () => {
     mockMaybeCheckpoint.mockResolvedValue(null);
     mockEnsureGistPersistence.mockReset();
     mockEnsureGistPersistence.mockResolvedValue('gist');
+  });
+
+  describe('needsRestartForToken', () => {
+    it.each([
+      { label: 'a healthy Gist client', gist: true, degraded: false, needed: true },
+      { label: 'a degraded bootstrap, which recovery rebuilds with the new token', gist: true, degraded: true },
+      { label: 'local mode', gist: false, degraded: false },
+    ])('after a renewal, for $label: $needed', ({ gist, degraded, needed = false }) => {
+      currentManager = makeManager({ isGistMode: vi.fn(() => gist), isGistDegraded: vi.fn(() => degraded) });
+      const sync = makeCoordinator();
+      expect(sync.needsRestartForToken()).toBe(false);
+
+      sync.noteTokenRenewed();
+
+      expect(sync.needsRestartForToken()).toBe(needed);
+    });
   });
 
   describe('pending-warning lifecycle (#1417)', () => {
@@ -322,7 +337,9 @@ describe('GistSyncCoordinator', () => {
 
       expect(sync.stateManager).toBe(armedManager);
       const failures = sync.withPendingGistWarnings(undefined)!;
-      expect(failures.some((m) => m.includes('2 change(s)') && m.includes('NOT merged'))).toBe(true);
+      expect(failures).toEqual([
+        expect.stringMatching(/2 change\(s\).*Exclusions, dismissals and shelves among them are merged into the Gist/),
+      ]);
 
       // Healthy now: further mutations are not counted as degraded, and the
       // count was reset — a hypothetical second recovery has nothing to report.

@@ -19,6 +19,8 @@ const {
   mockGetGitHubTokenAsync,
   mockEnsureGistPersistence,
   mockUnknownPersistenceModeWarning,
+  mockPeekStateNotices,
+  mockTakeStateNotices,
   mockRunStatus,
   MockConfigurationError,
   MockGistFileSizeError,
@@ -55,6 +57,8 @@ const {
     mockGetGitHubTokenAsync: vi.fn(),
     mockEnsureGistPersistence: vi.fn(),
     mockUnknownPersistenceModeWarning: vi.fn(),
+    mockPeekStateNotices: vi.fn((): string[] => []),
+    mockTakeStateNotices: vi.fn((): string[] => []),
     mockRunStatus: vi.fn(),
     MockConfigurationError,
     MockGistFileSizeError,
@@ -127,6 +131,8 @@ vi.mock('@oss-autopilot/core', async (importOriginal) => ({
   getGitHubTokenAsync: mockGetGitHubTokenAsync,
   ensureGistPersistence: mockEnsureGistPersistence,
   unknownPersistenceModeWarning: mockUnknownPersistenceModeWarning,
+  peekStateNotices: mockPeekStateNotices,
+  takeStateNotices: mockTakeStateNotices,
   getSetupKeys: () => ['username'],
   getConfigKeys: () => ['username'],
   getKeyTrust: () => 'preference',
@@ -179,6 +185,39 @@ describe('ensureGistInit retry semantics (#1368)', () => {
       const result = await client.callTool({ name: 'status', arguments: {} });
       const payload = JSON.parse((result.content as Array<{ text: string }>)[0].text);
       expect(payload.gistInitWarning).toBe('newer mode runs LOCAL-ONLY');
+    }
+  });
+
+  it('carries what happened to the state in every result, and only startup clears it (#2183)', async () => {
+    mockPeekStateNotices.mockReturnValue(['state.json was damaged']);
+    mockTakeStateNotices.mockReturnValueOnce(['state.json was damaged']);
+
+    const payloads: Array<Record<string, unknown>> = [];
+    for (let call = 0; call < 2; call++) {
+      const result = await client.callTool({ name: 'status', arguments: {} });
+      payloads.push(JSON.parse((result.content as Array<{ text: string }>)[0].text));
+    }
+    expect(payloads[0]).toMatchObject({ ok: true, stateNotices: ['state.json was damaged'] });
+    expect(payloads[1]).toMatchObject({ stateNotices: ['state.json was damaged'] });
+    expect(mockTakeStateNotices).not.toHaveBeenCalled();
+
+    const { runStartup } = await import('@oss-autopilot/core/commands');
+    // No object payload: the notice must stay waiting, not be taken and dropped.
+    vi.mocked(runStartup).mockResolvedValueOnce(undefined as never);
+    await client.callTool({ name: 'startup', arguments: {} });
+    expect(mockTakeStateNotices).not.toHaveBeenCalled();
+    vi.mocked(runStartup).mockResolvedValueOnce({ setupComplete: true } as never);
+    await client.callTool({ name: 'startup', arguments: {} });
+    expect(mockTakeStateNotices).toHaveBeenCalledOnce();
+    mockPeekStateNotices.mockReturnValue([]);
+  });
+
+  it('an unreadable state file without any Gist gives no Gist warning and is looked at again (#2183)', async () => {
+    mockEnsureGistPersistence.mockResolvedValue('local-unreadable');
+    for (let call = 1; call <= 2; call++) {
+      const result = await client.callTool({ name: 'status', arguments: {} });
+      expect(JSON.parse((result.content as Array<{ text: string }>)[0].text)).toEqual({ ok: true });
+      expect(mockEnsureGistPersistence).toHaveBeenCalledTimes(call);
     }
   });
 

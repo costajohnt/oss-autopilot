@@ -29,6 +29,21 @@ describe('ActionBar', () => {
     expect(btn?.textContent).toBe('Unshelve');
   });
 
+  it('offers Need Attention instead of an Unshelve that does nothing for a dormant PR (#2151)', async () => {
+    const onAction = vi.fn().mockResolvedValue(undefined);
+    const pr = makePR();
+    const { container } = render(<ActionBar pr={pr} isShelved isDormantShelved onAction={onAction} />);
+
+    const buttons = container.querySelectorAll('button');
+    expect([...buttons].map((btn) => btn.textContent)).toEqual(['Move to Need Attention']);
+    expect(container.querySelector('.action-note')?.textContent).toContain('Shelved automatically');
+
+    fireEvent.click(buttons[0]!);
+    await waitFor(() => {
+      expect(onAction).toHaveBeenCalledWith({ action: 'move', url: pr.url, target: 'attention' });
+    });
+  });
+
   it('renders override button with "Move to Waiting" for needs_addressing PR', () => {
     const { container } = renderActionBar({ pr: makePR({ status: 'needs_addressing' }) });
     const btn = container.querySelector('.action-btn--override');

@@ -4,6 +4,7 @@
  */
 
 import { z, type ZodType } from 'zod';
+import { peekStateNotices, takeStateNotices } from '../core/state-notices.js';
 import { fenceFetchedPR } from '../core/untrusted-content.js';
 import type { AttentionSummary } from '../core/pr-attention.js';
 import type {
@@ -19,6 +20,8 @@ import type {
   CompactActionableIssue,
   ActionMenu,
   WorkClaim,
+  CIStatus,
+  CIStatusCategorization,
 } from '../core/types.js';
 import { RepoPolicySchema, WorkClaimSchema } from '../core/state-schema.js';
 import type { RepoPolicySummary } from '../core/repo-policy.js';
@@ -67,6 +70,11 @@ export interface JsonOutput<T = unknown> {
    * exactly once, there. Consumers should check `data.warnings` first and
    * fall back to this field for commands without a warnings array. */
   gistInitWarning?: string;
+  /** What happened to the user's state since the last JSON result (#2183):
+   * settings restored from a backup or reset, a deleted Gist created again,
+   * local choices merged into a Gist. Every JSON result carries the waiting
+   * notices until `startup`, which shows them to the user, has done so. */
+  stateNotices?: string[];
 }
 
 // Process-level gist degradation warning threaded into every JSON envelope
@@ -497,8 +505,10 @@ export const StatusOutputSchema = z.object({
     mergeRate: z.string(),
     needsResponse: z.number().int().nonnegative(),
   }),
-  lastRunAt: z.string(),
+  /** When `daily` last ran; absent when it never did (#2184). */
+  lastRunAt: z.string().optional(),
   offline: z.boolean().optional(),
+  /** With `offline`: same time as `lastRunAt`, absent under the same condition. */
   lastUpdated: z.string().optional(),
   warnings: z.array(DailyWarningSchema).optional(),
   pacing: PacingStatusSchema.optional(),
@@ -1725,7 +1735,24 @@ export interface TrackOutput {
     number: number;
     title: string;
     url: string;
+    /** Aggregate CI status of the PR's head commit, as `daily` computes it. */
+    ciStatus: CIStatus;
+    /** Names of the failing checks (empty unless `ciStatus` is `failing`). */
+    failingCheckNames: string[];
+    /**
+     * The 5-state CI categorization (#1272) the pr-health-checker agent reads
+     * (#2164): derived from `ciStatus` and the classified failing checks by the
+     * same `categorizeCIStatus()` the daily digest uses.
+     */
+    ciCategorization: CIStatusCategorization;
   };
+  /**
+   * Present when the CI lookup failed (a 5xx, a network error, unreadable
+   * check runs): `ciStatus` is then `unknown` and `ciCategorization` is
+   * `not_running` for that reason, not because the repo has no CI. Absent
+   * when the status was read.
+   */
+  warnings?: string[];
 }
 
 export interface ConfigOutput {
@@ -1774,7 +1801,7 @@ export interface StartupOutput {
   autoDetected?: boolean;
   authError?: string;
   daily?: DailyOutput;
-  /** URL of the interactive SPA dashboard server, when running (e.g., "http://localhost:3000") */
+  /** URL of the interactive SPA dashboard server, when running (e.g., "http://127.0.0.1:3000") */
   dashboardUrl?: string;
   /**
    * Set when the dashboard launch or refresh failed (assets missing, port
@@ -2177,17 +2204,27 @@ export function jsonError(message: string, errorCode?: ErrorCode): JsonOutput<ne
 }
 
 /**
+ * Print an envelope with the waiting state notices (#2183). Only a command
+ * whose reader shows them to the user may clear them: a subagent or a script
+ * can run any other one first and never mention what it saw.
+ */
+function printEnvelope(envelope: JsonOutput, shouldClearNotices = false): void {
+  const stateNotices = shouldClearNotices ? takeStateNotices() : peekStateNotices();
+  console.log(JSON.stringify({ ...envelope, ...(stateNotices.length > 0 && { stateNotices }) }, null, 2));
+}
+
+/**
  * Output JSON to stdout
  */
-export function outputJson<T>(data: T): void {
-  console.log(JSON.stringify(jsonSuccess(data), null, 2));
+export function outputJson<T>(data: T, options: { clearStateNotices?: boolean } = {}): void {
+  printEnvelope(jsonSuccess(data), options.clearStateNotices);
 }
 
 /**
  * Output error JSON to stdout (sets success: false)
  */
 export function outputJsonError(message: string, errorCode?: ErrorCode): void {
-  console.log(JSON.stringify(jsonError(message, errorCode), null, 2));
+  printEnvelope(jsonError(message, errorCode));
 }
 
 /**
@@ -2223,7 +2260,7 @@ export function formatJson<T>(schema: ZodType<T>, data: unknown): JsonOutput<T> 
  * {@link formatJson}; the validated envelope is what gets printed.
  */
 export function outputJsonValidated<T>(schema: ZodType<T>, data: unknown): void {
-  console.log(JSON.stringify(formatJson(schema, data), null, 2));
+  printEnvelope(formatJson(schema, data));
 }
 
 export {

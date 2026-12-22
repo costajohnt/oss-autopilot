@@ -8,7 +8,7 @@
  */
 
 import { execFileSync, execFile } from 'node:child_process';
-import { ConfigurationError } from './errors.js';
+import { ConfigurationError, errorMessage } from './errors.js';
 import { debug, warn } from './logger.js';
 
 const MODULE = 'auth';
@@ -123,6 +123,20 @@ export function resetGitHubTokenCache(): void {
   tokenFetchAttempted = false;
 }
 
+/** `gh auth token` without blocking; an empty string when gh prints none. `env` replaces the inherited one. */
+function readGhToken(env?: NodeJS.ProcessEnv): Promise<string> {
+  return new Promise<string>((resolve, reject) => {
+    execFile('gh', ['auth', 'token'], { encoding: 'utf8', timeout: 2000, ...(env && { env }) }, (error, stdout) => {
+      if (error) {
+        // eslint-disable-next-line @typescript-eslint/no-unnecessary-type-assertion -- the cast satisfies prefer-promise-reject-errors
+        reject(error as Error);
+      } else {
+        resolve(stdout.trim());
+      }
+    });
+  });
+}
+
 /**
  * Asynchronous version of {@link getGitHubToken}.
  *
@@ -145,16 +159,7 @@ export async function getGitHubTokenAsync(): Promise<string | null> {
   }
 
   try {
-    const token = await new Promise<string>((resolve, reject) => {
-      execFile('gh', ['auth', 'token'], { encoding: 'utf8', timeout: 2000 }, (error, stdout) => {
-        if (error) {
-          // eslint-disable-next-line @typescript-eslint/no-unnecessary-type-assertion -- the cast satisfies prefer-promise-reject-errors
-          reject(error as Error);
-        } else {
-          resolve(stdout.trim());
-        }
-      });
-    });
+    const token = await readGhToken();
 
     // Definitive outcome (a token, or authoritatively none) — latch.
     tokenFetchAttempted = true;
@@ -176,6 +181,32 @@ export async function getGitHubTokenAsync(): Promise<string | null> {
   }
 
   return null;
+}
+
+/**
+ * Ask the `gh` CLI for its current token after GitHub rejected the one in use.
+ *
+ * Clears the cache first, and hides `GITHUB_TOKEN` / `GH_TOKEN` from `gh`,
+ * which would otherwise print the inherited value back instead of the stored
+ * login. A token found here is cached for the getters above, so it replaces a
+ * rejected environment value for the rest of the process.
+ *
+ * @returns The stored token, or `null` when `gh` has none
+ */
+export async function refetchGitHubToken(): Promise<string | null> {
+  resetGitHubTokenCache();
+  const env = { ...process.env };
+  delete env.GITHUB_TOKEN;
+  delete env.GH_TOKEN;
+  let token = '';
+  try {
+    token = await readGhToken(env);
+  } catch (err) {
+    warn(MODULE, `gh auth token failed while renewing the token: ${errorMessage(err)}`);
+  }
+  if (!token) return null;
+  cachedGitHubToken = token;
+  return token;
 }
 
 /**

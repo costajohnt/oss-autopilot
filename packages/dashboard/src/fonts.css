@@ -9,7 +9,8 @@
  * vietnamese / latin-ext for the current UI. Cuts bundle weight by ~75%.
  *
  * Both fonts are licensed under the SIL Open Font License v1.1; see
- * LICENSE-FONTS in this directory for the full text and attribution.
+ * public/LICENSE-FONTS for the full text and attribution. Vite copies it into
+ * dist/, so it ships with the fonts.
  */
 
 @import '@fontsource/plus-jakarta-sans/latin-400.css';

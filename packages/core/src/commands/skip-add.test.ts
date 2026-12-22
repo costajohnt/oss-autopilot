@@ -8,6 +8,7 @@ vi.mock('../core/index.js', () => ({
 }));
 
 import { getStateManager } from '../core/index.js';
+import { ValidationError } from '../core/errors.js';
 import { runSkipAdd } from './skip-add.js';
 
 const mockGetStateManager = vi.mocked(getStateManager);
@@ -165,7 +166,7 @@ describe('runSkipAdd', () => {
         issueUrl: 'https://github.com/foo/bar/issues/',
         skipFilePath: skipFile,
       }),
-    ).toThrow(/Invalid GitHub issue or PR URL/);
+    ).toThrow(ValidationError);
   });
 
   it('falls back to config.skippedIssuesPath when skipFilePath is omitted', () => {

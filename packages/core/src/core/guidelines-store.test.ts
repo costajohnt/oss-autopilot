@@ -131,6 +131,71 @@ describe('getGuidelines / setGuidelines / deleteGuidelines', () => {
     expect(() => deleteGuidelines(null, 'owner/repo')).toThrow(GuidelinesNotAvailableError);
   });
 
+  it('finds, replaces and deletes the one file of a repo typed in another letter case (#2179)', () => {
+    const store = makeStubStore();
+    setGuidelines(store, 'Owner/Repo', 'first');
+    expect(getGuidelines(store, 'owner/repo')).toBe('first');
+
+    setGuidelines(store, 'owner/repo', 'second');
+    expect(getGuidelines(store, 'Owner/Repo')).toBe('second');
+    expect(listGuidelinesRepos(store)).toEqual(['Owner/Repo']);
+
+    // Twice: maybeCheckpoint repeats the mutation, and that must not add a file for the typed name.
+    deleteGuidelines(store, 'OWNER/REPO');
+    deleteGuidelines(store, 'OWNER/REPO');
+    expect(getGuidelines(store, 'Owner/Repo')).toBeNull();
+    expect(store.listDocuments(GUIDELINES_FILE_PREFIX)).toEqual([guidelinesFilename('Owner/Repo')]);
+  });
+
+  describe('with two files that differ in letter case', () => {
+    const makeTwoFileStore = (): GistStateStore => {
+      const store = makeStubStore();
+      store.cachedFiles.set(guidelinesFilename('Owner/Repo'), 'upper');
+      store.cachedFiles.set(guidelinesFilename('owner/repo'), 'lower');
+      return store;
+    };
+
+    it.each([
+      ['Owner/Repo', 'owner/repo', 'lower'],
+      ['owner/repo', 'Owner/Repo', 'upper'],
+    ])('a repeated delete of %s leaves %s untouched', (repo, other, content) => {
+      const store = makeTwoFileStore();
+      deleteGuidelines(store, repo);
+      deleteGuidelines(store, repo);
+
+      expect(getGuidelines(store, repo)).toBeNull();
+      expect(store.getDocument(guidelinesFilename(other))).toBe(content);
+    });
+
+    it('a set after a delete goes to the exact file, not the other one', () => {
+      const store = makeTwoFileStore();
+      deleteGuidelines(store, 'owner/repo');
+      setGuidelines(store, 'owner/repo', 'new');
+
+      expect(getGuidelines(store, 'owner/repo')).toBe('new');
+      expect(getGuidelines(store, 'Owner/Repo')).toBe('upper');
+    });
+
+    it('an exact repeat stays on the file the first delete emptied, for a name typed in a third case', () => {
+      const store = makeTwoFileStore();
+      const deleted = deleteGuidelines(store, 'OWNER/REPO');
+      expect(deleted).toBe('Owner/Repo');
+      deleteGuidelines(store, deleted, { exact: true });
+
+      expect(store.getDocument(guidelinesFilename('owner/repo'))).toBe('lower');
+    });
+
+    it('an exact repeat does nothing when a Gist refresh no longer has the file', () => {
+      const store = makeTwoFileStore();
+      const deleted = deleteGuidelines(store, 'Owner/Repo');
+      store.cachedFiles.delete(guidelinesFilename('Owner/Repo'));
+      deleteGuidelines(store, deleted, { exact: true });
+
+      expect(store.listDocuments(GUIDELINES_FILE_PREFIX)).toEqual([guidelinesFilename('owner/repo')]);
+      expect(getGuidelines(store, 'owner/repo')).toBe('lower');
+    });
+  });
+
   it('round-trip: set, get, delete, get returns null', () => {
     const store = makeStubStore();
     setGuidelines(store, 'owner/repo', 'x');
