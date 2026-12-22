@@ -63,6 +63,10 @@ describe('findListEntryUrlByPrUrl', () => {
     expect(findListEntryUrlByPrUrl(content, PR_A)).toBe(PR_A);
   });
 
+  it('finds the entry when its notes are indented with one tab (#2153)', () => {
+    expect(findListEntryUrlByPrUrl(makeList().replaceAll('  - ', '\t- '), PR_A)).toBe(ISSUE_A);
+  });
+
   it('returns undefined when no block mentions the PR URL', () => {
     expect(findListEntryUrlByPrUrl(makeList(), PR_B)).toBeUndefined();
   });

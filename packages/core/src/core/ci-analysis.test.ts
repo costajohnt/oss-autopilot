@@ -93,22 +93,20 @@ describe('classifyCICheck', () => {
 
 describe('classifyFailingChecks', () => {
   it('should classify each failing check by name', () => {
-    const result = classifyFailingChecks(['unit-tests', 'Vercel', 'CLA check']);
+    const result = classifyFailingChecks([{ name: 'unit-tests' }, { name: 'Vercel' }, { name: 'CLA check' }]);
     expect(result).toHaveLength(3);
     expect(result[0]).toEqual({ name: 'unit-tests', category: 'actionable', conclusion: undefined });
     expect(result[1]).toEqual({ name: 'Vercel', category: 'fork_limitation', conclusion: undefined });
     expect(result[2]).toEqual({ name: 'CLA check', category: 'auth_gate', conclusion: undefined });
   });
 
-  it('should use conclusions map when provided', () => {
-    const conclusions = new Map([['build', 'cancelled']]);
-    const result = classifyFailingChecks(['build'], conclusions);
+  it("should use each check's conclusion when it has one", () => {
+    const result = classifyFailingChecks([{ name: 'build', conclusion: 'cancelled' }]);
     expect(result[0]).toEqual({ name: 'build', category: 'infrastructure', conclusion: 'cancelled' });
   });
 
   it('should classify action_required conclusion as auth_gate (#743)', () => {
-    const conclusions = new Map([['gate', 'action_required']]);
-    const result = classifyFailingChecks(['gate'], conclusions);
+    const result = classifyFailingChecks([{ name: 'gate', conclusion: 'action_required' }]);
     expect(result[0]).toEqual({ name: 'gate', category: 'auth_gate', conclusion: 'action_required' });
   });
 
@@ -121,7 +119,7 @@ describe('analyzeCheckRuns', () => {
   it('should detect failing checks', () => {
     const result = analyzeCheckRuns([{ name: 'test', conclusion: 'failure', status: 'completed' }]);
     expect(result.hasFailingChecks).toBe(true);
-    expect(result.failingCheckNames).toEqual(['test']);
+    expect(result.failingChecks).toEqual([{ name: 'test', conclusion: 'failure' }]);
   });
 
   it('should detect pending checks (in_progress)', () => {
@@ -146,7 +144,7 @@ describe('analyzeCheckRuns', () => {
     );
     expect(result.status).toBe('failing');
     expect(result.failingCheckNames).toEqual(['deploy']);
-    const classified = classifyFailingChecks(result.failingCheckNames, result.failingCheckConclusions);
+    const classified = classifyFailingChecks(result.failingChecks);
     expect(classified).toEqual([expect.objectContaining({ name: 'deploy', category: 'auth_gate' })]);
     // Not actionable, so no "investigate"; not pending, so no stuck-CI rerun nudge.
     const categorization = categorizeCIStatus({
@@ -161,8 +159,7 @@ describe('analyzeCheckRuns', () => {
     const result = analyzeCheckRuns([{ name: 'gate', conclusion: 'action_required', status: 'completed' }]);
     expect(result.hasFailingChecks).toBe(true);
     expect(result.hasPendingChecks).toBe(false);
-    expect(result.failingCheckNames).toEqual(['gate']);
-    expect(result.failingCheckConclusions.get('gate')).toBe('action_required');
+    expect(result.failingChecks).toEqual([{ name: 'gate', conclusion: 'action_required' }]);
   });
 
   it('should handle mixed action_required and successful checks (#743)', () => {
@@ -172,7 +169,7 @@ describe('analyzeCheckRuns', () => {
     ]);
     expect(result.hasFailingChecks).toBe(true);
     expect(result.hasSuccessfulChecks).toBe(true);
-    expect(result.failingCheckNames).toEqual(['gate']);
+    expect(result.failingChecks.map((c) => c.name)).toEqual(['gate']);
   });
 
   it('should handle mixed action_required and real failure checks (#743)', () => {
@@ -181,8 +178,8 @@ describe('analyzeCheckRuns', () => {
       { name: 'tests', conclusion: 'failure', status: 'completed' },
     ]);
     expect(result.hasFailingChecks).toBe(true);
-    expect(result.failingCheckNames).toEqual(['gate', 'tests']);
-    const classified = classifyFailingChecks(result.failingCheckNames, result.failingCheckConclusions);
+    expect(result.failingChecks.map((c) => c.name)).toEqual(['gate', 'tests']);
+    const classified = classifyFailingChecks(result.failingChecks);
     expect(classified.find((c) => c.name === 'gate')?.category).toBe('auth_gate');
     expect(classified.find((c) => c.name === 'tests')?.category).toBe('actionable');
   });
@@ -220,6 +217,26 @@ describe('analyzeCombinedStatus', () => {
     expect(result.failingStatusNames).toHaveLength(0);
   });
 
+  it('should count a status in state error as a failure (#2187)', () => {
+    const result = analyzeCombinedStatus({
+      state: 'pending',
+      statuses: [
+        { state: 'error', context: 'ci/test', description: 'The build errored' },
+        { state: 'pending', context: 'ci/lint', description: null },
+      ],
+    });
+    expect(result.effectiveCombinedState).toBe('failure');
+    expect(result.failingStatusNames).toEqual(['ci/test']);
+  });
+
+  it('should keep a pending status whose description mentions authorization (#2187)', () => {
+    const result = analyzeCombinedStatus({
+      state: 'pending',
+      statuses: [{ state: 'pending', context: 'ci/deploy', description: 'Waiting to authorize the runner' }],
+    });
+    expect(result.effectiveCombinedState).toBe('pending');
+  });
+
   it('should detect pending statuses', () => {
     const result = analyzeCombinedStatus({
       state: 'pending',
@@ -236,8 +253,7 @@ describe('mergeStatuses', () => {
         hasFailingChecks: true,
         hasPendingChecks: false,
         hasSuccessfulChecks: false,
-        failingCheckNames: ['test'],
-        failingCheckConclusions: new Map([['test', 'failure']]),
+        failingChecks: [{ name: 'test', conclusion: 'failure' }],
       },
       { effectiveCombinedState: 'success', hasStatuses: true, failingStatusNames: [] },
       1,
@@ -251,8 +267,7 @@ describe('mergeStatuses', () => {
         hasFailingChecks: false,
         hasPendingChecks: true,
         hasSuccessfulChecks: false,
-        failingCheckNames: [],
-        failingCheckConclusions: new Map(),
+        failingChecks: [],
       },
       { effectiveCombinedState: 'success', hasStatuses: true, failingStatusNames: [] },
       1,
@@ -266,15 +281,14 @@ describe('mergeStatuses', () => {
         hasFailingChecks: true,
         hasPendingChecks: false,
         hasSuccessfulChecks: true,
-        failingCheckNames: ['gate'],
-        failingCheckConclusions: new Map([['gate', 'action_required']]),
+        failingChecks: [{ name: 'gate', conclusion: 'action_required' }],
       },
       { effectiveCombinedState: 'success', hasStatuses: false, failingStatusNames: [] },
       2,
     );
     expect(result.status).toBe('failing');
     expect(result.failingCheckNames).toEqual(['gate']);
-    expect(result.failingCheckConclusions.get('gate')).toBe('action_required');
+    expect(result.failingChecks).toEqual([{ name: 'gate', conclusion: 'action_required' }]);
   });
 
   it('should return passing when all checks succeed', () => {
@@ -283,8 +297,7 @@ describe('mergeStatuses', () => {
         hasFailingChecks: false,
         hasPendingChecks: false,
         hasSuccessfulChecks: true,
-        failingCheckNames: [],
-        failingCheckConclusions: new Map(),
+        failingChecks: [],
       },
       { effectiveCombinedState: 'success', hasStatuses: true, failingStatusNames: [] },
       1,
@@ -301,8 +314,7 @@ describe('mergeStatuses', () => {
         hasFailingChecks: false,
         hasPendingChecks: false,
         hasSuccessfulChecks: false,
-        failingCheckNames: [],
-        failingCheckConclusions: new Map(),
+        failingChecks: [],
       },
       { effectiveCombinedState: 'neutral', hasStatuses: false, failingStatusNames: [] },
       0,
@@ -360,6 +372,92 @@ describe('computeCIStatus check-run dedupe (#1917)', () => {
       noStatuses,
     );
     expect(result.status).toBe('passing');
+  });
+});
+
+const buildRun = (workflowId: number, conclusion: string | null, status = 'completed') => ({
+  conclusion,
+  status,
+  workflowId,
+  name: 'build',
+  started_at: `2026-02-05T00:0${workflowId}:00Z`,
+});
+
+describe('same-named failing checks keep their own conclusions (#2136)', () => {
+  const classify = (...runs: Array<ReturnType<typeof buildRun>>) =>
+    classifyFailingChecks(computeCIStatus(runs, { state: 'success', statuses: [] }).failingChecks);
+
+  it.each([
+    ['cancelled', buildRun(2, 'cancelled'), 'infrastructure'],
+    ['timed out', buildRun(2, 'timed_out'), 'infrastructure'],
+    ['waiting for approval', buildRun(2, null, 'waiting'), 'auth_gate'],
+  ])('a failed job stays actionable next to a %s one', (_label, other, otherCategory) => {
+    const failed = buildRun(1, 'failure');
+    expect(classify(failed, other).map((c) => c.category)).toEqual(['actionable', otherCategory]);
+    expect(classify(other, failed).map((c) => c.category)).toEqual([otherCategory, 'actionable']);
+  });
+
+  /** A `build` run of one workflow (or of none) that started at the given minute. */
+  const runAt = (conclusion: string, minute: number, workflowId: number | null = 1) => ({
+    ...buildRun(1, conclusion),
+    workflowId,
+    started_at: `2026-02-05T00:0${minute}:00Z`,
+  });
+
+  it.each([
+    ['failure', 1],
+    ['failure', null],
+    ['timed_out', 1],
+    ['startup_failure', 1],
+    ['action_required', 1],
+  ])('a newer cancelled re-run does not hide the %s it re-ran (workflow id %s)', (conclusion, workflowId) => {
+    const finished = runAt(conclusion, 1, workflowId);
+    const cancelled = runAt('cancelled', 2, workflowId);
+    for (const runs of [
+      [finished, cancelled],
+      [cancelled, finished],
+    ]) {
+      const { failingChecks } = computeCIStatus(runs, { state: 'success', statuses: [] });
+      expect(failingChecks).toEqual([{ name: 'build', conclusion }]);
+    }
+  });
+
+  it('a newer failure replaces an older success, and a newer success an older failure', () => {
+    const noStatuses = { state: 'success', statuses: [] };
+    expect(computeCIStatus([runAt('success', 1), runAt('failure', 2)], noStatuses).status).toBe('failing');
+    expect(computeCIStatus([runAt('failure', 1), runAt('success', 2)], noStatuses).status).toBe('passing');
+  });
+
+  /** Every ordering of `items`. */
+  const permutations = <T>(items: T[]): T[][] =>
+    items.length <= 1
+      ? [items]
+      : items.flatMap((item, i) => permutations(items.toSpliced(i, 1)).map((rest) => [item, ...rest]));
+
+  it.each([
+    [
+      'failure, then success, then cancelled: the success stands, so the cancelled run does',
+      'failure',
+      'success',
+      'cancelled',
+    ],
+    ['success, then failure, then cancelled: the failure stands', 'success', 'failure', 'failure'],
+  ])('%s, whatever order the runs are listed in', (_label, first, second, standing) => {
+    const runs = [runAt(first, 1), runAt(second, 2), runAt('cancelled', 3)];
+    for (const order of permutations(runs)) {
+      const { failingChecks } = computeCIStatus(order, { state: 'success', statuses: [] });
+      expect(failingChecks, order.map((r) => r.conclusion).join(',')).toEqual([
+        { name: 'build', conclusion: standing },
+      ]);
+    }
+  });
+
+  it('a failed legacy status is not read as its cancelled namesake check run', () => {
+    const { failingChecks } = computeCIStatus([buildRun(1, 'cancelled')], {
+      state: 'failure',
+      statuses: [{ state: 'failure', context: 'build', description: 'failed' }],
+    });
+    expect(classifyFailingChecks(failingChecks).map((c) => c.category)).toEqual(['infrastructure', 'actionable']);
   });
 });
 
@@ -548,6 +646,8 @@ describe('getCIStatus with no checks or unreadable check runs (#1918)', () => {
     const result = await getCIStatus(ciOctokit(checkRunsOf([]), []), 'owner', 'repo', 'abc123');
 
     expect(result.status).toBe('unknown');
+    // No checks is not a failed lookup (#2164).
+    expect(result.lookupError).toBeUndefined();
   });
 
   it('reads unknown and warns when the check-runs fetch fails beside a passing status', async () => {
@@ -557,14 +657,59 @@ describe('getCIStatus with no checks or unreadable check runs (#1918)', () => {
 
     expect(result.status).toBe('unknown');
     expect(errorSpy).toHaveBeenCalledWith(expect.stringContaining('Non-404 error fetching check runs'));
+    // The result itself says the lookup failed, so a consumer can tell it
+    // from "no CI configured" (#2164).
+    expect(result.lookupError).toBe('the check runs could not be read');
   });
 
-  it('reads unknown when the check-runs fetch fails and there are no statuses', async () => {
+  it('names the error when the combined-status fetch fails (#2164)', async () => {
+    vi.spyOn(console, 'error').mockImplementation(() => {});
+    const octokit = {
+      repos: {
+        getCombinedStatusForRef: vi.fn().mockRejectedValue(Object.assign(new Error('Bad Gateway'), { status: 502 })),
+      },
+      checks: { listForRef: checkRunsOf([]) },
+      actions: { listWorkflowRunsForRepo: vi.fn().mockResolvedValue({ data: { workflow_runs: [] } }) },
+    } as unknown as Octokit;
+
+    const result = await getCIStatus(octokit, 'owner', 'repo', 'abc123');
+
+    expect(result.status).toBe('unknown');
+    expect(result.lookupError).toBe('Bad Gateway');
+  });
+
+  it('treats a combined-status 404 as no CI, not as a failed lookup (#2164)', async () => {
+    const octokit = {
+      repos: {
+        getCombinedStatusForRef: vi.fn().mockRejectedValue(Object.assign(new Error('Not Found'), { status: 404 })),
+      },
+      checks: { listForRef: checkRunsOf([]) },
+      actions: { listWorkflowRunsForRepo: vi.fn().mockResolvedValue({ data: { workflow_runs: [] } }) },
+    } as unknown as Octokit;
+
+    const result = await getCIStatus(octokit, 'owner', 'repo', 'abc123');
+
+    expect(result.status).toBe('unknown');
+    expect(result.lookupError).toBeUndefined();
+  });
+
+  it('reads unknown and names the failed lookup when the check-runs fetch fails and there are no statuses', async () => {
     vi.spyOn(console, 'error').mockImplementation(() => {});
 
     const result = await getCIStatus(ciOctokit(checkRunsFailing(500), []), 'owner', 'repo', 'abc123');
 
     expect(result.status).toBe('unknown');
+    // The common case: a repo with check runs only has no legacy statuses, so
+    // the merged result is already unknown. Without the reason, `track` reads
+    // it as "no CI configured" and prints no warning.
+    expect(result.lookupError).toBe('the check runs could not be read');
+  });
+
+  it('does not report a failed lookup for a check-runs 404 with no statuses (no CI configured)', async () => {
+    const result = await getCIStatus(ciOctokit(checkRunsFailing(404), []), 'owner', 'repo', 'abc123');
+
+    expect(result.status).toBe('unknown');
+    expect(result.lookupError).toBeUndefined();
   });
 
   it('keeps a failing status when the check-runs fetch fails', async () => {

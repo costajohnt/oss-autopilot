@@ -35,6 +35,12 @@ describe('runRepoCap', () => {
     expect(result).toMatchObject({ openPRCount: 1, countSource: 'github', cold: true, cap: 1, atCap: true });
   });
 
+  it('rejects a count from an incomplete search instead of reporting room (#2137)', async () => {
+    mockSearch.mockResolvedValue({ data: { total_count: 0, incomplete_results: true } });
+
+    await expect(runRepoCap({ repo: 'owner/repo' })).rejects.toThrow(/incomplete results/);
+  });
+
   it('rejects a malformed repo before calling GitHub', async () => {
     await expect(runRepoCap({ repo: 'not-a-repo' })).rejects.toThrow(/owner\/repo/);
     expect(mockSearch).not.toHaveBeenCalled();

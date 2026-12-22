@@ -4,7 +4,7 @@
  */
 
 import { adaptScoutLinkedPR, buildCandidateLinkedPR, createAutopilotScout } from './scout-bridge.js';
-import { type VetOutput } from '../formatters/json.js';
+import { type VerificationSummary, type VetOutput } from '../formatters/json.js';
 import { ISSUE_URL_PATTERN, validateGitHubUrl, validateUrl } from './validation.js';
 import { gradeFromCandidate, reconcileRecommendation } from '../core/issue-grading.js';
 import { repoCapField } from '../core/repo-cap.js';
@@ -38,6 +38,7 @@ import {
   errorMessage,
   warn,
   workClaimVetFields,
+  type IssueVerification,
   type PickSnapshot,
 } from '../core/index.js';
 
@@ -105,8 +106,56 @@ export async function runVet(options: VetOptions): Promise<VetOutput> {
     return { ...output, ...claimed, reasonsToSkip: [...output.reasonsToSkip, ...claimed.reasonsToSkip] };
   }
 
-  const pick = await pickFor(output);
-  return { ...output, ...(await persistPickSnapshots(getStateManager(), pick ? [pick] : [])) };
+  const checked = await verify(output);
+  const verified = { ...output, ...verificationFields(output, checked) };
+  const pick = pickFor(verified, checked.verification);
+  return { ...verified, ...(await persistPickSnapshots(getStateManager(), pick ? [pick] : [])) };
+}
+
+/** The verdict and the facts behind it, projected from the full {@link IssueVerification}. */
+export function toVerificationSummary(v: IssueVerification): VerificationSummary {
+  return {
+    verdict: v.verdict,
+    verdictReason: v.verdictReason,
+    state: v.state,
+    stateReason: v.stateReason,
+    assignees: v.assignees,
+    linkedPRs: v.linkedPRs,
+  };
+}
+
+/** The verify-issue check. A failure never fails the vet: it is warned about and returned. */
+async function verify(output: VetOutput): Promise<{ verification?: IssueVerification; verifyError?: string }> {
+  const { repo, number, url } = output.issue;
+  const [owner, name] = repo.split('/', 2);
+  try {
+    const octokit = getOctokit(requireGitHubToken());
+    return { verification: await fetchIssueVerification(octokit, { repo: name, owner, number }) };
+  } catch (error) {
+    const verifyError = errorMessage(error);
+    warn('vet', `Could not verify ${url}: ${verifyError}`);
+    return { verifyError };
+  }
+}
+
+/** The recommendation when the verify-issue check failed: nobody knows the issue is free, so never an approve. */
+export function unverifiedRecommendation(recommendation: VetOutput['recommendation']): VetOutput['recommendation'] {
+  return recommendation === 'approve' ? 'needs_review' : recommendation;
+}
+
+/** What the verify-issue check adds to the output; a ruled-out issue becomes a skip, as in vet-list (#2166). */
+function verificationFields(
+  output: VetOutput,
+  { verification, verifyError }: Awaited<ReturnType<typeof verify>>,
+): Partial<VetOutput> {
+  if (!verification) return { verifyError, recommendation: unverifiedRecommendation(output.recommendation) };
+  const summary = { verification: toVerificationSummary(verification) };
+  if (!RULED_OUT_VERDICTS.has(verification.verdict)) return summary;
+  return {
+    ...summary,
+    recommendation: 'skip',
+    reasonsToSkip: [...output.reasonsToSkip, verification.verdictReason],
+  };
 }
 
 const BANNED_REASON = 'repo policy: the project does not accept AI-assisted contributions';
@@ -193,7 +242,7 @@ interface ExtraDocs {
 }
 
 /**
- * The PR template and the README-linked docs. A failed read leaves its doc out
+ * The PR templates and the README-linked docs. A failed read leaves its doc out
  * and marks the set incomplete. Only the template read throws, and only on a
  * rate-limit or auth error (`fetchPRTemplate`).
  */
@@ -210,9 +259,8 @@ export async function readExtraDocs(repoSlug: string): Promise<ExtraDocs> {
       content: await docText(octokit, owner, repo, file),
     })),
   );
-  const templateDoc =
-    template.template && template.source ? [{ file: template.source, content: template.template }] : [];
-  const docs = [...templateDoc, ...linked]
+  const templateDocs = template.templates.map((t) => ({ file: t.source, content: t.template }));
+  const docs = [...templateDocs, ...linked]
     .filter((d): d is PolicyDoc => d.content !== null)
     .map((d) => ({ file: d.file, content: d.content.slice(0, LINKED_DOC_MAX_CHARS) }));
   const isComplete = template.error === undefined && readme !== null && linked.every((d) => d.content !== null);
@@ -221,8 +269,8 @@ export async function readExtraDocs(repoSlug: string): Promise<ExtraDocs> {
 
 /**
  * Docs beyond scout's CONTRIBUTING: the PR template and up to two
- * contribution-guide docs the README links to in the same repo. At most 7 REST
- * reads (README, up to 4 template paths, 2 linked docs). Best effort: a failed
+ * contribution-guide docs the README links to in the same repo. At most 4 reads
+ * (README, the templates, 2 linked docs). Best effort: a failed
  * read leaves docs out and never fails the vet.
  */
 async function extraPolicyDocs(repoSlug: string): Promise<ExtraDocs> {
@@ -265,21 +313,13 @@ export function policyFields(candidate: ScoutCandidate, derived: RepoPolicy | nu
 }
 
 /**
- * The pick to record for this vet. One verify GraphQL call supplies the issue
- * author, comment count and competing PRs, and applies vet-list's rule: no pick
- * for a closed, taken or own-PR issue (scout's first-linked-PR check can miss these). A failed verify never fails the vet:
- * the pick then falls back to scout's facts.
+ * The pick to record for this vet. The verification supplies the issue author,
+ * comment count and competing PRs, and applies vet-list's rule: no pick for a
+ * closed, taken or own-PR issue (scout's first-linked-PR check can miss these).
+ * Without one, the pick falls back to scout's facts.
  */
-async function pickFor(output: VetOutput): Promise<PickSnapshot | undefined> {
-  if (output.linkedPRClassification?.startsWith('user_')) return undefined;
-  const { repo, number, url } = output.issue;
-  const [owner, name] = repo.split('/', 2);
-  let verification: Awaited<ReturnType<typeof fetchIssueVerification>> | undefined;
-  try {
-    verification = await fetchIssueVerification(getOctokit(requireGitHubToken()), { repo: name, owner, number });
-  } catch (error) {
-    warn('vet', `Could not verify ${url} for pick traits: ${errorMessage(error)}`);
-  }
+function pickFor(output: VetOutput, verification: IssueVerification | undefined): PickSnapshot | undefined {
+  const { repo } = output.issue;
   if (verification && RULED_OUT_VERDICTS.has(verification.verdict)) return undefined;
   return pickSnapshotFromVet(output, 'vet', {
     ...(verification && traitsFromVerification(verification)),

@@ -33,6 +33,11 @@ export interface PreflightCheck {
   summary: string;
   /** The facts behind the status. Commit subjects in it arrive inside a `<github-content>` fence. */
   details?: Record<string, unknown>;
+  /**
+   * The `<id>:<state>` keys that together accept this check in `pr-create` (#2130): every one is needed, and each
+   * covers only the state it names. Set by {@link runPreflightChecks} on a check the user may accept.
+   */
+  acceptKeys?: string[];
 }
 
 /** What GitHub says about the upstream repository; absent without a token. */
@@ -68,8 +73,12 @@ export interface PreflightFacts {
   mergeBase: string | null;
   /** `git log --oneline` lines for upstream commits since the merge base that touch files this branch changed. */
   overlappingCommits: string[];
+  /** Files this branch changes that were left out of that comparison because it hit its limit. */
+  uncomparedFiles: number;
   /** Full messages of this branch's own commits (`git log <mergeBase>..HEAD`, merges left out); null without a merge base. */
   branchCommits: string[] | null;
+  /** Older commits of this branch left out of `branchCommits` because the read hit its limit. */
+  uncheckedCommits: number;
   /** Set when `--fetch` was passed and the fetch failed. */
   fetchError: string | null;
   /** Configured GitHub username. */
@@ -77,6 +86,12 @@ export interface PreflightFacts {
   /** Remote whose URL owner is `login`. */
   pushRemote: string | null;
   issueUrl: string | null;
+  /** `issueUrl` was read from a closing keyword in the staged body, not named by the caller. */
+  isIssueFromBody: boolean;
+  /** Other issues the staged body closes, as URLs: nothing checked them for competing work. */
+  uncheckedIssues: string[];
+  /** The run is about a PR that does not exist yet (an issue, title or body was given), so the caps apply (#2130). */
+  isNewPr: boolean;
   /** Why GitHub was not consulted at all (`--local`, no token, no GitHub remote); null when it was. */
   networkSkip: string | null;
   /** Why one GitHub read failed; that check degrades and the others still run. */
@@ -128,32 +143,62 @@ function skipReason(facts: PreflightFacts, error: string | null, fallback: strin
   return error === null ? fallback : `GitHub request failed: ${error}`;
 }
 
-function driftSummary(facts: PreflightFacts, ref: string, behind: number): Pick<PreflightCheck, 'status' | 'summary'> {
+/** One reason a check warns: the state its accept key names, and the text the user reads. */
+interface Problem {
+  state: string;
+  text: string;
+}
+
+/** A warn that names every problem, with one state each, so accepting one never covers another (#2130). */
+function warnFor(id: string, problems: readonly Problem[], details?: Record<string, unknown>): PreflightCheck {
+  const summary = problems.map((p) => p.text).join('; ');
+  return check(id, 'warn', summary, { ...details, states: problems.map((p) => p.state) });
+}
+
+/** `<remote>/<base>` is not known to be what GitHub has now. */
+function staleProblem(facts: PreflightFacts, ref: string, behind: number): Problem[] {
   if (facts.fetchError !== null) {
-    return { status: 'warn', summary: `git fetch failed (${facts.fetchError}); ${ref} may be stale` };
+    return [{ state: 'stale', text: `git fetch failed (${facts.fetchError}); ${ref} may be stale` }];
   }
   const upstreamSha = facts.github?.baseHeadSha;
-  if (upstreamSha && upstreamSha !== facts.remoteRefSha) {
-    return {
-      status: 'warn',
-      summary: `${ref} is stale (GitHub is at ${upstreamSha.slice(0, 9)}), so ${behind} behind is a lower bound; run again with --fetch`,
-    };
-  }
+  if (!upstreamSha || upstreamSha === facts.remoteRefSha) return [];
+  const text = `${ref} is stale (GitHub is at ${upstreamSha.slice(0, 9)}), so ${behind} behind is a lower bound; run again with --fetch`;
+  return [{ state: 'stale', text }];
+}
+
+/** Upstream commits that touch this branch's files, and files the comparison did not reach. */
+function overlapProblems(facts: PreflightFacts, ref: string): Problem[] {
+  const problems: Problem[] = [];
   if (facts.overlappingCommits.length > 0) {
-    return {
-      status: 'warn',
-      summary: `${facts.overlappingCommits.length} commit(s) on ${ref} since the branch point touch files this branch changes; the same fix may have landed`,
-    };
+    problems.push({
+      state: 'overlap',
+      text: `${facts.overlappingCommits.length} commit(s) on ${ref} since the branch point touch files this branch changes; the same fix may have landed`,
+    });
   }
+  if (facts.uncomparedFiles > 0) {
+    problems.push({
+      state: 'partial',
+      text: `${facts.uncomparedFiles} of the files this branch changes were not compared with ${ref} (too many files); look there by hand for a fix that already landed`,
+    });
+  }
+  return problems;
+}
+
+function driftProblems(facts: PreflightFacts, ref: string, behind: number): Problem[] {
+  const problems = [...staleProblem(facts, ref, behind), ...overlapProblems(facts, ref)];
   if (behind > BEHIND_WARN_THRESHOLD) {
-    return { status: 'warn', summary: `${behind} commits behind ${ref}; rebase to lower the conflict risk` };
+    problems.push({ state: 'behind', text: `${behind} commits behind ${ref}; rebase to lower the conflict risk` });
   }
+  return problems;
+}
+
+function driftPass(facts: PreflightFacts, ref: string, behind: number): string {
   const unverified = facts.github
     ? ''
     : ` (freshness of ${ref} not verified: ${skipReason(facts, facts.githubError, 'no GitHub data')})`;
   const position =
     behind === 0 ? `up to date with ${ref}` : `${behind} commit(s) behind ${ref}, none touching this branch's files`;
-  return { status: 'pass', summary: position + unverified };
+  return position + unverified;
 }
 
 /** The measurements, or undefined when the ref is not fetched. Commit subjects are third-party text, so they are fenced. */
@@ -176,58 +221,56 @@ function driftDetails(facts: PreflightFacts, ref: string): Record<string, unknow
  */
 export function checkDrift(facts: PreflightFacts): PreflightCheck {
   const id = 'upstream-drift';
-  if (!facts.remote) return check(id, 'warn', 'no git remote to compare against');
-  if (!facts.base) return check(id, 'warn', 'could not determine the default branch; pass --base <branch>');
+  if (!facts.remote) return warnFor(id, [{ state: 'no-remote', text: 'no git remote to compare against' }]);
+  if (!facts.base) {
+    return warnFor(id, [{ state: 'no-base', text: 'could not determine the default branch; pass --base <branch>' }]);
+  }
   const ref = `${facts.remote}/${facts.base}`;
   const details = driftDetails(facts, ref);
   if (facts.repo !== null && !isSameRepo(facts.remoteRepo, facts.repo)) {
     const measured = details
       ? `drift was measured against ${ref} instead (${facts.behind} behind)`
       : 'drift was not measured';
-    return check(
-      id,
-      'warn',
-      `no remote points at ${facts.repo}, so ${measured}; add a remote for ${facts.repo}`,
-      details,
-    );
+    const text = `no remote points at ${facts.repo}, so ${measured}; add a remote for ${facts.repo}`;
+    return warnFor(id, [{ state: 'no-remote', text }, ...overlapProblems(facts, ref)], details);
   }
   if (!details || facts.behind === null) {
     const why = facts.fetchError === null ? '' : ` (git fetch failed: ${facts.fetchError})`;
-    return check(id, 'warn', `${ref} is not fetched locally${why}; run again with --fetch`);
+    return warnFor(id, [{ state: 'stale', text: `${ref} is not fetched locally${why}; run again with --fetch` }]);
   }
-  const { status, summary } = driftSummary(facts, ref, facts.behind);
-  return check(id, status, summary, details);
+  const problems = driftProblems(facts, ref, facts.behind);
+  if (problems.length > 0) return warnFor(id, problems, details);
+  return check(id, 'pass', driftPass(facts, ref, facts.behind), details);
 }
 
 function isSameRepo(a: string | null, b: string | null): boolean {
   return a !== null && b !== null && a.toLowerCase() === b.toLowerCase();
 }
 
-type Finding = Pick<PreflightCheck, 'status' | 'summary'>;
-
-/** The target branch is missing upstream or is not the default branch. */
-function baseTargetProblem(repo: string, base: string, github: PreflightGitHubFacts): Finding | null {
-  const { defaultBranch } = github;
-  if (github.baseHeadSha === null) {
-    return { status: 'fail', summary: `branch ${base} does not exist on ${repo} (default branch: ${defaultBranch})` };
+/** The target is not the default branch, or the clone does not line up with the upstream repository. */
+function baseProblems(facts: PreflightFacts, repo: string, base: string, github: PreflightGitHubFacts): Problem[] {
+  const { defaultBranch, parent } = github;
+  const problems: Problem[] = [];
+  if (base !== defaultBranch) {
+    problems.push({
+      state: 'not-default',
+      text: `the PR would target ${base}, not ${defaultBranch}, the default branch of ${repo}; right only if the contribution guide says so`,
+    });
   }
-  if (base === defaultBranch) return null;
-  return {
-    status: 'warn',
-    summary: `the PR would target ${base}, not ${defaultBranch}, the default branch of ${repo}; right only if the contribution guide says so`,
-  };
-}
-
-/** The clone does not line up with the upstream repository: wrong repository, renamed default branch. */
-function baseCloneProblem(facts: PreflightFacts, repo: string, github: PreflightGitHubFacts): string | null {
-  if (github.parent && !facts.issueUrl) {
-    return `${repo} is a fork of ${github.parent}; add a remote for the parent or pass the issue URL so the checks run against it`;
+  // An issue read from the body was resolved against this same repository, so it confirms nothing.
+  if (parent && (!facts.issueUrl || facts.isIssueFromBody)) {
+    problems.push({
+      state: 'fork',
+      text: `${repo} is a fork of ${parent}; add a remote for the parent or pass the issue URL so the checks run against it`,
+    });
   }
-  const remote = facts.remote ?? '(none)';
-  if (facts.localDefault !== null && facts.localDefault !== github.defaultBranch) {
-    return `${repo} now defaults to ${github.defaultBranch} but the clone records ${facts.localDefault}; run git remote set-head ${remote} -a`;
+  if (facts.localDefault !== null && facts.localDefault !== defaultBranch) {
+    problems.push({
+      state: 'renamed-default',
+      text: `${repo} now defaults to ${defaultBranch} but the clone records ${facts.localDefault}; run git remote set-head ${facts.remote ?? '(none)'} -a`,
+    });
   }
-  return null;
+  return problems;
 }
 
 /** The PR targets a branch that exists upstream and is the default branch, on the repository the remote points at. */
@@ -239,10 +282,12 @@ export function checkBaseBranch(facts: PreflightFacts): PreflightCheck {
     return check(id, 'skipped', skipReason(facts, facts.githubError, 'no upstream repository') + guess);
   }
   const details = { repo, base, defaultBranch: github.defaultBranch };
-  const target = baseTargetProblem(repo, base, github);
-  if (target) return check(id, target.status, target.summary, details);
-  const clone = baseCloneProblem(facts, repo, github);
-  if (clone) return check(id, 'warn', clone, details);
+  if (github.baseHeadSha === null) {
+    const summary = `branch ${base} does not exist on ${repo} (default branch: ${github.defaultBranch})`;
+    return check(id, 'fail', summary, details);
+  }
+  const problems = baseProblems(facts, repo, base, github);
+  if (problems.length > 0) return warnFor(id, problems, details);
   return check(id, 'pass', `targets ${base}, the default branch of ${repo}`, details);
 }
 
@@ -255,10 +300,12 @@ export function checkHeadBranch(facts: PreflightFacts): PreflightCheck {
     return check(id, 'fail', `on ${branch}, the branch the PR would target; create a feature branch`);
   }
   if (branch === (facts.github?.defaultBranch ?? facts.localDefault)) {
-    return check(id, 'warn', `on ${branch}, the default branch; a PR is normally opened from a feature branch`);
+    const text = `on ${branch}, the default branch; a PR is normally opened from a feature branch`;
+    return warnFor(id, [{ state: 'default-branch', text }]);
   }
   if (!login) {
-    return check(id, 'warn', 'githubUsername is not configured, so no fork remote could be confirmed; run setup');
+    const text = 'githubUsername is not configured, so no fork remote could be confirmed; run setup';
+    return warnFor(id, [{ state: 'no-username', text }]);
   }
   if (repo && (facts.github?.canPush || isOwnRepo(splitRepo(repo).owner, login))) {
     return check(id, 'pass', `${branch} can be pushed to ${repo} directly`);
@@ -266,7 +313,8 @@ export function checkHeadBranch(facts: PreflightFacts): PreflightCheck {
   if (facts.pushRemote) {
     return check(id, 'pass', `${branch} can be pushed to your fork (remote ${facts.pushRemote})`);
   }
-  return check(id, 'warn', `no remote is owned by ${login}; fork the repository and add the fork as a remote`);
+  const text = `no remote is owned by ${login}; fork the repository and add the fork as a remote`;
+  return warnFor(id, [{ state: 'no-fork', text }]);
 }
 
 export function checkWorkingTree(facts: PreflightFacts): PreflightCheck {
@@ -285,8 +333,32 @@ const COMPETING_STATUS: Record<IssueAvailabilityVerdict, PreflightStatus> = {
   closed: 'fail',
 };
 
+/** The warn state for issues the body closes that were not verified. */
+const OTHER_ISSUES = 'other-issues';
+
+/** `result`, turned into at least a warn when the body closes issues this run did not verify. */
+function withUncheckedIssues(result: PreflightCheck, uncheckedIssues: readonly string[]): PreflightCheck {
+  if (uncheckedIssues.length === 0) return result;
+  const isOpen = result.status === 'warn' || result.status === 'fail';
+  const verdict = result.details?.verdict;
+  return {
+    id: result.id,
+    status: isOpen ? result.status : 'warn',
+    summary: `${result.summary}; the body also closes ${uncheckedIssues.join(', ')}, not checked here: look for competing work there by hand`,
+    details: {
+      ...result.details,
+      uncheckedIssues,
+      states: [...(isOpen && typeof verdict === 'string' ? [verdict] : []), OTHER_ISSUES],
+    },
+  };
+}
+
 /** Someone else's open closing PR, an assignment, or a closed issue, from the same verification `verify-issue` runs. */
 export function checkCompetingWork(facts: PreflightFacts): PreflightCheck {
+  return withUncheckedIssues(competingWork(facts), facts.uncheckedIssues);
+}
+
+function competingWork(facts: PreflightFacts): PreflightCheck {
   const id = 'competing-work';
   if (!facts.issueUrl) return check(id, 'skipped', 'no issue given');
   const { issue } = facts;
@@ -309,17 +381,20 @@ export function checkCompetingWork(facts: PreflightFacts): PreflightCheck {
 }
 
 function capSkipReason(facts: PreflightFacts): string {
-  if (!facts.issueUrl) return 'no issue given (the cap gates a new PR)';
+  if (!facts.isNewPr) return 'no issue, title or body given (the cap gates a new PR)';
   return skipReason(facts, facts.capError, 'githubUsername is not configured; run setup');
 }
 
-/** The user's own open-PR cap and `excludeRepos`, as `repo-cap` reports them. Runs only for an issue: it gates a new PR. */
+/** The user's own open-PR cap and `excludeRepos`, as `repo-cap` reports them. Runs only for a new PR. */
 export function checkRepoCap(facts: PreflightFacts): PreflightCheck {
   const id = 'repo-cap';
   const { cap } = facts;
   if (!cap) return check(id, 'skipped', capSkipReason(facts));
   const details = { ...cap };
-  if (cap.reason) return check(id, 'warn', cap.reason, details);
+  if (cap.reason) {
+    const states = [...(cap.excluded ? ['excluded'] : []), ...(cap.atCap ? ['at-cap'] : [])];
+    return check(id, 'warn', cap.reason, { ...details, states });
+  }
   const limit = cap.cap > 0 ? `of ${cap.cap} allowed` : '(no cap set)';
   return check(id, 'pass', `${cap.openPRCount} open PR(s) in ${cap.repo} ${limit}`, details);
 }
@@ -347,7 +422,9 @@ function pacingCounts(pacing: PacingStatus): string {
 function pacingSkip(facts: PreflightFacts): PreflightCheck | null {
   const id = 'pacing';
   if (!facts.pacing) return check(id, 'pass', 'no pacing cap set');
-  if (!facts.issueUrl) return check(id, 'skipped', 'no issue given (the pacing caps gate a new PR)');
+  if (!facts.isNewPr) {
+    return check(id, 'skipped', 'no issue, title or body given (the pacing caps gate a new PR)');
+  }
   const owner = facts.repo?.split('/', 1)[0];
   if (owner && facts.login && isOwnRepo(owner, facts.login)) {
     return check(id, 'pass', 'PRs to your own repos do not count against the pacing caps');
@@ -356,8 +433,8 @@ function pacingSkip(facts: PreflightFacts): PreflightCheck | null {
 }
 
 /**
- * The optional pacing caps (#1911). Runs only for an issue, like `repo-cap`:
- * it gates a new PR, never a push to an existing one. The fork cap applies
+ * The optional pacing caps (#1911). Runs only for a new PR, like `repo-cap`,
+ * never for a push to an existing one. The fork cap applies
  * when the PR needs a new fork: no remote of the user's and no push access.
  * A `fail` here defers the PR: the branch stays local and nothing is lost.
  */
@@ -379,27 +456,40 @@ export function checkPacing(facts: PreflightFacts): PreflightCheck {
   return check('pacing', 'pass', pacingCounts(pacing), details);
 }
 
-/** Each rule the policy states that this PR has not met, as the action that meets it. */
-function policyAsks(facts: PreflightFacts, policy: RepoPolicy, repo: string): string[] {
+/** A policy rule: whether this PR has yet to meet it, its id (the state in `repo-policy:<id>`), and the action that meets it. */
+type PolicyAsk = [applies: boolean, id: string, ask: string];
+
+/** Each rule the policy states that this PR has not met. */
+function policyAsks(facts: PreflightFacts, policy: RepoPolicy, repo: string): Array<{ id: string; text: string }> {
   const isFirst = facts.isFirstContribution;
   const login = facts.login?.toLowerCase();
   const isAssigned = (facts.issue?.assignees ?? []).some((a) => a.toLowerCase() === login);
-  const rules: Array<[boolean, string]> = [
+  const rules: PolicyAsk[] = [
     ...disclosureAsk(facts, policy, repo),
     [
       isFirst && policy.aiPolicy === 'unknown',
+      'ai-policy-unknown',
       `${repo}'s AI policy is unknown and this is your first PR there: read its CONTRIBUTING and README, then record it with policy set --repo ${repo} --ai-policy <value>`,
     ],
     [
       !isAssigned && policy.prGate === 'claim-first',
+      'claim-first',
       `${repo} wants the issue claimed first: comment on it and get assigned before opening the PR`,
     ],
     ...maintainerLabelAsk(facts, policy, repo),
-    [isFirst && policy.cla === 'required', `${repo} requires a signed CLA: sign it when the CLA bot asks on the PR`],
-    [policy.prGate === 'collaborators-only' && facts.github?.canPush !== true, collaboratorsAsk(facts, policy, repo)],
+    [
+      isFirst && policy.cla === 'required',
+      'cla',
+      `${repo} requires a signed CLA: sign it when the CLA bot asks on the PR`,
+    ],
+    [
+      policy.prGate === 'collaborators-only' && facts.github?.canPush !== true,
+      'collaborators-only',
+      collaboratorsAsk(facts, policy, repo),
+    ],
     ...maxOpenAsk(facts, policy, repo),
   ];
-  return rules.filter(([applies]) => applies).map(([, ask]) => ask);
+  return rules.filter(([applies]) => applies).map(([, id, text]) => ({ id, text }));
 }
 
 /** Text compared case-insensitively with whitespace collapsed, as {@link quote} stores the recorded line. */
@@ -420,7 +510,7 @@ function disclosureStatement(line: string): string {
 }
 
 /** HTML comments (a closed one, or an unclosed one to the end) and unchecked task-list lines: template text, not a statement. */
-const HTML_COMMENT = /<!--[\s\S]*?(?:-->|$)/g;
+export const HTML_COMMENT = /<!--[\s\S]*?(?:-->|$)/g;
 // A list item (bullet or number), also inside a blockquote, whose box is not ticked.
 const UNCHECKED_TASK = /^[\s>]*(?:[-*+]|\d{1,9}[.)])\s+\[ \]/;
 const WORD_CHAR = /[\p{L}\p{N}_]/u;
@@ -456,7 +546,7 @@ function hasDisclosure(body: string, line: string): boolean {
  * recorded line there is nothing to match: the agent writes one from the rule
  * quoted in `details.sources`, and recording it lets the next run check it.
  */
-function disclosureAsk(facts: PreflightFacts, policy: RepoPolicy, repo: string): Array<[boolean, string]> {
+function disclosureAsk(facts: PreflightFacts, policy: RepoPolicy, repo: string): PolicyAsk[] {
   if (policy.aiPolicy !== 'disclosure-required') return [];
   const required = `${repo} requires an AI-use disclosure`;
   const line = policy.disclosureText;
@@ -465,16 +555,24 @@ function disclosureAsk(facts: PreflightFacts, policy: RepoPolicy, repo: string):
     return [
       [
         true,
+        'disclosure-unrecorded',
         `${required}: write one in the PR body that meets the rule quoted in details.sources, then record the line with ${record} so preflight can check the body for it`,
       ],
     ];
   }
   if (facts.prBody === null) {
-    return [[true, `${required}: add the line in details.disclosureText to the PR body and pass it with --body-file`]];
+    return [
+      [
+        true,
+        'disclosure-missing',
+        `${required}: add the line in details.disclosureText to the PR body and pass it with --body-file`,
+      ],
+    ];
   }
   return [
     [
       !hasDisclosure(facts.prBody, line),
+      'disclosure-missing',
       `${required}: the PR body does not contain the line in details.disclosureText`,
     ],
   ];
@@ -532,34 +630,40 @@ function labelProblem(labels: readonly string[], policy: RepoPolicy, repo: strin
  * text: a false pass skips the question and gets the PR closed, a false warn
  * costs one question.
  */
-function maintainerLabelAsk(facts: PreflightFacts, policy: RepoPolicy, repo: string): Array<[boolean, string]> {
+function maintainerLabelAsk(facts: PreflightFacts, policy: RepoPolicy, repo: string): PolicyAsk[] {
   if (policy.prGate !== 'maintainer-label') return [];
+  const id = 'maintainer-label';
   const wants = `${repo} wants a maintainer to accept the issue first`;
   if (!facts.issueUrl) {
     return [
-      [true, `${wants}: pass the issue so preflight can read its labels, or confirm it carries their approval label`],
+      [
+        true,
+        id,
+        `${wants}: pass the issue so preflight can read its labels, or confirm it carries their approval label`,
+      ],
     ];
   }
   const labels = facts.issueLabels;
   if (labels === null) {
     const why = skipReason(facts, facts.labelsError, 'the labels were not read');
     return [
-      [true, `${wants} and the issue's labels could not be read (${why}): confirm it carries their approval label`],
+      [true, id, `${wants} and the issue's labels could not be read (${why}): confirm it carries their approval label`],
     ];
   }
   const problem = labelProblem(labels, policy, repo);
-  return [[problem !== null, `${wants} and ${problem}: confirm a maintainer accepted it before opening the PR`]];
+  return [[problem !== null, id, `${wants} and ${problem}: confirm a maintainer accepted it before opening the PR`]];
 }
 
 /** The open AI-PR limit when it cannot fail: the count is unknown, or the limit was read from the docs and not reviewed. */
-function maxOpenAsk(facts: PreflightFacts, policy: RepoPolicy, repo: string): Array<[boolean, string]> {
+function maxOpenAsk(facts: PreflightFacts, policy: RepoPolicy, repo: string): PolicyAsk[] {
   const max = policy.maxOpenAiPRs;
   if (max === undefined) return [];
+  const id = 'max-open-ai-prs';
   if (!facts.cap)
-    return [[true, `${repo} allows ${max} open AI-assisted PR(s): count yours there before opening another`]];
+    return [[true, id, `${repo} allows ${max} open AI-assisted PR(s): count yours there before opening another`]];
   const isOver = !policy.reviewedByUser && facts.cap.openPRCount >= max;
   const ask = `${repo}'s docs read as allowing ${max} open AI-assisted PR(s) and you have ${facts.cap.openPRCount}: wait for one to close, or record the limit with policy set --repo ${repo} --ai-policy <value> --max-open-ai-prs <n|0> if the docs were misread`;
-  return [[isOver, ask]];
+  return [[isOver, id, ask]];
 }
 
 /** The warn for `collaborators-only` when it cannot fail: push access unknown, or the rule not reviewed. */
@@ -594,6 +698,7 @@ function noPolicyCheck(id: string, repo: string, isFirst: boolean): PreflightChe
     id,
     'warn',
     `no contribution policy recorded for ${repo} and this is your first PR there: vet the issue or read its CONTRIBUTING, then record it with policy set --repo ${repo}`,
+    { states: ['no-policy'] },
   );
 }
 
@@ -617,7 +722,11 @@ export function checkRepoPolicy(facts: PreflightFacts): PreflightCheck {
   const stop = policyStop(facts, policy, repo);
   if (stop) return check(id, 'fail', stop, details);
   const asks = policyAsks(facts, policy, repo);
-  if (asks.length > 0) return check(id, 'warn', asks.join('; '), details);
+  if (asks.length > 0) {
+    // One state per ask, so agreeing to one never covers another that turns up later (#2130).
+    const states = asks.map((ask) => ask.id);
+    return check(id, 'warn', asks.map((ask) => ask.text).join('; '), { ...details, states });
+  }
   return check(id, 'pass', `${repo}: AI policy ${policy.aiPolicy}, PR gate ${policy.prGate}`, details);
 }
 
@@ -647,26 +756,34 @@ export function checkCommitRules(facts: PreflightFacts): PreflightCheck {
   if (branchCommits === null) {
     return check(id, 'skipped', 'the branch point is unknown (target branch not fetched); run again with --fetch');
   }
+  const unchecked: Problem[] =
+    facts.uncheckedCommits > 0
+      ? [
+          {
+            state: 'partial',
+            text: `${facts.uncheckedCommits} older commit(s) on this branch were not checked against ${rules.join(', ')} (too many commits)`,
+          },
+        ]
+      : [];
   const broken = branchCommits.flatMap((message) =>
     rules
       .filter((rule) => COMMIT_RULE_BROKEN[rule](message))
       .map((rule) => `${rule}: ${quote(message.split('\n', 1)[0])}`),
   );
   if (broken.length === 0) {
+    if (unchecked.length > 0) return warnFor(id, unchecked, { rules });
     return check(id, 'pass', `${branchCommits.length} commit(s) follow ${rules.join(', ')}`, { rules });
   }
   const unreviewed = policy.reviewedByUser
     ? ''
     : ` (rules read from the repo docs, not reviewed: record them with policy set --repo ${repo} --ai-policy <value> --commit-rules <ids> if misread)`;
-  return check(
-    id,
-    policy.reviewedByUser ? 'fail' : 'warn',
-    `${broken.length} commit rule violation(s): reword those commits${unreviewed}`,
-    {
-      rules,
-      violations: wrapUntrustedContent(broken.slice(0, MAX_LISTED_VIOLATIONS).join('\n'), 'commit-subjects'),
-    },
-  );
+  const violated = `${broken.length} commit rule violation(s): reword those commits${unreviewed}`;
+  const brokenRules = rules.filter((rule) => branchCommits.some((message) => COMMIT_RULE_BROKEN[rule](message)));
+  return check(id, policy.reviewedByUser ? 'fail' : 'warn', [violated, ...unchecked.map((p) => p.text)].join('; '), {
+    rules,
+    violations: wrapUntrustedContent(broken.slice(0, MAX_LISTED_VIOLATIONS).join('\n'), 'commit-subjects'),
+    states: [...brokenRules, ...unchecked.map((p) => p.state)],
+  });
 }
 
 /**
@@ -828,7 +945,7 @@ function emptyLabelLines(lines: readonly string[], dropped: readonly boolean[]):
 }
 
 /** A ticked task item, at any blockquote depth (`> > - [x] ...`). */
-const TICKED_TASK = /^(?:>\s*)*(?:[-*+]|\d{1,9}[.)])\s+\[x\]\s+(\S.*)$/i;
+export const TICKED_TASK = /^(?:>\s*)*(?:[-*+]|\d{1,9}[.)])\s+\[x\]\s+(\S.*)$/i;
 const LIST_ITEM = /^(?:>\s*)*(?:[-*+]|\d{1,9}[.)])\s/;
 /** "I tested", "I Have Read": the pronoun and a word after it, so "I/O" and "Part I" are not first person. */
 const ATTESTATION_FIRST_PERSON = /\bI(?:'m|'ve|’m|’ve)?\s+[A-Za-z]/;
@@ -992,7 +1109,25 @@ export function preflightVerdict(checks: readonly PreflightCheck[]): PreflightVe
   return checks.some((c) => c.status === 'warn') ? 'warn' : 'pass';
 }
 
+/** The one check whose `fail` the user may accept: they checked the competing work and chose to open anyway. */
+export const ACCEPTABLE_FAIL = 'competing-work';
+
+/**
+ * `result` with its {@link PreflightCheck.acceptKeys} when the user may accept it: any warn, and an
+ * {@link ACCEPTABLE_FAIL} fail. The state is each of `details.states`, else the competing-work verdict
+ * (`own-open-pr`, `at-risk`, `taken`, `closed`), else the status: right only for a check with a single
+ * thing to warn about (`working-tree`). A check that can warn for several reasons must set `details.states`.
+ */
+function withAcceptKeys(result: PreflightCheck): PreflightCheck {
+  const isAcceptable = result.status === 'warn' || (result.status === 'fail' && result.id === ACCEPTABLE_FAIL);
+  if (!isAcceptable) return result;
+  const { states, verdict } = result.details ?? {};
+  const single = typeof verdict === 'string' ? verdict : result.status;
+  const all = Array.isArray(states) ? states.map(String) : [single];
+  return { ...result, acceptKeys: all.map((state) => `${result.id}:${state}`) };
+}
+
 export function runPreflightChecks(facts: PreflightFacts): { verdict: PreflightVerdict; checks: PreflightCheck[] } {
-  const checks = PREFLIGHT_CHECKS.map((run) => run(facts));
+  const checks = PREFLIGHT_CHECKS.map((run) => withAcceptKeys(run(facts)));
   return { verdict: preflightVerdict(checks), checks };
 }

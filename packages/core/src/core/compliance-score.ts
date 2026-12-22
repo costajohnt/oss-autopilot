@@ -83,6 +83,11 @@ export interface LinkedIssueInfo {
    * Used to distinguish "recently closed, may still apply" from "long
    * stale, almost certainly the wrong reference." */
   closedDaysAgo?: number;
+  /**
+   * True when no closing keyword claims the issue ("Follow-up to <merged PR>",
+   * "See #12"). Being closed says nothing against such a reference (#2167).
+   */
+  mentionOnly?: boolean;
 }
 
 /**
@@ -105,6 +110,12 @@ export interface RepoContext {
    * regex-only behavior.
    */
   linkedIssues?: LinkedIssueInfo[];
+  /**
+   * Titles of the repo's recently merged PRs, bots left out (#2195). A repo
+   * that mostly does not use conventional titles does not ask for one. Absent,
+   * or too few to tell, keeps the conventional-title rule.
+   */
+  recentTitles?: string[];
 }
 
 /**
@@ -133,7 +144,7 @@ const STATUS_TO_FRACTION: Record<ComplianceCheckStatus, number> = {
 // (#1252). Re-exported so existing consumers of compliance-score
 // (tests, agent prompts) keep working without touching their imports.
 import { TITLE_LENGTH_BUDGET, FOCUSED_CHANGES_THRESHOLDS } from './pr-quality-rubric.js';
-import { findClosingRefs } from './urls.js';
+import { findClosingRefs, prBodyText } from './urls.js';
 
 /** Title byte budget — Conventional Commits style fits comfortably under 72. */
 export { TITLE_LENGTH_BUDGET } from './pr-quality-rubric.js';
@@ -149,18 +160,37 @@ export const RATING_CUTOFFS = {
 } as const;
 
 /**
- * Detect a referencing keyword in the PR body. Closing keywords (GitHub's
- * close, closes, closed, fix, fixes, fixed, resolve, resolves, resolved) are
- * {@link findClosingRefs}.
+ * A bare `#N` anywhere in the title or body (#2195). Not an HTML entity
+ * (`&#123;`), a path or a word (`C#5`), nor a zero-led colour (`#000000`).
+ * Closing keywords (GitHub's close, closes, closed, fix, fixes, fixed,
+ * resolve, resolves, resolved) are {@link findClosingRefs}.
  */
-const REFERENCE_KEYWORDS = /\b(?:relates?\s+to|see|refs?|references?)\s+#\d+/i;
+const BARE_REF = /(?<![\w/&.-])#[1-9]\d*\b/;
 const ISSUE_URL = /https?:\/\/github\.com\/[^/]+\/[^/]+\/issues\/\d+/i;
+
+/** A Jira / Linear / YouTrack issue link in the body (#2195). */
+const TRACKER_URL = /https?:\/\/[^\s<>()]{1,300}\/(?:browse|issue)\/[A-Z][A-Z0-9]+-\d+\b/;
+/** An external tracker's issue ID, `SPARK-1234`; the group is its project. */
+const TRACKER_ID = /(?<![\w-])([A-Z][A-Z0-9]+)-\d+\b(?!-\d)/g;
+/** Standards and encodings written like one (`UTF-8`). */
+const NOT_TRACKERS = new Set(
+  'UTF UCS SHA MD AES RSA ISO IEC IEEE CVE CWE RFC PEP EIP ES HTTP TLS SSL IPV CP BASE X86 ARM WIN GPT COVID'.split(
+    ' ',
+  ),
+);
+
+/** The tracker project a title names, if any. */
+function trackerProject(title: string): string | undefined {
+  return Array.from(title.matchAll(TRACKER_ID), (m) => m[1]).find((project) => !NOT_TRACKERS.has(project));
+}
+
+const isClosedMention = (li: LinkedIssueInfo): boolean => li.mentionOnly === true && li.state === 'closed';
 
 /**
  * If verified linked-issue state is available, derive a status from
  * the worst single reference (#1246 Improvement B). Returns `null` when
- * no validation data is supplied — the caller falls back to the
- * regex-only result.
+ * no validation data is supplied, or only mentions of closed issues and
+ * merged PRs (#2167) — the caller falls back to the regex-only result.
  *
  * Failure modes the precedence ranks (worst first):
  *   1. `not_found` — referenced issue doesn't exist (typo, wrong repo)
@@ -169,7 +199,8 @@ const ISSUE_URL = /https?:\/\/github\.com\/[^/]+\/[^/]+\/issues\/\d+/i;
  *   4. `open` cross-repo — caller should sanity-check the link applies
  *   5. `open` same-repo — canonical pass.
  */
-function evaluateLinkedIssues(weight: number, linkedIssues: LinkedIssueInfo[]): ComplianceCheckResult | null {
+function evaluateLinkedIssues(weight: number, allLinked: LinkedIssueInfo[]): ComplianceCheckResult | null {
+  const linkedIssues = allLinked.filter((li) => !isClosedMention(li));
   if (linkedIssues.length === 0) return null;
   const notFound = linkedIssues.find((li) => li.state === 'not_found');
   if (notFound) {
@@ -235,16 +266,25 @@ function evaluateLinkedIssues(weight: number, linkedIssues: LinkedIssueInfo[]): 
 
 function checkIssueReference(meta: PRMetadata, repoContext?: RepoContext): ComplianceCheckResult {
   const weight = WEIGHTS.issueReference;
-  // A closing keyword in a code span or HTML comment (a template example) links nothing on GitHub.
+  // A reference in code or an HTML comment (a template example) links nothing on GitHub.
+  const text = prBodyText(meta.body);
   const hasClosing = findClosingRefs(meta.body, { markdown: true }).length > 0;
+  // An ID in the title is sure only when another recent title names the same
+  // project: `JDK-21` in "Add JDK-21 support" is a version.
+  const project = trackerProject(meta.title);
+  const isRepoProject = repoContext?.recentTitles?.some((title) => trackerProject(title) === project) ?? false;
+  const hasTrackerRef = TRACKER_URL.test(text) || (project !== undefined && isRepoProject);
   // The parser's `linkedIssues` already captures cross-repo (`owner/repo#N`)
   // and direct-URL references that the same-repo regex misses. Treat any
   // parsed reference as "a reference exists" so cross-repo links don't
   // collapse to a fail just because they didn't match the bare-ref regex.
   const hasReference =
     hasClosing ||
-    REFERENCE_KEYWORDS.test(meta.body) ||
-    ISSUE_URL.test(meta.body) ||
+    hasTrackerRef ||
+    project !== undefined ||
+    BARE_REF.test(meta.title) ||
+    BARE_REF.test(text) ||
+    ISSUE_URL.test(text) ||
     (repoContext?.linkedIssues?.length ?? 0) > 0;
   if (!hasReference) {
     return { status: 'fail', weight, detail: 'no issue reference' };
@@ -256,6 +296,10 @@ function checkIssueReference(meta: PRMetadata, repoContext?: RepoContext): Compl
   if (verified) return verified;
   if (hasClosing) {
     return { status: 'pass', weight, detail: 'closing keyword present' };
+  }
+  // GitHub cannot close an issue that lives in another tracker, so its ID is all there is to ask for.
+  if (hasTrackerRef) {
+    return { weight, status: 'pass', detail: 'issue tracker reference present' };
   }
   return {
     status: 'warn',
@@ -436,7 +480,16 @@ function isVagueTitle(title: string): boolean {
   return false;
 }
 
-function checkTitle(meta: PRMetadata): ComplianceCheckResult {
+/** Fewer merged titles than this say nothing about the repo's style. */
+const MIN_TITLE_SAMPLE = 5;
+
+/** True when at least half of the repo's recent titles are conventional, or there are too few to tell (#2195). */
+function hasConventionalTitles(recentTitles: string[] = []): boolean {
+  if (recentTitles.length < MIN_TITLE_SAMPLE) return true;
+  return recentTitles.filter((t) => CONVENTIONAL_TITLE.test(t)).length * 2 >= recentTitles.length;
+}
+
+function checkTitle(meta: PRMetadata, repoContext?: RepoContext): ComplianceCheckResult {
   const weight = WEIGHTS.title;
   const len = meta.title.length;
   if (isVagueTitle(meta.title)) {
@@ -447,6 +500,9 @@ function checkTitle(meta: PRMetadata): ComplianceCheckResult {
   }
   if (CONVENTIONAL_TITLE.test(meta.title)) {
     return { status: 'pass', weight, detail: 'descriptive, conventional, within budget' };
+  }
+  if (!hasConventionalTitles(repoContext?.recentTitles)) {
+    return { weight, status: 'pass', detail: 'descriptive, within budget; the repo does not use conventional titles' };
   }
   return { status: 'warn', weight, detail: 'descriptive but not conventional commit format' };
 }
@@ -483,7 +539,7 @@ export function computeComplianceScore(meta: PRMetadata, repoContext?: RepoConte
     description: checkDescription(meta),
     focusedChanges: checkFocusedChanges(meta),
     tests: checkTests(meta, repoContext),
-    title: checkTitle(meta),
+    title: checkTitle(meta, repoContext),
     branch: checkBranch(meta),
   };
   const weighted = Object.values(checks).reduce(

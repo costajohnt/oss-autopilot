@@ -83,21 +83,32 @@ const MAINTAINER_ACTION_REASONS: ReadonlySet<string> = new Set<ActionReason>(['n
  * in. Without a shelve record (shelved before `config.shelvedPRInfo` existed)
  * or a known maintainer-activity time, needing addressing alone unshelves it.
  *
+ * An unanswered comment counts as maintainer activity too (#2134):
+ * `lastMaintainerActivityAt` leaves out issue comments from a CONTRIBUTOR,
+ * which is how GitHub reports a maintainer whose membership is private, while
+ * `lastMaintainerComment` (what raises needs_response) includes them.
+ *
  * @param shelvedPRInfo - `config.shelvedPRInfo`, keyed by `issueRefKey`
  */
 export function shouldAutoUnshelve(
-  pr: Pick<FetchedPR, 'url' | 'status' | 'actionReason' | 'actionReasons' | 'lastMaintainerActivityAt'>,
+  pr: Pick<
+    FetchedPR,
+    'url' | 'status' | 'actionReason' | 'actionReasons' | 'lastMaintainerActivityAt' | 'lastMaintainerComment'
+  >,
   shelvedPRInfo: AgentState['config']['shelvedPRInfo'] | undefined,
 ): boolean {
   if (!CRITICAL_STATUSES.has(pr.status)) return false;
   const info = shelvedPRInfo?.[issueRefKey(pr.url) ?? pr.url];
-  if (!info || !pr.lastMaintainerActivityAt) return true;
+  if (!info) return true;
   const known = info.reasons;
   const isNew = (reason: string): boolean => !MAINTAINER_ACTION_REASONS.has(reason) && !known?.includes(reason);
   if (known && shelveReasonsOf(pr).some((reason) => isNew(reason))) return true;
-  const activityMs = Date.parse(pr.lastMaintainerActivityAt);
+  const activityMs = Math.max(
+    Date.parse(pr.lastMaintainerActivityAt ?? ''),
+    pr.lastMaintainerComment ? Date.parse(pr.lastMaintainerComment.createdAt) : -Infinity,
+  );
   const shelvedMs = Date.parse(info.at);
-  // An unparseable date resurfaces the PR instead of hiding it.
+  // A missing or unparseable date (NaN) resurfaces the PR instead of hiding it.
   return Number.isNaN(activityMs) || Number.isNaN(shelvedMs) || activityMs > shelvedMs;
 }
 

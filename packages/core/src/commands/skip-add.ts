@@ -4,12 +4,7 @@ import { loadSkippedIssues } from './skip-file-parser.js';
 import { getStateManager } from '../core/index.js';
 import { getMachinePath } from '../core/local-config.js';
 import { ValidationError } from '../core/errors.js';
-
-// Keep in sync with GITHUB_URL_RE in skip-file-parser.ts. Captures are kept
-// (despite being unused here) so the regex stays byte-identical to the parser
-// version where the captures are needed.
-// eslint-disable-next-line regexp/no-unused-capturing-group
-const GITHUB_URL_RE = /^https:\/\/github\.com\/([^/]+\/[^/]+)\/(?:issues|pull)\/(\d+)(?:[#/?].*)?$/;
+import { canonicalGitHubUrl } from '../core/urls.js';
 
 const FILE_HEADER = '# Skipped Issues — permanent\n# Format: YYYY-MM-DD URL\n\n';
 
@@ -35,11 +30,13 @@ function formatUtcDate(d: Date): string {
 }
 
 /**
- * Append an issue URL to the skipped-issues file.
+ * Append an issue URL to the skipped-issues file, in its canonical form (no
+ * query, fragment or trailing path, #2184).
  *
  * Creates the file with the standard header if it doesn't exist. If the URL
  * is already present (per the skip-file-parser's view of the file), this is
- * a no-op and returns `alreadyPresent: true`.
+ * a no-op and returns `alreadyPresent: true`. An entry in another letter case
+ * does not count: scout filters by exact URL, so that one may have no effect.
  *
  * @throws when no path can be resolved or the URL isn't a GitHub issue/PR URL.
  */
@@ -52,16 +49,17 @@ export function runSkipAdd(options: SkipAddOptions): SkipAddOutput {
     );
   }
 
-  if (!GITHUB_URL_RE.test(options.issueUrl)) {
+  const url = canonicalGitHubUrl(options.issueUrl);
+  if (!url) {
     throw new ValidationError(`Invalid GitHub issue or PR URL: ${options.issueUrl}`);
   }
 
   const existing = loadSkippedIssues(skipFilePath);
-  if (existing.some((entry) => entry.url === options.issueUrl)) {
+  if (existing.some((entry) => entry.url === url)) {
     return {
+      url,
       added: false,
       alreadyPresent: true,
-      url: options.issueUrl,
       path: skipFilePath,
     };
   }
@@ -80,13 +78,16 @@ export function runSkipAdd(options: SkipAddOptions): SkipAddOutput {
   }
 
   const date = formatUtcDate(options.now ?? new Date());
-  fs.appendFileSync(skipFilePath, `${date} ${options.issueUrl}\n`);
+  // A hand-edited file may lack the final newline: without one, the new entry
+  // would run into the last line and spoil both.
+  const separator = /[^\n]$/.test(fs.readFileSync(skipFilePath, 'utf8')) ? '\n' : '';
+  fs.appendFileSync(skipFilePath, `${separator}${date} ${url}\n`);
 
   return {
     added: true,
     alreadyPresent: false,
-    url: options.issueUrl,
     path: skipFilePath,
+    url,
     date,
   };
 }

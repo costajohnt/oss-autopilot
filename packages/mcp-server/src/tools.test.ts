@@ -203,11 +203,15 @@ describe('MCP tool registrations', () => {
       expect(required ?? []).toEqual([]);
     });
 
-    it('search has optional maxResults', () => {
+    it('search has optional maxResults and full (#2147)', () => {
       const tool = tools.find((t) => t.name === 'search')!;
       const schema = tool.inputSchema as { required?: string[]; properties?: Record<string, unknown> };
-      expect(schema.required ?? []).not.toContain('maxResults');
+      expect(schema.required ?? []).toEqual([]);
       expect(schema.properties).toHaveProperty('maxResults');
+      // The CLI's --full, which /oss-search depends on; without it an agent
+      // told to prefer MCP tools gets one rotated strategy per call.
+      expect(schema.properties).toHaveProperty('full');
+      expect((schema.properties!.full as { type: string }).type).toBe('boolean');
     });
 
     it('vet requires issueUrl', () => {

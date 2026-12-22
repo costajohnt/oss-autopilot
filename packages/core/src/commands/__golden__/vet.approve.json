@@ -41,5 +41,13 @@
   "grade": {
     "score": 7,
     "reason": "4-day avg response"
+  },
+  "verification": {
+    "verdict": "available",
+    "verdictReason": "open, unassigned, no claiming PRs",
+    "state": "open",
+    "stateReason": null,
+    "assignees": [],
+    "linkedPRs": []
   }
 }

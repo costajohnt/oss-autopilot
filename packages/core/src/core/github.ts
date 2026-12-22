@@ -5,9 +5,55 @@
 import { Octokit } from '@octokit/rest';
 import { throttling } from '@octokit/plugin-throttling';
 import { retry } from '@octokit/plugin-retry';
+import { isGraphqlRateLimited, isRateLimitError } from './errors.js';
 import { warn } from './logger.js';
 
 const MODULE = 'github';
+
+/**
+ * Longest wait for a rate limit to clear, in seconds. Past it the request
+ * fails at once, so a command shows partial results and the reset time
+ * instead of sitting silent for up to an hour (#2180).
+ */
+export const MAX_RATE_LIMIT_WAIT_SECONDS = 60;
+
+/** The parts of a failed request the rate-limit plugin reads and completes. */
+interface FailedRequest extends Error {
+  status?: number;
+  response?: { headers?: Record<string, string | number | undefined>; data?: unknown };
+  resetAt?: string;
+}
+
+/** When a rate-limited request may be retried, from its response headers; undefined when they do not say. */
+function rateLimitResetAt({ response }: FailedRequest): Date | undefined {
+  const headers = response?.headers ?? {};
+  const retryAfter = Number(headers['retry-after']);
+  if (retryAfter > 0) return new Date(Date.now() + retryAfter * 1000);
+  // Meaningful only once the quota is spent: a secondary limit reports the primary quota's reset here.
+  const reset = Number(headers['x-ratelimit-reset']);
+  return Number(headers['x-ratelimit-remaining']) === 0 && reset > 0 ? new Date(reset * 1000) : undefined;
+}
+
+/**
+ * Octokit plugin: a rate-limit error that reaches the caller says when the
+ * limit resets, in its message and as `resetAt` (ISO), and keeps the status
+ * and message `isRateLimitError` recognises. GraphQL reports a spent quota as
+ * HTTP 200, and the throttling plugin turns that into an error without a
+ * status, which the existing handling would not recognise: it gets 429.
+ */
+function rateLimitErrors(octokit: Pick<Octokit, 'hook'>): Record<string, never> {
+  octokit.hook.error('request', (error) => {
+    const failed = error as FailedRequest;
+    if (failed.status === undefined && isGraphqlRateLimited(failed.response?.data)) failed.status = 429;
+    const resetAt = isRateLimitError(failed) ? rateLimitResetAt(failed) : undefined;
+    if (resetAt) {
+      failed.resetAt = resetAt.toISOString();
+      failed.message = `${failed.message} (GitHub rate limit resets at ${failed.resetAt})`;
+    }
+    throw failed;
+  });
+  return {};
+}
 
 /** The request options {@link isSafeToRepeat} reads; `url` is the route template or a full URL. */
 interface RequestShape {
@@ -45,7 +91,8 @@ function retryOnlyRepeatable(octokit: Pick<Octokit, 'hook'>): void {
 // Plugin order matches octokit.js's own composition (retry, then throttling):
 // throttling must be the outermost layer so its Bottleneck-based queueing sees
 // rate-limit errors first, before plugin-retry's own request-level retries.
-const ThrottledOctokit = Octokit.plugin(retry, throttling, retryOnlyRepeatable);
+// rateLimitErrors goes last, outside all of them, to see only what they gave up on.
+const ThrottledOctokit = Octokit.plugin(retry, throttling, retryOnlyRepeatable, rateLimitErrors);
 
 /** Rate limit info returned by {@link checkRateLimit}. */
 export interface RateLimitInfo {
@@ -65,44 +112,31 @@ function formatResetTime(date: Date): string {
   return date.toLocaleTimeString('en-US', { hour12: false });
 }
 
+/** A throttle callback that retries up to `maxRetries` times, and only a wait within {@link MAX_RATE_LIMIT_WAIT_SECONDS}. */
+function rateLimitCallback(label: string, maxRetries: number) {
+  return (retryAfter: number, options: unknown, _octokit: unknown, retryCount: number): boolean => {
+    const opts = options as { method: string; url: string };
+    const resetTime = formatResetTime(new Date(Date.now() + retryAfter * 1000));
+    if (retryCount < maxRetries && retryAfter <= MAX_RATE_LIMIT_WAIT_SECONDS) {
+      warn(
+        MODULE,
+        `${label} hit (retry ${retryCount + 1}/${maxRetries}, waiting ${retryAfter}s, resets at ${resetTime}) — ${opts.method} ${opts.url}`,
+      );
+      return true;
+    }
+    warn(MODULE, `${label} exceeded, not retrying — ${opts.method} ${opts.url} (resets at ${resetTime})`);
+    return false;
+  };
+}
+
 /**
  * Throttle callbacks used by the Octokit client. Exported for testability.
  * @returns Rate limit and secondary rate limit handler callbacks
  */
 export function getRateLimitCallbacks() {
   return {
-    onRateLimit: (retryAfter: number, options: unknown, _octokit: unknown, retryCount: number): boolean => {
-      const opts = options as { method: string; url: string };
-      const resetAt = new Date(Date.now() + retryAfter * 1000);
-      if (retryCount < 2) {
-        warn(
-          MODULE,
-          `Rate limit hit (retry ${retryCount + 1}/2, waiting ${retryAfter}s, resets at ${formatResetTime(resetAt)}) — ${opts.method} ${opts.url}`,
-        );
-        return true;
-      }
-      warn(
-        MODULE,
-        `Rate limit exceeded, not retrying — ${opts.method} ${opts.url} (resets at ${formatResetTime(resetAt)})`,
-      );
-      return false;
-    },
-    onSecondaryRateLimit: (retryAfter: number, options: unknown, _octokit: unknown, retryCount: number): boolean => {
-      const opts = options as { method: string; url: string };
-      const resetAt = new Date(Date.now() + retryAfter * 1000);
-      if (retryCount < 3) {
-        warn(
-          MODULE,
-          `Secondary rate limit hit (retry ${retryCount + 1}/3, waiting ${retryAfter}s, resets at ${formatResetTime(resetAt)}) — ${opts.method} ${opts.url}`,
-        );
-        return true;
-      }
-      warn(
-        MODULE,
-        `Secondary rate limit exceeded, not retrying — ${opts.method} ${opts.url} (resets at ${formatResetTime(resetAt)})`,
-      );
-      return false;
-    },
+    onRateLimit: rateLimitCallback('Rate limit', 2),
+    onSecondaryRateLimit: rateLimitCallback('Secondary rate limit', 3),
   };
 }
 
@@ -111,8 +145,10 @@ export function getRateLimitCallbacks() {
  * Returns a cached instance if the token matches, otherwise creates a new one.
  *
  * The client retries on primary rate limits (up to 2 retries) and
- * secondary rate limits (up to 3 retries), and separately retries
- * transient 5xx/network errors (up to 3 retries) via `@octokit/plugin-retry`,
+ * secondary rate limits (up to 3 retries) when the wait is at most
+ * {@link MAX_RATE_LIMIT_WAIT_SECONDS}; a longer one fails at once with an
+ * error that names the reset time. It separately retries transient
+ * 5xx/network errors (up to 3 retries) via `@octokit/plugin-retry`,
  * except for writes a repeat would duplicate (POST, most PATCH): a caller
  * whose write fails that way must look for the result before sending it again.
  *

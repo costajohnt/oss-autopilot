@@ -11,15 +11,23 @@ import {
   getStateManager,
   splitRepo,
   fenceFetchedPR,
-  fenceFetchedPRTitles,
+  fenceTitlesDeep,
   NewerStateVersionError,
 } from '@oss-autopilot/core';
 import { ensureGistInit, reloadExternalState } from './tools.js';
 
-/** Build a standard MCP resource response with a single JSON content entry. */
+/**
+ * Build a standard MCP resource response with a single JSON content entry.
+ *
+ * Every JSON resource payload goes through here, and this is where titles,
+ * branch-ref names and issue labels written by strangers get their
+ * `<github-content>` fence (#2144): the same `fenceTitlesDeep` walk that
+ * `wrapTool` runs on every tool result (#1931), so a resource cannot miss it
+ * by forgetting a per-field helper (the shelved-PRs resource did).
+ */
 function resourceContent(uri: URL, data: unknown) {
   return {
-    contents: [{ uri: uri.href, mimeType: 'application/json', text: JSON.stringify(data, null, 2) }],
+    contents: [{ uri: uri.href, mimeType: 'application/json', text: JSON.stringify(fenceTitlesDeep(data), null, 2) }],
   };
 }
 
@@ -82,6 +90,8 @@ async function resourceGistInit(): Promise<void> {
  *   - oss://prs      — Active (open) PRs from last daily digest
  *   - oss://prs/shelved — Shelved PRs from last daily digest
  *
+ * Every JSON payload is fenced by `resourceContent` (#2144); see there.
+ *
  * Dynamic resource templates:
  *   - oss://pr/{owner}/{repo}/{number} — Detail for a specific PR
  */
@@ -124,13 +134,11 @@ export function registerResources(server: McpServer): void {
     },
     // lastMaintainerComment.body is attacker-controllable; fence it at this
     // agent-facing boundary (#1420) — the persisted digest keeps raw bodies.
-    // Titles and branch-ref names are fenced too (#1455): the MCP host LLM
-    // never sees the agents' injection-awareness blocks that cover the raw
-    // titles in the CLI --json envelope.
+    // Titles and branch-ref names are fenced by `resourceContent` (#1455,
+    // #2144): the MCP host LLM never sees the agents' injection-awareness
+    // blocks that cover the raw titles in the CLI --json envelope.
     // eslint-disable-next-line @typescript-eslint/require-await -- async keeps the Promise-returning contract callers rely on; the body has no await yet
-    wrapResource(async () =>
-      (getStateManager().getState().lastDigest?.openPRs ?? []).map((pr) => fenceFetchedPRTitles(fenceFetchedPR(pr))),
-    ),
+    wrapResource(async () => (getStateManager().getState().lastDigest?.openPRs ?? []).map((pr) => fenceFetchedPR(pr))),
   );
 
   // 4. shelved-prs — Shelved PRs from the last daily digest
@@ -163,7 +171,7 @@ export function registerResources(server: McpServer): void {
                 name: `${pr.repo}#${pr.number}`,
                 // The listing description reaches the host LLM as metadata —
                 // same untrusted-title surface as the resource body (#1455).
-                description: fenceFetchedPRTitles(pr).title,
+                description: fenceTitlesDeep(pr).title,
                 mimeType: 'application/json' as const,
               };
             }),
@@ -199,8 +207,8 @@ export function registerResources(server: McpServer): void {
         if (!pr) {
           throw new Error(`PR ${fullRepo}#${prNumber} not found in last daily digest`);
         }
-        // Same fencing as oss://prs (#1420), including title/refs (#1455).
-        return resourceContent(uri, fenceFetchedPRTitles(fenceFetchedPR(pr)));
+        // Same fencing as oss://prs (#1420); title/refs via resourceContent (#1455).
+        return resourceContent(uri, fenceFetchedPR(pr));
       } catch (e) {
         console.error('[MCP] PR detail error:', e);
         throw e;

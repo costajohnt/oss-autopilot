@@ -43,6 +43,7 @@ import {
 } from '../core/types.js';
 import type { DailyWarning, ParseIssueListOutput } from '../formatters/json.js';
 import {
+  confirmRepoTransfers,
   evictNeverTrackedRepos,
   fetchClosedLedgerGap,
   fetchMergedLedgerGap,
@@ -164,7 +165,17 @@ function isShelvedForDisplay(pr: ShelvePartitionPR, config: ShelveConfig): boole
 }
 
 type ShelvePartitionPR = Pick<FetchedPR, 'url'> &
-  Partial<Pick<FetchedPR, 'stalenessTier' | 'status' | 'actionReason' | 'actionReasons' | 'lastMaintainerActivityAt'>>;
+  Partial<
+    Pick<
+      FetchedPR,
+      | 'stalenessTier'
+      | 'status'
+      | 'actionReason'
+      | 'actionReasons'
+      | 'lastMaintainerActivityAt'
+      | 'lastMaintainerComment'
+    >
+  >;
 type ShelveConfig = Pick<AgentState['config'], 'shelvedPRUrls' | 'shelvedPRInfo'>;
 
 /**
@@ -462,7 +473,10 @@ export async function fetchDashboardData(token: string): Promise<DashboardFetchR
   }
 
   if (failures.length > 0) {
-    warn(MODULE, `${failures.length} PR fetch(es) failed`);
+    // The cause goes on the banner too: for a used-up quota it says when to try again (#2180).
+    const message = `${failures.length} open PR(s) could not be checked and are missing: ${failures[0].error}`;
+    partialFailures.push(message);
+    warn(MODULE, message);
   }
 
   // Surface search-API truncation warnings (#1057 M25) into the dashboard's
@@ -476,6 +490,11 @@ export async function fetchDashboardData(token: string): Promise<DashboardFetchR
   }
   // Same for a recent-list truncation (#1928): the short label here, the full sentence already logged.
   partialFailures.push(...recentListTruncations.map((truncation) => truncation.label));
+
+  const searchedPRs = [...mergedResult.searchedPRs, ...closedResult.searchedPRs];
+  const renameWarnings: DailyWarning[] = [];
+  const transfers = await confirmRepoTransfers(octokit, stateManager, searchedPRs, renameWarnings, gapOptions);
+  if (renameWarnings.length > 0) partialFailures.push('check renamed repos');
 
   // Wrap all state mutations in a batch for a single disk write.
   // try-catch: save errors should not crash the dashboard data fetch.
@@ -497,7 +516,7 @@ export async function fetchDashboardData(token: string): Promise<DashboardFetchR
       // the daily run only: it is the one that reads repository visibility.
       // Separate guards, so one failing does not skip the other.
       try {
-        syncLedgersWithGitHub(stateManager, [...mergedResult.searchedPRs, ...closedResult.searchedPRs], prs);
+        syncLedgersWithGitHub(stateManager, transfers, prs);
       } catch (error) {
         partialFailures.push('clean up PR ledgers');
         warn(MODULE, `Failed to clean up PR ledgers: ${errorMessage(error)}`);

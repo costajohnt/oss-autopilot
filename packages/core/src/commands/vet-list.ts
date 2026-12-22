@@ -23,7 +23,13 @@ import { computeSuccessGrade, gradeFromCandidate, reconcileRecommendation } from
 import { repoCapField } from '../core/repo-cap.js';
 import { ValidationError } from '../core/errors.js';
 import { storedPolicy, type RepoPolicy } from '../core/repo-policy.js';
-import { policyFields, publicVettingResult, vetPolicy } from './vet.js';
+import {
+  policyFields,
+  publicVettingResult,
+  toVerificationSummary,
+  unverifiedRecommendation,
+  vetPolicy,
+} from './vet.js';
 import { recordVetPolicies } from './policy.js';
 import {
   getStateManager,
@@ -112,33 +118,35 @@ export function extractSkipReason(candidate: unknown): ScoutSkipReason | undefin
 }
 
 /**
+ * Status for the free-text reasons scout 1.14 emits (#2141), or null when none
+ * of them decides it. The whole table is pinned in
+ * `vet-list.scout-reasons.test.ts`.
+ */
+function statusFromReasonText(vetResult: VetOutput): VetListItemStatus | null {
+  const hasReason = (pattern: RegExp): boolean => vetResult.reasonsToSkip.some((reason) => pattern.test(reason));
+
+  // The issue itself, not "Linked PR closed without merge".
+  if (hasReason(/^issue .*\bclosed\b/i)) return 'closed';
+  if (hasReason(/already have a pr\b/i)) return 'own_open_pr';
+  if (hasReason(/claimed|assigned/i)) return 'claimed';
+  if (hasReason(/existing pr|linked pr|pull request/i)) return mapSkipReasonToStatus('has_linked_pr', vetResult);
+  // "Open PR #N mentions this issue": verify calls the same case at-risk.
+  if (hasReason(/^open pr .* mentions this issue/i)) return 'at_risk';
+  return null;
+}
+
+/**
  * Determine the list status from vetting results.
  *
  * Prefers scout's structured `skipReason` enum when present; falls back to
- * substring matching on the free-text `reasonsToSkip` for the transition
- * period before scout emits the enum. See #1043.
+ * matching the free-text `reasonsToSkip` for the transition period before
+ * scout emits the enum. See #1043.
  */
 export function classifyListStatus(vetResult: VetOutput, skipReason?: ScoutSkipReason): VetListItemStatus {
-  if (skipReason) {
-    const fromEnum = mapSkipReasonToStatus(skipReason, vetResult);
-    if (fromEnum) return fromEnum;
-    // skipReason was set but maps to 'other' / low-score / policy — let the
-    // recommendation-based branches below decide final status.
-  } else {
-    const skipReasons = vetResult.reasonsToSkip.map((r) => r.toLowerCase());
-
-    if (skipReasons.some((r) => r.includes('closed'))) return 'closed';
-    if (skipReasons.some((r) => r.includes('claimed') || r.includes('assigned'))) return 'claimed';
-    if (skipReasons.some((r) => r.includes('existing pr') || r.includes('linked pr') || r.includes('pull request'))) {
-      // Same revive-opportunity branch as the enum path above — when scout
-      // hasn't yet emitted skipReason but we can see a stalled open PR on
-      // the candidate, prefer the dedicated status (#97 / scout 0.9.0).
-      if (vetResult.linkedPR?.state === 'open' && vetResult.linkedPR.isStalled) {
-        return 'has_stalled_pr';
-      }
-      return 'has_pr';
-    }
-  }
+  // Null (an 'other' / low-score / policy enum, or no telling text) leaves
+  // the recommendation-based branches below to decide.
+  const fromReason = skipReason ? mapSkipReasonToStatus(skipReason, vetResult) : statusFromReasonText(vetResult);
+  if (fromReason) return fromReason;
 
   if (vetResult.recommendation === 'approve' || vetResult.recommendation === 'needs_review') {
     return 'still_available';
@@ -173,19 +181,6 @@ export function listStatusFromVerdict(verdict: IssueAvailabilityVerdict): VetLis
       return 'still_available';
     }
   }
-}
-
-/** The per-row `verification` sub-object: the authoritative facts behind the
- * status, projected from the full {@link IssueVerification}. */
-function toVerificationSummary(v: IssueVerification): NonNullable<VetListOutput['results'][number]['verification']> {
-  return {
-    verdict: v.verdict,
-    verdictReason: v.verdictReason,
-    state: v.state,
-    stateReason: v.stateReason,
-    assignees: v.assignees,
-    linkedPRs: v.linkedPRs,
-  };
 }
 
 /** Minimal VetOutput for a ruled-out issue (no scout vet was run). The
@@ -393,7 +388,8 @@ export async function runVetList(options: VetListOptions = {}): Promise<VetListO
     // was never enrolled (parse-list also accepts PR URLs, which `verify-issue`
     // can't classify). Either way `listStatus` falls back to scout's heuristic,
     // so we ALWAYS tag the row with `verifyError` — the explicit signal that the
-    // status is not authoritative and must be re-verified before acting.
+    // status is not authoritative and must be re-verified before acting, and
+    // scout's `approve` becomes `needs_review`.
     if (!verification || verification.verification === undefined) {
       const verifyError = verification?.error;
 
@@ -415,7 +411,12 @@ export async function runVetList(options: VetListOptions = {}): Promise<VetListO
       };
       try {
         const { vetResult, skipReason } = await runScoutVet(item);
-        return { ...vetResult, listStatus: classifyListStatus(vetResult, skipReason), ...verifyErrorTag };
+        return {
+          ...vetResult,
+          recommendation: unverifiedRecommendation(vetResult.recommendation),
+          listStatus: classifyListStatus(vetResult, skipReason),
+          ...verifyErrorTag,
+        };
       } catch (error) {
         return { ...errorRow(item, error), ...verifyErrorTag };
       }

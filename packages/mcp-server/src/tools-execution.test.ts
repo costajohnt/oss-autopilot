@@ -42,6 +42,7 @@ vi.mock('@oss-autopilot/core/commands', () => ({
   runPost: vi.fn(),
   runClaim: vi.fn(),
   DEFAULT_CLAIM_MESSAGE: 'default claim text',
+  planPrCreate: vi.fn(async () => ({ dir: '/work/wt', checks: [] })),
   runPrCreate: vi.fn(),
   runConfig: vi.fn(),
   runInit: vi.fn(),
@@ -89,6 +90,7 @@ vi.mock('@oss-autopilot/core', async (importOriginal) => {
       isGistMode: vi.fn().mockReturnValue(false),
       reloadIfChanged: vi.fn().mockReturnValue(false),
       refreshFromGist: vi.fn().mockResolvedValue(false),
+      getStateStaleness: vi.fn().mockReturnValue(null),
       runMutation: (fn: () => Promise<unknown>) => fn(),
     }),
     getGitHubTokenAsync: vi.fn().mockResolvedValue(null),
@@ -190,6 +192,14 @@ describe('tool execution', () => {
       await client.callTool({ name: 'search', arguments: {} });
 
       expect(mockRunSearch).toHaveBeenCalledWith({ maxResults: 15 });
+    });
+
+    it('passes full through to runSearch, as the CLI --full does (#2147)', async () => {
+      mockRunSearch.mockResolvedValueOnce({ candidates: [] });
+
+      await client.callTool({ name: 'search', arguments: { full: true } });
+
+      expect(mockRunSearch).toHaveBeenCalledWith({ maxResults: 15, full: true });
     });
 
     // Previously the handler silently clamped maxResults > 100 to the cap.
@@ -594,9 +604,9 @@ describe('every registered tool executes through wrapTool (smoke)', () => {
     create.mockResolvedValue({} as never);
     const args = { dir: '/work/wt', repo: REPO, base: 'main', head: 'me:fix', title: 'fix: x', body: 'Fixes it.' };
     await client.callTool({ name: 'pr-create', arguments: args });
-    expect(create).toHaveBeenLastCalledWith({ ...args, draft: false });
+    expect(create).toHaveBeenLastCalledWith({ ...args, draft: false, pin: undefined });
     await client.callTool({ name: 'pr-create', arguments: { ...args, draft: true } });
-    expect(create).toHaveBeenLastCalledWith({ ...args, draft: true });
+    expect(create).toHaveBeenLastCalledWith({ ...args, draft: true, pin: undefined });
     create.mockReset();
   });
 

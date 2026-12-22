@@ -8,7 +8,10 @@ import * as os from 'node:os';
 import * as path from 'node:path';
 
 const mockSearch = vi.fn();
-const mockScoutState = { searchRotation: { languageOffset: 0 } as { languageOffset: number; lastRotatedAt?: string } };
+const mockScoutState = {
+  searchRotation: { languageOffset: 0 } as { languageOffset: number; lastRotatedAt?: string },
+  preferences: { excludeRepos: ['excluded/repo'], aiPolicyBlocklist: ['matplotlib/matplotlib'] },
+};
 
 vi.mock('./scout-bridge.js', async () => {
   const actual = await vi.importActual<typeof import('./scout-bridge.js')>('./scout-bridge.js');
@@ -38,6 +41,7 @@ vi.mock('../core/starred-repos.js', () => ({
 }));
 
 import { getStateManager, maybeCheckpoint } from '../core/index.js';
+import { SearchOutputSchema } from '../formatters/json.js';
 import { createAutopilotScout, type ScoutBridgeDiagnostics } from './scout-bridge.js';
 import {
   runSearch,
@@ -46,6 +50,17 @@ import {
   readExcludeFile,
   SEARCH_SEEN_RETENTION_DAYS,
 } from './search.js';
+
+/** Scout's own ValidationError, which it does not export; only its zero-candidate throw sets `strategiesUsed`. */
+class ScoutValidationError extends Error {
+  override readonly name = 'ValidationError';
+  constructor(
+    message: string,
+    readonly strategiesUsed?: string[],
+  ) {
+    super(message);
+  }
+}
 
 /** A scout `ProjectHealth` success snapshot for a healthy, active repo. */
 function healthyProjectHealth(repo: string) {
@@ -194,6 +209,70 @@ describe('runSearch', () => {
     expect(sm.setSearchRotation.mock.invocationCallOrder[0]).toBeLessThan(
       mockMaybeCheckpoint.mock.invocationCallOrder[0],
     );
+  });
+
+  describe('a search that finds nothing (#2139)', () => {
+    const message = 'No issue candidates found across all search phases. Phase 2 (general): timed out.';
+
+    /** What scout throws: its rotation has already moved on when the error leaves search(). */
+    function scoutFindsNothing(): void {
+      mockSearch.mockImplementation(() => {
+        mockScoutState.searchRotation = { languageOffset: 4 };
+        return Promise.reject(new ScoutValidationError(message, ['broad', 'maintained']));
+      });
+    }
+
+    it.each([
+      [[], ''],
+      [['broad'], ' Phase 2 (general): general: timed out.'],
+      [['orgs', 'broad'], ' Orgs phase (preferred orgs): timed out. Phase 2 (general): general: timed out.'],
+    ])('rethrows when no phase completed (ran: %j), and saves nothing', async (strategiesUsed, details) => {
+      const failure = `No issue candidates found across all search phases.${details} Try adjusting your search criteria.`;
+      mockSearch.mockImplementation(() => {
+        mockScoutState.searchRotation = { languageOffset: 4 };
+        return Promise.reject(new ScoutValidationError(failure, strategiesUsed));
+      });
+
+      await expect(runSearch({ maxResults: 5 })).rejects.toThrow(failure);
+
+      const sm = mockGetStateManager.mock.results[0].value;
+      expect(sm.setSearchRotation).not.toHaveBeenCalled();
+      expect(sm.setSearchSeen).not.toHaveBeenCalled();
+      expect(mockMaybeCheckpoint).not.toHaveBeenCalled();
+    });
+
+    it('returns an empty result with the message, and saves the new rotation', async () => {
+      scoutFindsNothing();
+
+      const result = await runSearch({ maxResults: 5 });
+
+      expect(result).toMatchObject({
+        candidates: [],
+        excludedRepos: ['excluded/repo'],
+        aiPolicyBlocklist: ['matplotlib/matplotlib'],
+        noResultsMessage: message,
+      });
+      expect(SearchOutputSchema.parse(result).noResultsMessage).toBe(message);
+      const sm = mockGetStateManager.mock.results[0].value;
+      expect(sm.setSearchRotation).toHaveBeenCalledWith({ languageOffset: 4 });
+      expect(mockMaybeCheckpoint).toHaveBeenCalledTimes(1);
+    });
+
+    it('with record: false, saves nothing', async () => {
+      scoutFindsNothing();
+
+      const { noResultsMessage } = await runSearch({ maxResults: 5, record: false });
+      expect(noResultsMessage).toBe(message);
+
+      const sm = mockGetStateManager.mock.results[0].value;
+      expect(sm.setSearchRotation).not.toHaveBeenCalled();
+      expect(mockMaybeCheckpoint).not.toHaveBeenCalled();
+    });
+
+    it('rethrows any other validation error', async () => {
+      mockSearch.mockRejectedValue(new ScoutValidationError('Invalid strategy'));
+      await expect(runSearch({ maxResults: 5 })).rejects.toThrow('Invalid strategy');
+    });
   });
 
   it('checkpoints the Gist after recording the seen-set and surfaces a failed push (#1629)', async () => {
@@ -611,8 +690,8 @@ describe('runSearch', () => {
     const result = await runSearch({ maxResults: 5 });
 
     // No repoScore (never contributed), but scout's health says 90% merge rate
-    // and commits this week: 10 for both, one-band drop for unknown response → 7.
-    expect(result.candidates[0].grade.score).toBe(7);
+    // and commits this week: 10 for both. Scout's placeholder response time costs nothing (#2170).
+    expect(result.candidates[0].grade.score).toBe(10);
     expect(result.candidates[0].recommendation).toBe('approve');
   });
 

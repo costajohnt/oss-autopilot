@@ -348,7 +348,7 @@ describe('which requests the shared client repeats (#2196)', () => {
       expect(countOf('GET /user')).toBe(2);
 
       fake.failingReads = 1;
-      await octokit.graphql('query($owner: String!) { repository(owner: $owner) { id } }', { owner: 'me' });
+      await octokit.graphql('query { viewer { repositories(isFork: true, first: 1) { nodes { id } } } }');
       expect(countOf('POST /graphql')).toBe(2);
     },
     TIMEOUT_MS,

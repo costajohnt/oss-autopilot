@@ -34,10 +34,10 @@ fi
 Then verify the CLI is callable:
 
 ```bash
-node "${CLAUDE_PLUGIN_ROOT}/packages/core/dist/cli.bundle.cjs" checkSetup --json 2>/dev/null
+node "${CLAUDE_PLUGIN_ROOT}/packages/core/dist/cli.bundle.cjs" checkSetup --json
 ```
 
-If this also fails, surface the install/re-run guidance and stop.
+If this also fails, show its error output with the install/re-run guidance and stop.
 
 ---
 
@@ -46,10 +46,10 @@ If this also fails, surface the install/re-run guidance and stop.
 Run the setup command to see current configuration:
 
 ```bash
-node "${CLAUDE_PLUGIN_ROOT}/packages/core/dist/cli.bundle.cjs" setup --json 2>/dev/null
+node "${CLAUDE_PLUGIN_ROOT}/packages/core/dist/cli.bundle.cjs" setup --json
 ```
 
-If `setupComplete: true`, ask:
+If the command fails, show its error and stop. If `setupComplete: true`, ask:
 > "Setup is already complete. Would you like to reconfigure your settings?"
 
 Options: "Yes, reconfigure" or "No, keep current settings"

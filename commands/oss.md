@@ -367,6 +367,8 @@ gh pr checks <n> --repo <owner/repo> --watch --interval 60
 
 Keep `--interval 60` or longer: the default 3 s interval can exhaust the REST quota. Do not wait for it: finish the current step and return to the **Action Menu** in the same turn, and never end a turn on "waiting for CI". When the watch exits, report one line: all checks green, or the names of the failing checks; on failure, offer the CI fix flow for that PR from whatever menu state the session is in. "Ready means CI green" still holds for claiming a PR is done: until its watch reports green, call the PR "open, CI running", never ready or done. Only interactive sessions start watches: headless and overnight runs never push.
 
+**No checks yet (#2146).** Right after a push, the watch can exit at once with `no checks reported on the '<branch>' branch`: the checks have not registered yet, or a first-time contributor's workflows wait for a maintainer to approve them. That is neither green nor failing. Start the watch once more after 60 seconds (`sleep 60; gh pr checks <n> --repo <owner/repo> --watch --interval 60`, again in the background). If it says so again, report "no CI yet; the workflows may need a maintainer's approval", call the PR "open, CI not started", and do not offer the CI fix flow.
+
 1. **If ANY Tier 1 actions were taken** (rebases, force pushes), regardless of whether Tier 2 actions also occurred:
    - Re-run the daily check to refresh state
    - Return to **Action Menu** with updated action choices
@@ -444,7 +446,7 @@ Your PRs are tracked. Run /oss anytime to check again.
 ## Rules
 
 ### Human-in-the-Loop
-1. **Tier 1 (maintenance)**: Rebase + force push is allowed after user selects "Work through all issues" or explicitly approves
+1. **Tier 1 (maintenance)**: a local rebase is allowed after the user selects "Work through all issues". Pushing it is a force-push under the user's identity: it runs only under the "Rebase Push Protocol" in `workflows/reference.md`, when the PR has no active review and the user approved pushing that PR's branch by name (one question may cover several PRs). "Work through all issues" approves the rebases, not the pushes. Same rule in `agents/pr-health-checker.md` and `workflows/work-through-issues.md` (#2161)
 2. **Tier 2 (code/comments)**: NEVER push code or post comments without explicit per-action approval
 3. **Agents report results** for Tier 1, **investigate and recommend** for Tier 2
 4. When working through actionable issues (see `workflows/work-through-issues.md` Phase C), present Tier 2 items one at a time for sequential approval and execution

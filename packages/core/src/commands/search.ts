@@ -221,6 +221,51 @@ export function recordSearchSeen(stateManager: ReturnType<typeof getStateManager
   stateManager.setSearchSeen(next);
 }
 
+type Scout = Awaited<ReturnType<typeof createAutopilotScout>>;
+type ScoutSearchOptions = NonNullable<Parameters<Scout['search']>[0]>;
+type ScoutSearchResult = Awaited<ReturnType<Scout['search']>>;
+
+/**
+ * Scout's "no phase found a candidate" error. Scout does not export its
+ * ValidationError; the strategies it ran are attached to this throw only.
+ */
+function isNoCandidatesError(error: unknown): error is Error & { strategiesUsed: unknown[] } {
+  const { name, strategiesUsed } = (error ?? {}) as { name?: unknown; strategiesUsed?: unknown };
+  return name === 'ValidationError' && Array.isArray(strategiesUsed);
+}
+
+/**
+ * Scout's message has one entry per failed phase, each after a full stop:
+ * `Phase 2 (general): ...` or `Orgs phase (preferred orgs): ...`.
+ */
+const FAILED_PHASE = /\. (?:Phase \d|Orgs phase) \([^)]+\): /g;
+
+/**
+ * Run scout's search, with a search that found nothing as an empty result plus
+ * scout's message (#2139). Scout has already advanced its rotation when it
+ * throws, so the caller must still save it or the next search repeats this one.
+ * When every phase in `strategiesUsed` reports a failure, or none ran, the
+ * error is rethrown so the caller saves nothing and a retry covers the same
+ * slice. Scout returns, not throws, when it blames rate limits.
+ */
+async function searchScout(
+  scout: Scout,
+  options: ScoutSearchOptions,
+): Promise<{ result: ScoutSearchResult; noResultsMessage?: string }> {
+  try {
+    return { result: await scout.search(options) };
+  } catch (error) {
+    if (!isNoCandidatesError(error)) throw error;
+    const failedPhases = error.message.match(FAILED_PHASE)?.length ?? 0;
+    if (failedPhases >= error.strategiesUsed.length) throw error;
+    const { excludeRepos, aiPolicyBlocklist } = scout.getState().preferences;
+    return {
+      result: { aiPolicyBlocklist, candidates: [], excludedRepos: excludeRepos, strategiesUsed: [] },
+      noResultsMessage: error.message,
+    };
+  }
+}
+
 export async function runSearch(options: SearchOptions): Promise<SearchOutput> {
   // Collect bridge-level degradation signals (#1448): an unreadable skip file
   // means scout searched with an empty skip list, so explicitly-skipped
@@ -265,7 +310,7 @@ export async function runSearch(options: SearchOptions): Promise<SearchOutput> {
   const interPhaseDelayMs = readScoutDelayOverride('OSS_AUTOPILOT_SCOUT_INTER_PHASE_DELAY_MS');
   const broadPhaseDelayMs = readScoutDelayOverride('OSS_AUTOPILOT_SCOUT_BROAD_PHASE_DELAY_MS');
 
-  const result = await scout.search({
+  const { result, noResultsMessage } = await searchScout(scout, {
     maxResults: options.maxResults,
     ...(options.strategies && { strategies: options.strategies }),
     ...(options.full && { full: true }),
@@ -396,6 +441,9 @@ export async function runSearch(options: SearchOptions): Promise<SearchOutput> {
   }
   if (result.rateLimitWarning) {
     searchOutput.rateLimitWarning = result.rateLimitWarning;
+  }
+  if (noResultsMessage) {
+    searchOutput.noResultsMessage = noResultsMessage;
   }
   if (bridgeDiagnostics.skipListUnavailable) {
     searchOutput.skipListUnavailable = true;

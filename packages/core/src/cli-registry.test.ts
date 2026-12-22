@@ -260,10 +260,12 @@ vi.mock('./commands/overnight.js', () => ({
   runOvernightSchedule: mockRunOvernightSchedule,
   runOvernightReport: mockRunOvernightReport,
   runOvernightImplementBlocked: mockRunOvernightImplementBlocked,
+  runOvernightPublish: mockRunOvernightPublish,
 }));
 
 const mockRunOvernightReport = vi.fn();
 const mockRunOvernightImplementBlocked = vi.fn();
+const mockRunOvernightPublish = vi.fn();
 const mockRunOvernightPushPrep = vi.fn();
 vi.mock('./commands/overnight-push-prep.js', () => ({
   runOvernightPushPrep: mockRunOvernightPushPrep,
@@ -295,9 +297,11 @@ vi.mock('./commands/guidelines.js', () => ({
 
 const mockReadApprovedDraft = vi.fn();
 const mockReadDraft = vi.fn();
+const mockAssertSha256 = vi.fn();
 const mockRunDraftPath = vi.fn();
 const mockRunDraftShow = vi.fn();
 vi.mock('./commands/draft.js', () => ({
+  assertSha256: mockAssertSha256,
   readApprovedDraft: mockReadApprovedDraft,
   readDraft: mockReadDraft,
   runDraftPath: mockRunDraftPath,
@@ -605,6 +609,10 @@ describe('search empty-result display', () => {
     mockRunSearch.mockResolvedValueOnce(empty);
     await buildProgram('search').parseAsync(['node', 'cli', 'search']);
     expect(consoleLogSpy).toHaveBeenCalledWith('No matching issues found.');
+
+    mockRunSearch.mockResolvedValueOnce({ ...empty, noResultsMessage: 'Phase 2 (general): timed out' });
+    await buildProgram('search').parseAsync(['node', 'cli', 'search']);
+    expect(consoleLogSpy).toHaveBeenCalledWith('Phase 2 (general): timed out');
 
     mockRunSearch.mockResolvedValueOnce({ ...empty, rateLimitWarning: 'rate limited' });
     await buildProgram('search').parseAsync(['node', 'cli', 'search']);
@@ -1957,6 +1965,30 @@ describe('vet command', () => {
     expect(out).toContain('Success score: 4/10 (contested)');
     expect(out).toContain('Approve: small');
     expect(out).toContain('Skip: claimed');
+    expect(out).not.toContain('Availability');
+  });
+
+  it.each([
+    [
+      { verification: { verdict: 'at-risk', verdictReason: 'a merged PR closes it' } },
+      'at-risk — a merged PR closes it',
+    ],
+    [{ verifyError: 'rate limited' }, 'not verified (rate limited); check before starting'],
+  ])('prints the availability check: %j (#2166)', async (fields, line) => {
+    const issue = { repo: 'octo/alpha', number: 3, title: 'Add flag', url: ISSUE_URL };
+    const grade = { score: 7, reason: 'merges 60% of PRs' };
+    mockRunVet.mockResolvedValue({
+      issue,
+      grade,
+      recommendation: 'approve',
+      reasonsToApprove: [],
+      reasonsToSkip: [],
+      ...fields,
+    });
+
+    await buildProgram('vet').parseAsync(['node', 'cli', 'vet', ISSUE_URL]);
+
+    expect(consoleLogSpy).toHaveBeenCalledWith(`  Availability: ${line}`);
   });
 
   it('--json routes through outputJson (tier-2)', async () => {
@@ -2525,11 +2557,27 @@ describe('pr-template command', () => {
     expect(consoleLogSpy).toHaveBeenCalledWith('\nPR template found at: .github/PULL_REQUEST_TEMPLATE.md\n');
     expect(consoleLogSpy).toHaveBeenCalledWith('## Summary');
 
-    mockRunPRTemplate.mockResolvedValueOnce({ template: null, error: '404' });
+    mockRunPRTemplate.mockResolvedValueOnce({ template: '## A', source: 'a.md', error: 'there may be others' });
+    await buildProgram('pr-template').parseAsync(['node', 'cli', 'pr-template', 'octo/alpha']);
+    expect(consoleLogSpy).toHaveBeenCalledWith('## A');
+    expect(consoleErrorSpy).toHaveBeenCalledWith('\nWarning: there may be others');
+
+    const templates = [
+      { source: 'bug.md', template: 'Bug text' },
+      { source: 'feature.md', template: 'Feature text' },
+    ];
+    mockRunPRTemplate.mockResolvedValueOnce({ templates, template: null });
+    await buildProgram('pr-template').parseAsync(['node', 'cli', 'pr-template', 'octo/alpha']);
+    expect(consoleLogSpy).toHaveBeenCalledWith(
+      '\nThis repository has no default PR template; pick one of these when it fits:',
+    );
+    expect(consoleLogSpy).toHaveBeenCalledWith('\n--- feature.md\nFeature text');
+
+    mockRunPRTemplate.mockResolvedValueOnce({ template: null, templates: [], error: '404' });
     await buildProgram('pr-template').parseAsync(['node', 'cli', 'pr-template', 'octo/alpha']);
     expect(consoleErrorSpy).toHaveBeenCalledWith('\nWarning: Could not check for PR template: 404');
 
-    mockRunPRTemplate.mockResolvedValueOnce({ template: null });
+    mockRunPRTemplate.mockResolvedValueOnce({ template: null, templates: [] });
     await buildProgram('pr-template').parseAsync(['node', 'cli', 'pr-template', 'octo/alpha']);
     expect(consoleLogSpy).toHaveBeenCalledWith('\nNo PR template found for this repository.');
   });
@@ -2599,6 +2647,7 @@ describe('pr-create command (#2085)', () => {
     'body.md': 'Fixes #7.\n',
     'tpl.md': '## Summary\n',
   };
+  const HASHES = ['--expect-title-sha256', 'title-hash', '--expect-body-sha256', 'body-hash'];
 
   it('reads the staged files and passes their text, --head and --draft to runPrCreate', async () => {
     mockReadDraft.mockImplementation((file: string) => ({ content: files[file] }));
@@ -2616,6 +2665,7 @@ describe('pr-create command (#2085)', () => {
       'title.txt',
       '--body-file',
       'body.md',
+      ...HASHES,
       '--template-file',
       'tpl.md',
       '--draft',
@@ -2657,6 +2707,7 @@ describe('pr-create command (#2085)', () => {
       'title.txt',
       '--body-file',
       'body.md',
+      ...HASHES,
       '--json',
     ]);
 
@@ -2673,18 +2724,40 @@ describe('pr-create command (#2085)', () => {
       'node',
       'cli',
       'pr-create',
-      '--head',
-      'fix',
       '--title-file',
       'title.txt',
       '--body-file',
       'body.md',
+      ...HASHES,
     ]);
 
     expect(mockRunPrCreate).toHaveBeenCalledWith(
-      expect.objectContaining({ draft: false, template: undefined, accept: undefined }),
+      expect.objectContaining({ head: undefined, draft: false, template: undefined, accept: undefined }),
     );
     expect(mockPrintPrCreate).toHaveBeenCalledWith(data);
+  });
+
+  it.each([
+    ['title', 'title.txt'],
+    ['body', 'body.md'],
+  ])('creates nothing when the %s changed after the user approved it (#2145)', async (part, file) => {
+    mockReadDraft.mockImplementation((name: string) => ({ content: files[name] }));
+    mockRunPrCreate.mockClear();
+    mockAssertSha256.mockImplementation((content: string, expected: string, flag: string) => {
+      if (content === files[file]) throw new Error(`${flag} ${expected}: changed`);
+    });
+    const args = ['pr-create', '--title-file', 'title.txt', '--body-file', 'body.md', ...HASHES, '--json'];
+
+    await expect(buildProgram('pr-create').parseAsync(['node', 'cli', ...args])).rejects.toThrow('process.exit called');
+
+    mockAssertSha256.mockReset();
+    expect(mockOutputJsonError).toHaveBeenCalledWith(`--expect-${part}-sha256 ${part}-hash: changed`, 'UNKNOWN');
+    expect(mockRunPrCreate).not.toHaveBeenCalled();
+  });
+
+  it.each(['--expect-title-sha256', '--expect-body-sha256'])('requires %s (#2145)', (flag) => {
+    const command = buildProgram('pr-create').commands.find((c) => c.name() === 'pr-create');
+    expect(command?.options.find((o) => o.long === flag)?.mandatory).toBe(true);
   });
 });
 
@@ -2840,6 +2913,18 @@ describe('repo-vet command', () => {
     expect(out).toContain('Stars: 120  Last push: 2026-08-01');
     expect(out).toContain('Median merge time (90d): 3.5 days (12 samples)');
     expect(out).toContain('Merge rate (90d): 67% (2/3)');
+    expect(out).not.toContain('Too many PRs');
+  });
+
+  it('says since when the merge rate counts on a repo with too many PRs to read (#2168)', async () => {
+    const mergeRate = { ...base.mergeRate, incomplete: true, coveredSince: '2026-08-20T00:00:00Z' };
+    mockRunRepoVet.mockResolvedValue({ ...base, mergeRate });
+
+    await buildProgram('repo-vet').parseAsync(['node', 'cli', 'repo-vet', 'octo/alpha']);
+
+    expect(consoleLogSpy).toHaveBeenCalledWith(
+      expect.stringContaining('merge rate and score cover only PRs opened since 2026-08-20T00:00:00Z'),
+    );
   });
 
   it.each([
@@ -3217,7 +3302,7 @@ describe('overnight subcommands', () => {
 
     await buildProgram('overnight').parseAsync(['node', 'cli', 'overnight', 'run']);
 
-    expect(consoleLogSpy).toHaveBeenCalledWith('  2 branch(es) carried over from an earlier run today');
+    expect(consoleLogSpy).toHaveBeenCalledWith('  2 branch(es) carried over from an earlier run');
     expect(consoleLogSpy).toHaveBeenCalledWith('  1 PR(s) could not be fetched (listed in the report)');
     expect(consoleLogSpy).toHaveBeenCalledWith('  Warning: push failed');
   });
@@ -3337,6 +3422,19 @@ describe('overnight subcommands', () => {
       'Recorded as blocked (3 attempts on the list): https://github.com/o/r/issues/2',
     );
     expect(consoleLogSpy).toHaveBeenCalledWith('  Warning: push failed');
+  });
+
+  it('publish prints the report path and the gist warning, and --json emits the data', async () => {
+    const data = { reportPath: '/r.md', gistSyncWarning: 'push failed' };
+    mockRunOvernightPublish.mockResolvedValue(data);
+    const args = ['node', 'cli', 'overnight', 'publish', '--report', '/r.md', '--run-at', '2026-09-22T09:30:00.000Z'];
+    await buildProgram('overnight').parseAsync(args);
+    expect(mockRunOvernightPublish).toHaveBeenCalledWith({ report: '/r.md', runAt: '2026-09-22T09:30:00.000Z' });
+    expect(consoleLogSpy).toHaveBeenCalledWith('Published where configured: /r.md');
+    expect(consoleLogSpy).toHaveBeenCalledWith('  Warning: push failed');
+
+    await buildProgram('overnight').parseAsync([...args, '--json']);
+    expect(mockOutputJson).toHaveBeenCalledWith(data);
   });
 
   it('implement-blocked --json emits the envelope', async () => {
