@@ -262,110 +262,94 @@ async function fetchUserPRCounts<R>(
   const monthlyOpenedCounts: Record<string, number> = {};
   const dailyActivityCounts: Record<string, number> = {};
   const searchedPRs: Array<{ url: string; title: string }> = [];
-  let page = 1;
-  let fetched = 0;
-  let totalCount!: number;
 
-  while (true) {
-    const { data } = await octokit.search.issuesAndPullRequests({
-      q: `is:pr ${query} ${scope.query}`,
-      sort: 'updated',
-      order: 'desc',
-      per_page: 100,
-      page,
-    });
+  const search = await searchAllPages<SearchItem>(
+    (page) =>
+      octokit.search.issuesAndPullRequests({
+        page,
+        q: `is:pr ${query} ${scope.query}`,
+        sort: 'updated',
+        order: 'desc',
+        per_page: 100,
+      }),
+    MAX_PAGINATION_PAGES,
+  );
+  // A failed page rejects, so the caller reports the counts as failed.
+  if (search.failure) throw search.failure.error;
 
-    totalCount = data.total_count;
-
-    for (const item of data.items) {
-      const parsed = extractOwnerRepo(item.html_url);
-      if (!parsed) {
-        warn(MODULE, `Skipping ${label} PR with unparseable URL: ${item.html_url}`);
-        continue;
-      }
-
-      const { owner } = parsed;
-      const repo = `${owner}/${parsed.repo}`;
-
-      // Skip own repos (PRs to your own repos aren't OSS contributions) and
-      // untracked organisations (never counted, whether or not the query excluded them).
-      if (isOwnRepo(owner, githubUsername) || isUntrackedOrg(owner, untrackedOrgs)) continue;
-
-      searchedPRs.push({ url: item.html_url, title: item.title ?? '' });
-
-      // Skip repos below the minimum star threshold (#576).
-      // Repos with unknown star counts (not yet fetched) are also excluded (fail-closed).
-      if (starFilter && isBelowMinStars(starFilter.knownStarCounts.get(repo), starFilter.minStars)) {
-        continue;
-      }
-
-      // Per-repo accumulation + get primary date for histograms
-      const primaryDate = accumulateRepo(repos, repo, item);
-
-      // Monthly histogram for primary date (merged/closed)
-      if (primaryDate) {
-        const month = primaryDate.slice(0, 7); // "YYYY-MM"
-        monthlyCounts[month] = (monthlyCounts[month] || 0) + 1;
-        // Daily activity for primary date
-        const day = primaryDate.slice(0, 10);
-        if (day.length === 10) dailyActivityCounts[day] = (dailyActivityCounts[day] || 0) + 1;
-      }
-
-      // Track when this PR was opened (for monthly opened histogram + daily activity)
-      if (item.created_at) {
-        const openedMonth = item.created_at.slice(0, 7); // "YYYY-MM"
-        monthlyOpenedCounts[openedMonth] = (monthlyOpenedCounts[openedMonth] || 0) + 1;
-        const openedDay = item.created_at.slice(0, 10);
-        if (openedDay.length === 10) dailyActivityCounts[openedDay] = (dailyActivityCounts[openedDay] || 0) + 1;
-      }
+  for (const item of search.items) {
+    const parsed = extractOwnerRepo(item.html_url);
+    if (!parsed) {
+      warn(MODULE, `Skipping ${label} PR with unparseable URL: ${item.html_url}`);
+      continue;
     }
 
-    fetched += data.items.length;
+    const { owner } = parsed;
+    const repo = `${owner}/${parsed.repo}`;
 
-    // Stop if we've fetched all results, hit the API limit (1000), or reached max pages
-    // GitHub Search API returns 500/ECONNRESET on deep pagination (page 4-5+),
-    // so we cap at MAX_PAGINATION_PAGES to avoid taking down the entire startup flow.
-    if (fetched >= data.total_count || fetched >= 1000 || data.items.length === 0 || page >= MAX_PAGINATION_PAGES) {
-      break;
+    // Skip own repos (PRs to your own repos aren't OSS contributions) and
+    // untracked organisations (never counted, whether or not the query excluded them).
+    if (isOwnRepo(owner, githubUsername) || isUntrackedOrg(owner, untrackedOrgs)) continue;
+
+    searchedPRs.push({ url: item.html_url, title: item.title ?? '' });
+
+    // Skip repos below the minimum star threshold (#576).
+    // Repos with unknown star counts (not yet fetched) are also excluded (fail-closed).
+    if (starFilter && isBelowMinStars(starFilter.knownStarCounts.get(repo), starFilter.minStars)) {
+      continue;
     }
 
-    page++;
+    // Per-repo accumulation + get primary date for histograms
+    const primaryDate = accumulateRepo(repos, repo, item);
+
+    // Monthly histogram for primary date (merged/closed)
+    if (primaryDate) {
+      const month = primaryDate.slice(0, 7); // "YYYY-MM"
+      monthlyCounts[month] = (monthlyCounts[month] || 0) + 1;
+      // Daily activity for primary date
+      const day = primaryDate.slice(0, 10);
+      if (day.length === 10) dailyActivityCounts[day] = (dailyActivityCounts[day] || 0) + 1;
+    }
+
+    // Track when this PR was opened (for monthly opened histogram + daily activity)
+    if (item.created_at) {
+      const openedMonth = item.created_at.slice(0, 7); // "YYYY-MM"
+      monthlyOpenedCounts[openedMonth] = (monthlyOpenedCounts[openedMonth] || 0) + 1;
+      const openedDay = item.created_at.slice(0, 10);
+      if (openedDay.length === 10) dailyActivityCounts[openedDay] = (dailyActivityCounts[openedDay] || 0) + 1;
+    }
   }
 
-  const isTruncated = fetched < totalCount;
-  if (isTruncated && page >= MAX_PAGINATION_PAGES) {
+  const fetched = search.items.length;
+  if (search.truncated) {
+    const cause = search.incomplete
+      ? 'GitHub returned incomplete results: the search timed out server-side'
+      : `at most ${MAX_PAGINATION_PAGES} pages are read`;
     warn(
       MODULE,
-      `Pagination capped at ${MAX_PAGINATION_PAGES} pages: fetched ${fetched} of ${totalCount} ${label} PRs. Stats may be incomplete for prolific contributors.`,
+      `Fetched ${fetched} of ${search.totalCount} ${label} PRs (${cause}). Stats may be incomplete this run.`,
     );
   }
 
   debug(MODULE, `Found ${fetched} ${label} PRs across ${repos.size} repos`);
-  const comparableTotal = scope.isExact ? totalCount : undefined;
+  const counts: Omit<PRCountsResult<R>, 'repos'> = {
+    monthlyCounts,
+    monthlyOpenedCounts,
+    dailyActivityCounts,
+    searchedPRs,
+    // The total of a search that timed out may cover only what it found (#2137).
+    totalCount: scope.isExact && !search.incomplete ? search.totalCount : undefined,
+    truncated: search.truncated,
+  };
 
   // Cache the aggregated result (Map → entries array for JSON serialization).
   // Note: truncated results (from pagination cap) are cached with the same TTL. This is an
   // accepted tradeoff — prolific contributors (300+ PRs) may see slightly incomplete stats
   // for up to 24 hours, but these are cosmetic and self-heal on the next cache expiry.
-  cache.set(cacheKey, '', {
-    reposEntries: Array.from(repos.entries()),
-    truncated: isTruncated,
-    totalCount: comparableTotal,
-    monthlyCounts,
-    monthlyOpenedCounts,
-    dailyActivityCounts,
-    searchedPRs,
-  });
+  // An incomplete search is a passing server timeout, so it is not cached: the next run asks again.
+  if (!search.incomplete) cache.set(cacheKey, '', { ...counts, reposEntries: [...repos] });
 
-  return {
-    repos,
-    monthlyCounts,
-    monthlyOpenedCounts,
-    dailyActivityCounts,
-    searchedPRs,
-    totalCount: comparableTotal,
-    truncated: isTruncated,
-  };
+  return { ...counts, repos };
 }
 
 /**
@@ -744,23 +728,27 @@ interface SearchWindow {
  * never changes while paging (a PR's creation date is fixed), and it lets the
  * caller continue past the page cap with a `created:>=` bound instead of deep
  * pages. Stops after the first page when the total exceeds `maxResults`.
+ *
+ * Rejects when a page fails, and when GitHub returned a partial result
+ * (`incomplete`: flagged, or an empty page before the total). Neither is the end of the results (#2137), and a ledger stored
+ * from one would move its watermark past PRs nobody fetched.
  */
 async function fetchSearchWindow(octokit: Octokit, q: string, maxResults: number): Promise<SearchWindow> {
-  const items: SearchItemForPRs[] = [];
-  let totalCount = 0;
-  let isExhausted = false;
-  for (let page = 1; !isExhausted && page <= MAX_PAGINATION_PAGES && totalCount <= maxResults; page++) {
-    const { data } = await octokit.search.issuesAndPullRequests({
-      q,
-      sort: 'created',
-      order: 'asc',
-      per_page: 100,
-      page,
-    });
-    totalCount = data.total_count;
-    items.push(...(data.items as SearchItemForPRs[]));
-    isExhausted = items.length >= totalCount || data.items.length === 0;
+  const perPage = 100;
+  const search = await searchAllPages<SearchItemForPRs>(
+    (page) => octokit.search.issuesAndPullRequests({ page, q, sort: 'created', order: 'asc', per_page: perPage }),
+    MAX_PAGINATION_PAGES,
+    perPage,
+    maxResults,
+  );
+  if (search.failure) throw search.failure.error;
+  const { items, totalCount } = search;
+  if (search.incomplete && totalCount <= maxResults) {
+    throw new Error(
+      `GitHub returned incomplete search results (read ${items.length} of ${totalCount}); nothing was stored, try again later`,
+    );
   }
+  const isExhausted = search.pagesRead * perPage >= totalCount;
   return { items, totalCount, isExhausted };
 }
 

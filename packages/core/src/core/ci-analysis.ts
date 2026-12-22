@@ -4,14 +4,21 @@
  */
 
 import type { Octokit } from '@octokit/rest';
-import { CIFailureCategory, ClassifiedCheck, CIStatusResult, CIStatus, CIStatusCategorization } from './types.js';
+import {
+  CIFailureCategory,
+  ClassifiedCheck,
+  CIStatusResult,
+  CIStatus,
+  CIStatusCategorization,
+  FailingCheck,
+} from './types.js';
 import { getHttpStatusCode, errorMessage, isRateLimitOrAuthError } from './errors.js';
 import { debug, warn } from './logger.js';
 import { paginateAll } from './pagination.js';
 
 /** Return a fresh unknown CI status (avoids shared mutable state between callers). */
 function unknownCIStatus(): CIStatusResult {
-  return { status: 'unknown', failingCheckNames: [], failingCheckConclusions: new Map() };
+  return { status: 'unknown', failingCheckNames: [], failingChecks: [] };
 }
 
 /**
@@ -100,20 +107,14 @@ export function classifyCICheck(name: string, description?: string, conclusion?:
 
 /**
  * Classify all failing checks and return a ClassifiedCheck array (#81, #145, #743).
- * Accepts optional conclusion data to detect infrastructure failures and auth gates.
+ * Each check's own conclusion, when it has one, detects infrastructure failures and auth gates.
  */
-export function classifyFailingChecks(
-  failingCheckNames: string[],
-  conclusions?: Map<string, string>,
-): ClassifiedCheck[] {
-  return failingCheckNames.map((name) => {
-    const conclusion = conclusions?.get(name);
-    return {
-      name,
-      category: classifyCICheck(name, undefined, conclusion),
-      conclusion,
-    };
-  });
+export function classifyFailingChecks(failingChecks: FailingCheck[]): ClassifiedCheck[] {
+  return failingChecks.map(({ name, conclusion }) => ({
+    name,
+    conclusion,
+    category: classifyCICheck(name, undefined, conclusion),
+  }));
 }
 
 /**
@@ -229,26 +230,20 @@ const FAILING_CONCLUSIONS = new Set(['failure', 'cancelled', 'timed_out', 'actio
 
 /**
  * Analyze check runs (GitHub Actions, etc.) and categorize them.
- * Returns flags for failing/pending/success and lists of failing check names + conclusions.
+ * Returns flags for failing/pending/success and the failing checks with their conclusions.
  */
-export function analyzeCheckRuns(checkRuns: Array<{ name: string; conclusion: string | null; status: string }>): {
-  hasFailingChecks: boolean;
-  hasPendingChecks: boolean;
-  hasSuccessfulChecks: boolean;
-  failingCheckNames: string[];
-  failingCheckConclusions: Map<string, string>;
-} {
+export function analyzeCheckRuns(
+  checkRuns: Array<{ name: string; conclusion: string | null; status: string }>,
+): CheckRunAnalysis {
   let hasFailingChecks = false;
   let hasPendingChecks = false;
   let hasSuccessfulChecks = false;
-  const failingCheckNames: string[] = [];
-  const failingCheckConclusions = new Map<string, string>();
+  const failingChecks: FailingCheck[] = [];
 
   for (const check of checkRuns) {
     if (check.conclusion !== null && FAILING_CONCLUSIONS.has(check.conclusion)) {
       hasFailingChecks = true;
-      failingCheckNames.push(check.name);
-      failingCheckConclusions.set(check.name, check.conclusion);
+      failingChecks.push({ name: check.name, conclusion: check.conclusion });
     } else if (check.conclusion === null && check.status === 'waiting') {
       // `waiting` is an environment protection rule holding the job for a
       // deployment approval. Like an action_required run, only a maintainer
@@ -257,8 +252,7 @@ export function analyzeCheckRuns(checkRuns: Array<{ name: string; conclusion: st
       // cannot act on. Recorded as action_required so classifyCICheck files
       // it under auth_gate.
       hasFailingChecks = true;
-      failingCheckNames.push(check.name);
-      failingCheckConclusions.set(check.name, 'action_required');
+      failingChecks.push({ name: check.name, conclusion: 'action_required' });
     } else if ((check.conclusion === null && check.status !== 'completed') || check.conclusion === 'stale') {
       // Any other run without a conclusion that has not completed is
       // pending: in_progress and queued, but also pending (concurrency
@@ -270,7 +264,7 @@ export function analyzeCheckRuns(checkRuns: Array<{ name: string; conclusion: st
     }
   }
 
-  return { hasFailingChecks, hasPendingChecks, hasSuccessfulChecks, failingCheckNames, failingCheckConclusions };
+  return { hasFailingChecks, hasPendingChecks, hasSuccessfulChecks, failingChecks };
 }
 
 /** Result shape from analyzeCheckRuns, used by mergeStatuses. */
@@ -278,8 +272,7 @@ interface CheckRunAnalysis {
   hasFailingChecks: boolean;
   hasPendingChecks: boolean;
   hasSuccessfulChecks: boolean;
-  failingCheckNames: string[];
-  failingCheckConclusions: Map<string, string>;
+  failingChecks: FailingCheck[];
 }
 
 /** Result shape from analyzeCombinedStatus, used by mergeStatuses. */
@@ -344,20 +337,19 @@ export function mergeStatuses(
   combinedAnalysis: CombinedStatusAnalysis,
   checkRunCount: number,
 ): CIStatusResult {
-  const { hasFailingChecks, hasPendingChecks, hasSuccessfulChecks, failingCheckNames, failingCheckConclusions } =
-    checkRunAnalysis;
+  const { hasFailingChecks, hasPendingChecks, hasSuccessfulChecks } = checkRunAnalysis;
   const { effectiveCombinedState, hasStatuses, failingStatusNames } = combinedAnalysis;
 
-  // Merge failing names from both check runs and combined statuses
-  const allFailingNames = [...failingCheckNames, ...failingStatusNames];
+  // Merge failing checks from both check runs and combined statuses
+  const failingChecks = [...checkRunAnalysis.failingChecks, ...failingStatusNames.map((name) => ({ name }))];
 
   // Safety net: If we have ANY failing checks, report as failing
   if (hasFailingChecks || effectiveCombinedState === 'failure' || effectiveCombinedState === 'error') {
-    return { status: 'failing', failingCheckNames: allFailingNames, failingCheckConclusions };
+    return { failingChecks, status: 'failing', failingCheckNames: failingChecks.map((check) => check.name) };
   }
 
   if (hasPendingChecks || effectiveCombinedState === 'pending') {
-    return { status: 'pending', failingCheckNames: [], failingCheckConclusions: new Map() };
+    return { status: 'pending', failingCheckNames: [], failingChecks: [] };
   }
 
   // No checks found at all — common for repos without CI. This has to come
@@ -369,7 +361,7 @@ export function mergeStatuses(
   }
 
   if (hasSuccessfulChecks || effectiveCombinedState === 'success') {
-    return { status: 'passing', failingCheckNames: [], failingCheckConclusions: new Map() };
+    return { status: 'passing', failingCheckNames: [], failingChecks: [] };
   }
 
   return unknownCIStatus();

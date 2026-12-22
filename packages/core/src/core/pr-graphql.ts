@@ -26,10 +26,10 @@
 import type { Octokit } from '@octokit/rest';
 import { CIStatusResult } from './types.js';
 import { computeCIStatus, type RawCheckRun, type RawCombinedStatus } from './ci-analysis.js';
-import { getChangesRequestedCommitSha, type ActivityEvent, type ReviewComment } from './review-analysis.js';
-import { commitDateOf } from './commit-date.js';
-import type { AssemblyComment, AssemblyReview, CommitInfo } from './pr-assembly.js';
-import { isRateLimitOrAuthError, errorMessage } from './errors.js';
+import type { ActivityEvent, ReviewComment } from './review-analysis.js';
+import type { BranchCommit } from './commit-date.js';
+import type { AssemblyComment, AssemblyReview, BranchHistory } from './pr-assembly.js';
+import { isGraphqlRateLimited, isRateLimitOrAuthError, errorMessage } from './errors.js';
 import { warn } from './logger.js';
 import { sleep } from './concurrency.js';
 
@@ -51,7 +51,9 @@ export const THREAD_COMMENTS_CAP = 20;
 export const CI_CONTEXTS_CAP = 100;
 /** Newest timeline events (commits, force-pushes, review requests, labels)
  *  requested per PR. Only the newest non-contributor event matters for the
- *  dormancy clock, so overflow is not routed to REST. */
+ *  dormancy clock, and only the contributor's newest commit for whether
+ *  feedback was addressed, so overflow is not routed to REST. A contributor
+ *  commit past the cap leaves the feedback open, which is the safe side. */
 export const TIMELINE_CAP = 50;
 /** Wait before the single re-query of PRs whose mergeability GitHub had not
  *  computed yet. The first query starts the computation; it usually lands
@@ -89,9 +91,8 @@ export interface PRRef {
 
 /**
  * Normalized PR data produced from a GraphQL node, in the REST-equivalent shapes
- * the {@link assembleFetchedPR} pipeline consumes. `commitInfo` is always present
- * (the batch fetches it for free) but is only consulted when the status logic
- * needs it.
+ * the {@link assembleFetchedPR} pipeline consumes. `branchHistory` is always
+ * present (the batch fetches it for free).
  */
 export interface NormalizedPRData {
   id: number;
@@ -107,7 +108,7 @@ export interface NormalizedPRData {
   reviewComments: ReviewComment[];
   activityEvents: ActivityEvent[];
   ciStatus: CIStatusResult;
-  commitInfo: CommitInfo;
+  branchHistory: BranchHistory;
 }
 
 /** Outcome of a batched fetch: PRs resolved via GraphQL, plus the URLs that must
@@ -142,20 +143,28 @@ function restUser(actor: GraphQLActor | null): { login: string; type?: string } 
 
 type GraphQLGitActor = { email?: string | null; user: { login: string } | null } | null;
 
+/** A commit and its first parent, as reviews and force-pushes name them. */
+type GraphQLCommitRef = { oid: string; parents: { nodes: Array<{ oid: string }> } } | null;
+
+/** The commit fields the date rules read, on timeline commits and on HEAD. */
+interface GraphQLCommitFields {
+  oid: string;
+  authoredDate: string | null;
+  committedDate: string | null;
+  author: GraphQLGitActor;
+  committer: GraphQLGitActor;
+  /** Up to two parents: a second one marks a merge. */
+  parents?: { nodes: Array<{ oid: string }> };
+}
+
 type GraphQLTimelineNode =
-  | {
-      __typename: 'PullRequestCommit';
-      commit: {
-        authoredDate: string | null;
-        committedDate: string | null;
-        author: GraphQLGitActor;
-        committer: GraphQLGitActor;
-      } | null;
-    }
+  | { __typename: 'PullRequestCommit'; commit: GraphQLCommitFields | null }
   | {
       __typename: 'HeadRefForcePushedEvent' | 'ReviewRequestedEvent' | 'LabeledEvent';
       createdAt: string;
       actor: GraphQLActor | null;
+      /** HeadRefForcePushedEvent only. */
+      beforeCommit?: GraphQLCommitRef;
     };
 
 /** Flatten timeline nodes into activity events (commits yield author and committer). */
@@ -180,6 +189,45 @@ function toActivityEvents(nodes: GraphQLTimelineNode[]): ActivityEvent[] {
   });
 }
 
+function toBranchCommit(c: GraphQLCommitFields): BranchCommit {
+  return {
+    sha: c.oid,
+    isMerge: (c.parents?.nodes.length ?? 0) > 1,
+    authorDate: c.authoredDate,
+    committerDate: c.committedDate,
+    authorLogin: c.author?.user?.login,
+    committerLogin: c.committer?.user?.login,
+    authorEmail: c.author?.email,
+    committerEmail: c.committer?.email,
+    parentSha: c.parents?.nodes[0]?.oid,
+  };
+}
+
+/** The branch's commits, HEAD last, and what the date rules need to tell a rebase from an amend (#2042, #2135). */
+function toBranchHistory(node: GraphQLPullRequestNode): BranchHistory {
+  const head = node.commits.nodes[0]?.commit;
+  const commits: BranchCommit[] = [];
+  const reviewedParents = new Map<string, string>();
+  const forcePushes: NonNullable<BranchHistory['forcePushes']> = [];
+  const recordParent = (commit: GraphQLCommitRef | undefined) => {
+    const parent = commit?.parents.nodes[0]?.oid;
+    if (commit && parent) reviewedParents.set(commit.oid, parent);
+  };
+  for (const review of node.reviews.nodes) recordParent(review.commit);
+  const events = node.timelineItems?.nodes ?? [];
+  for (const event of events) {
+    if (event.__typename === 'PullRequestCommit' && event.commit && event.commit.oid !== head?.oid) {
+      commits.push(toBranchCommit(event.commit));
+    }
+    if (event.__typename === 'HeadRefForcePushedEvent') {
+      recordParent(event.beforeCommit);
+      forcePushes.push({ at: event.createdAt, beforeSha: event.beforeCommit?.oid });
+    }
+  }
+  if (head) commits.push(toBranchCommit(head));
+  return { commits, reviewedParents, forcePushes };
+}
+
 interface GraphQLCheckRunNode {
   __typename: 'CheckRun';
   name: string;
@@ -198,13 +246,7 @@ interface GraphQLStatusContextNode {
 
 type GraphQLRollupContextNode = GraphQLCheckRunNode | GraphQLStatusContextNode | { __typename: string };
 
-interface GraphQLCommitNode {
-  oid: string;
-  authoredDate: string | null;
-  committedDate: string | null;
-  author: { email?: string | null; user: GraphQLActor | null } | null;
-  committer: GraphQLGitActor;
-  parents?: { nodes: Array<{ oid: string }> };
+interface GraphQLCommitNode extends GraphQLCommitFields {
   status: {
     state: string;
     contexts: Array<{ context: string; state: string; description: string | null }>;
@@ -241,7 +283,7 @@ interface GraphQLPullRequestNode {
       submittedAt: string | null;
       author: GraphQLActor | null;
       authorAssociation?: string | null;
-      commit?: { oid: string; parents: { nodes: Array<{ oid: string }> } } | null;
+      commit?: GraphQLCommitRef;
     }>;
   };
   reviewThreads: {
@@ -270,6 +312,14 @@ interface GraphQLPullRequestNode {
 
 /** Shape of the aliased batch response: `{ pr0: { pullRequest }, pr1: { ... }, ... }`. */
 type BatchResponse = Record<string, { pullRequest: GraphQLPullRequestNode | null } | null>;
+
+const COMMIT_FIELDS = `
+        oid
+        authoredDate
+        committedDate
+        author { email user { login } }
+        committer { email user { login } }
+        parents(first: 2) { nodes { oid } }`;
 
 const PR_FIELDS = `
   databaseId
@@ -308,21 +358,15 @@ const PR_FIELDS = `
   timelineItems(last: ${TIMELINE_CAP}, itemTypes: [PULL_REQUEST_COMMIT, HEAD_REF_FORCE_PUSHED_EVENT, REVIEW_REQUESTED_EVENT, LABELED_EVENT]) {
     nodes {
       __typename
-      ... on PullRequestCommit { commit { authoredDate committedDate author { user { login } } committer { user { login } } } }
-      ... on HeadRefForcePushedEvent { createdAt actor { login __typename } }
+      ... on PullRequestCommit { commit {${COMMIT_FIELDS} } }
+      ... on HeadRefForcePushedEvent { createdAt actor { login __typename } beforeCommit { oid parents(first: 1) { nodes { oid } } } }
       ... on ReviewRequestedEvent { createdAt actor { login __typename } }
       ... on LabeledEvent { createdAt actor { login __typename } }
     }
   }
   commits(last: 1) {
     nodes {
-      commit {
-        oid
-        authoredDate
-        committedDate
-        author { email user { login } }
-        committer { email user { login } }
-        parents(first: 1) { nodes { oid } }
+      commit {${COMMIT_FIELDS}
         status { state contexts { context state description } }
         statusCheckRollup {
           contexts(first: ${CI_CONTEXTS_CAP}) {
@@ -463,24 +507,6 @@ export function normalizePRNode(node: GraphQLPullRequestNode | null | undefined)
   );
 
   const commit = node.commits.nodes[0]?.commit;
-  // The commit the latest change request was made against and its parent: a
-  // head rebased off that parent has not addressed the review (#2042).
-  const reviewedSha = getChangesRequestedCommitSha(reviews);
-  const reviewedCommit = node.reviews.nodes.find((r) => r.commit?.oid === reviewedSha)?.commit;
-  const commitInfo: CommitInfo = {
-    date: commitDateOf({
-      authorDate: commit?.authoredDate,
-      committerDate: commit?.committedDate,
-      authorLogin: commit?.author?.user?.login,
-      committerLogin: commit?.committer?.user?.login,
-      authorEmail: commit?.author?.email,
-      committerEmail: commit?.committer?.email,
-      parentSha: commit?.parents?.nodes[0]?.oid,
-      reviewedParentSha: reviewedCommit?.parents.nodes[0]?.oid,
-      reviewedSha,
-    }),
-    author: commit?.author?.user?.login ?? undefined,
-  };
 
   return {
     kind: 'ok',
@@ -497,7 +523,7 @@ export function normalizePRNode(node: GraphQLPullRequestNode | null | undefined)
       reviewComments,
       activityEvents: toActivityEvents(node.timelineItems?.nodes ?? []),
       ciStatus: toCIStatus(commit),
-      commitInfo,
+      branchHistory: toBranchHistory(node),
     },
   };
 }
@@ -507,18 +533,6 @@ export function chunk<T>(items: T[], size: number): T[][] {
   const out: T[][] = [];
   for (let i = 0; i < items.length; i += size) out.push(items.slice(i, i + size));
   return out;
-}
-
-/**
- * Detect GitHub's primary GraphQL rate limit. Unlike a REST 429/403, an
- * exhausted GraphQL point budget arrives as an HTTP 200 with an
- * `errors[].type === 'RATE_LIMITED'` entry and NO numeric `.status`, so the
- * HTTP-status-based {@link isRateLimitOrAuthError} misses it. Treat it as fatal
- * (rethrow) rather than silently absorbing it into the REST fallback.
- */
-export function isGraphqlRateLimited(err: unknown): boolean {
-  const errors = (err as { errors?: Array<{ type?: string } | null> } | null)?.errors;
-  return Array.isArray(errors) && errors.some((e) => e?.type === 'RATE_LIMITED');
 }
 
 /**

@@ -9,6 +9,7 @@ import { describe, it, expect } from 'vitest';
 import {
   determineStatus,
   isCommitAfterComment,
+  isContributorCommit,
   normalizeToEpochMs,
   STALE_CI_DEMOTION_DAYS,
 } from './status-determination.js';
@@ -168,42 +169,22 @@ describe('determineStatus changes_addressed detection', () => {
   });
 });
 
-describe('determineStatus commit author filtering (#547, #568)', () => {
-  it('should return needs_response when HEAD commit is by a non-contributor', () => {
-    expect(
-      callDetermineStatus({
-        hasUnrespondedComment: true,
-        reviewDecision: 'changes_requested',
-        latestCommitDate: '2026-02-08T12:00:00Z',
-        latestCommitAuthor: 'maintainer-user',
-        contributorUsername: 'contributor-user',
-        lastMaintainerCommentDate: '2026-02-07T10:00:00Z',
-      }),
-    ).toEqual({
-      status: 'needs_addressing',
-      actionReason: 'needs_response',
-      stalenessTier: 'active',
-      actionReasons: ['needs_response'],
-    });
+describe('isContributorCommit (#547, #568)', () => {
+  it.each([
+    ['the contributor', 'contributor-user', true],
+    ['the contributor in another case', 'Contributor-User', true],
+    ['an unknown author (degrades to the contributor)', undefined, true],
+    ['the autofix CI bot', 'autofix-ci[bot]', true],
+    ['the prettier CI bot', 'prettier-ci[bot]', true],
+    ['the pre-commit CI bot', 'pre-commit-ci[bot]', true],
+    ['a maintainer', 'maintainer-user', false],
+    ['a bot that does not fix CI', 'github-actions[bot]', false],
+  ])('%s', (_label, author, expected) => {
+    expect(isContributorCommit(author, 'contributor-user')).toBe(expected);
   });
+});
 
-  it('should return changes_addressed when HEAD commit is by the contributor', () => {
-    expect(
-      callDetermineStatus({
-        hasUnrespondedComment: true,
-        reviewDecision: 'changes_requested',
-        latestCommitDate: '2026-02-08T12:00:00Z',
-        latestCommitAuthor: 'contributor-user',
-        contributorUsername: 'contributor-user',
-        lastMaintainerCommentDate: '2026-02-07T10:00:00Z',
-      }),
-    ).toEqual({
-      status: 'waiting_on_maintainer',
-      waitReason: 'changes_addressed',
-      stalenessTier: 'active',
-    });
-  });
-
+describe('determineStatus commit dates against a comment', () => {
   it('should return needs_response when commit is within 2 minutes of comment (race condition)', () => {
     expect(
       callDetermineStatus({
@@ -211,8 +192,6 @@ describe('determineStatus commit author filtering (#547, #568)', () => {
         reviewDecision: 'changes_requested',
         // 44 seconds after comment — not enough time to address feedback
         latestCommitDate: '2026-02-07T10:00:44Z',
-        latestCommitAuthor: 'contributor-user',
-        contributorUsername: 'contributor-user',
         lastMaintainerCommentDate: '2026-02-07T10:00:00Z',
       }),
     ).toEqual({
@@ -223,126 +202,26 @@ describe('determineStatus commit author filtering (#547, #568)', () => {
     });
   });
 
-  it('should degrade gracefully when commit author is unknown', () => {
-    expect(
-      callDetermineStatus({
-        hasUnrespondedComment: true,
-        reviewDecision: 'changes_requested',
-        latestCommitDate: '2026-02-08T12:00:00Z',
-        // No author info — degrade gracefully (treat as contributor)
-        latestCommitAuthor: undefined,
-        contributorUsername: 'contributor-user',
-        lastMaintainerCommentDate: '2026-02-07T10:00:00Z',
-      }),
-    ).toEqual({
-      status: 'waiting_on_maintainer',
-      waitReason: 'changes_addressed',
-      stalenessTier: 'active',
+  it('should judge the comment by its own commit date when one is given (#2135)', () => {
+    const result = callDetermineStatus({
+      hasUnrespondedComment: true,
+      latestCommitDate: '2026-02-08T12:00:00Z',
+      latestCommitDateForComment: '2026-02-01T12:00:00Z',
+      lastMaintainerCommentDate: '2026-02-07T10:00:00Z',
     });
+    expect(result.actionReason).toBe('needs_response');
   });
 
-  it('should handle case-insensitive author comparison', () => {
-    expect(
-      callDetermineStatus({
-        hasUnrespondedComment: true,
-        reviewDecision: 'changes_requested',
-        latestCommitDate: '2026-02-08T12:00:00Z',
-        latestCommitAuthor: 'ContributorUser',
-        contributorUsername: 'contributoruser',
-        lastMaintainerCommentDate: '2026-02-07T10:00:00Z',
-      }),
-    ).toEqual({
-      status: 'waiting_on_maintainer',
-      waitReason: 'changes_addressed',
-      stalenessTier: 'active',
+  it('should not count a comment as settled by its author while the PR is not approved (#2187)', () => {
+    // The commenter approved later, but another reviewer's change request stands.
+    const result = callDetermineStatus({
+      hasUnrespondedComment: true,
+      reviewDecision: 'changes_requested',
+      lastMaintainerCommentDate: '2026-02-05T10:00:00Z',
+      unansweredComments: [{ createdAt: '2026-02-05T10:00:00Z', authorApprovalDate: '2026-02-07T10:00:00Z' }],
     });
-  });
-
-  it('should return needs_changes when non-contributor commit after changes_requested review', () => {
-    // Non-contributor commit should not count — still needs_changes
-    expect(
-      callDetermineStatus({
-        reviewDecision: 'changes_requested',
-        latestCommitDate: '2026-02-09T10:00:00Z',
-        latestCommitAuthor: 'maintainer-user',
-        contributorUsername: 'contributor-user',
-        latestChangesRequestedDate: '2026-02-08T11:52:22Z',
-      }),
-    ).toEqual({
-      status: 'needs_addressing',
-      actionReason: 'needs_changes',
-      stalenessTier: 'active',
-      actionReasons: ['needs_changes'],
-    });
-  });
-
-  it('should return changes_addressed when HEAD commit is by a CI bot (#568)', () => {
-    // Bot commits represent contributor work — should count as changes_addressed
-    expect(
-      callDetermineStatus({
-        hasUnrespondedComment: true,
-        reviewDecision: 'changes_requested',
-        latestCommitDate: '2026-02-08T12:00:00Z',
-        latestCommitAuthor: 'autofix-ci[bot]',
-        contributorUsername: 'contributor-user',
-        lastMaintainerCommentDate: '2026-02-07T10:00:00Z',
-      }),
-    ).toEqual({
-      status: 'waiting_on_maintainer',
-      waitReason: 'changes_addressed',
-      stalenessTier: 'active',
-    });
-  });
-
-  it('should return changes_addressed when CI bot commit after changes_requested review (#568)', () => {
-    // Bot commit after changes_requested review = contributor addressed changes
-    expect(
-      callDetermineStatus({
-        reviewDecision: 'changes_requested',
-        latestCommitDate: '2026-02-09T10:00:00Z',
-        latestCommitAuthor: 'prettier-ci[bot]',
-        contributorUsername: 'contributor-user',
-        latestChangesRequestedDate: '2026-02-08T11:52:22Z',
-      }),
-    ).toEqual({
-      status: 'waiting_on_maintainer',
-      waitReason: 'changes_addressed',
-      stalenessTier: 'active',
-    });
-  });
-
-  it('should return changes_addressed when pre-commit-ci[bot] commits after review (#568)', () => {
-    expect(
-      callDetermineStatus({
-        reviewDecision: 'changes_requested',
-        latestCommitDate: '2026-02-09T10:00:00Z',
-        latestCommitAuthor: 'pre-commit-ci[bot]',
-        contributorUsername: 'contributor-user',
-        latestChangesRequestedDate: '2026-02-08T11:52:22Z',
-      }),
-    ).toEqual({
-      status: 'waiting_on_maintainer',
-      waitReason: 'changes_addressed',
-      stalenessTier: 'active',
-    });
-  });
-
-  it('should NOT treat non-CI bot commits as contributor work (#568)', () => {
-    // Non-CI bot commits should NOT count as addressing feedback
-    expect(
-      callDetermineStatus({
-        reviewDecision: 'changes_requested',
-        latestCommitDate: '2026-02-09T10:00:00Z',
-        latestCommitAuthor: 'github-actions[bot]',
-        contributorUsername: 'contributor-user',
-        latestChangesRequestedDate: '2026-02-08T11:52:22Z',
-      }),
-    ).toEqual({
-      status: 'needs_addressing',
-      actionReason: 'needs_changes',
-      stalenessTier: 'active',
-      actionReasons: ['needs_changes'],
-    });
+    expect(result.status).toBe('needs_addressing');
+    expect(result.actionReason).toBe('needs_response');
   });
 });
 

@@ -202,6 +202,44 @@ describe('searchAllPages (#1928)', () => {
     expect(result.truncated).toBe(true);
   });
 
+  it('goes on past a page that came back short while the total says there is more (#2137)', async () => {
+    const fetchPage = vi
+      .fn()
+      .mockResolvedValueOnce({ data: { total_count: 150, items: itemsFrom(1, 99) } })
+      .mockResolvedValueOnce({ data: { total_count: 150, items: itemsFrom(101, 50) } });
+
+    const result = await searchAllPages(fetchPage);
+
+    expect(result.items).toHaveLength(149);
+    expect(result).toMatchObject({ pagesRead: 2, truncated: true });
+  });
+
+  it.each([
+    ['the first page', [], 80],
+    ['the last page', itemsFrom(1, 100), 150],
+  ])(
+    'reads an empty page as incomplete when the total says it has results: %s (#2137)',
+    async (_label, page1, total) => {
+      const fetchPage = vi
+        .fn()
+        .mockResolvedValueOnce({ data: { total_count: total, items: page1 } })
+        .mockResolvedValue({ data: { total_count: total, items: [] } });
+
+      const result = await searchAllPages(fetchPage);
+
+      expect(result).toMatchObject({ incomplete: true, truncated: true });
+    },
+  );
+
+  it('stops after the first page when the total exceeds maxResults', async () => {
+    const fetchPage = vi.fn().mockResolvedValue({ data: { total_count: 201, items: itemsFrom(1, 100) } });
+
+    const result = await searchAllPages(fetchPage, 3, 100, 200);
+
+    expect(fetchPage).toHaveBeenCalledTimes(1);
+    expect(result).toMatchObject({ totalCount: 201, truncated: true });
+  });
+
   it('keeps the pages read when a later page fails, and hands back the error', async () => {
     const fetchPage = vi
       .fn()
