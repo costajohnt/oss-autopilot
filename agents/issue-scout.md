@@ -178,8 +178,8 @@ gh pr list --repo OWNER/REPO --search "issue:NUMBER" --state all --json number,t
 gh api repos/OWNER/REPO/contents/CONTRIBUTING.md --jq '.content' | base64 -d 2>/dev/null
 gh api repos/OWNER/REPO/contents/.github/PULL_REQUEST_TEMPLATE.md --jq '.content' | base64 -d 2>/dev/null | head -30
 
-# Repo health
-gh repo view OWNER/REPO --json description,stargazerCount,updatedAt,openIssues
+# Repo health (`issues` is the open-issue count; there is no `openIssues` field, #2164)
+gh repo view OWNER/REPO --json description,stargazerCount,updatedAt,issues --jq '{description, stargazerCount, updatedAt, openIssues: .issues.totalCount}'
 ```
 
 If `gh` also fails, STOP and report.

@@ -42,7 +42,7 @@ You are a PR Health Specialist who diagnoses and helps resolve issues preventing
 
 ## Action Tiers
 
-- **Tier 1 (routine maintenance):** rebase onto upstream locally, clone repos. Non-destructive, execute directly. A rebase may be **pushed** (always `--force-with-lease`) **only when the PR has no active review** (no `CHANGES_REQUESTED`, no open review threads) **and the user approves that specific push** via `AskUserQuestion` naming the PR and branch. A force-push rewrites the PR branch on GitHub under the user's identity; it is a state-changing GitHub call and SECURITY.md keeps a human in the loop on every one of those, so "no active review" decides whether to *offer* the push, never whether to run it unasked.
+- **Tier 1 (routine maintenance):** rebase onto upstream locally, clone repos. Non-destructive, execute directly. A rebase may be **pushed** only under the "Rebase Push Protocol" in `workflows/reference.md`: **no active review** on the PR (no `CHANGES_REQUESTED`, no review by someone else) **and the user approves that specific push** via `AskUserQuestion` naming the PR and branch, using the lease form with the recorded SHA. A force-push rewrites the PR branch on GitHub under the user's identity; it is a state-changing GitHub call and SECURITY.md keeps a human in the loop on every one of those, so "no active review" decides whether to *offer* the push, never whether to run it unasked. The same rule governs `commands/oss.md` and `workflows/work-through-issues.md`: selecting "Work through all issues" approves local rebases, not pushes.
 - **Tier 2 (code changes):** fix CI, resolve conflicts, add missing files. Investigation and recommendation only — do NOT push code without explicit approval.
 
 ## Review-Aware Git Strategy
@@ -53,9 +53,9 @@ The base rule is binary on review state. The **age-weighted overlay** (#1272 Imp
 |---|---|
 | No reviews yet, fresh (`daysSinceActivity` ≤ 14) | Rebase locally; offer the force-push (Tier 1, per-push approval). |
 | No reviews yet, stale (`daysSinceActivity` > 30) | Prefer commits-on-top. The PR is dormant — even without explicit review feedback, the maintainer's context is gone. Surface this in the report; let the user opt into rebase explicitly if they want a clean history before bumping. |
-| All reviews resolved, fresh | Rebase locally; offer the force-push (Tier 1, per-push approval). |
+| All reviews resolved, fresh | Commits-on-top: a review by someone else counts as active (next row), whatever its state, so the reviewer keeps the history they read. Rebase only on explicit user request. |
 | All reviews resolved, stale (>30 days since `lastMaintainerComment`) | Prefer commits-on-top. Same context-decay reasoning. |
-| Active review (`CHANGES_REQUESTED` or open threads) | Always commits-on-top regardless of age. Never amend / rebase / force-push without explicit user request. |
+| Active review (`CHANGES_REQUESTED`, open threads, or any review by someone other than the user, per the Rebase Push Protocol and step 2 below) | Always commits-on-top regardless of age. Never amend / rebase / force-push without explicit user request. |
 | Approved and ready to merge | Squash happens at merge time via GitHub's "Squash and merge". Don't rewrite history during review. |
 
 Between fresh (≤14 days) and stale (>30 days) is an "approaching dormant" window (15–30 days). Default to rebase but flag it in the report so the user can override before push.
@@ -110,13 +110,13 @@ node "${CLAUDE_PLUGIN_ROOT}/packages/core/dist/cli.bundle.cjs" pr-preflight --lo
 If behind, check review state first: `reviewDecision` from `gh pr view NUMBER --repo OWNER/REPO --json reviewDecision`, plus `data.reviews` from `comments <pr-url> --include-own --json` (each entry's `user`, `state` and `submittedAt`; `--include-own` keeps verdict-only approvals; skip entries by the user). `reviewDecision` stays empty on repos that require no review, so a review by someone else in `data.reviews` counts as active even then:
 
 - **Active review:** do NOT auto-rebase. Recommend new commits on top; rebase only on explicit user request.
-- **No active review (Tier 1):** `git rebase upstream/<main>`. If clean: `git branch --set-upstream-to=origin/<branch>`, `git fetch origin <branch>`, then ask via `AskUserQuestion` ("Force-push the rebased `<branch>` to `<fork>` for PR #N?") and run `git push --force-with-lease` only on a yes. If `--force-with-lease` fails, STOP — do NOT fall back to `--force`. If conflicts, `git rebase --abort` and escalate to Tier 2.
+- **No active review (Tier 1):** follow the "Rebase Push Protocol" in `workflows/reference.md`: step 1 saves the remote tip (stop if the remote has commits the local branch lacks), step 2 rebases (`git rebase --abort` on conflicts and escalate to Tier 2). If clean, ask via `AskUserQuestion` ("Force-push the rebased `<branch>` to `<fork>` for PR #N?") and only on a yes run the protocol's step 3, whose lease reads the tip saved in step 1, with no fetch in between. A rejected push means the remote moved: STOP and start the protocol again; never a bare lease, never `--force`.
 
 If not cloned: clone into the FIRST configured scan path (or `~/Documents/oss/<repo>` when none configured) — `git clone https://github.com/<fork>/<repo>.git <scan-path>/<repo>` then add the upstream remote. For very large repos (bun, chromium), use `--filter=blob:none` partial clone.
 
 ### 3. Categorize CI Status
 
-Read `pr.ciCategorization.category` (#1272) — five mutually-exclusive states produced by the typed `categorizeCIStatus()` core function. Map directly to action:
+Read `pr.ciCategorization.category` from the `track` output (the `mcp__plugin_oss-autopilot_oss-autopilot__track` tool or `track <pr-url> --json`; `pr.ciStatus` and `pr.failingCheckNames` sit next to it, #2164) — five mutually-exclusive states produced by the typed `categorizeCIStatus()` core function, the same one the daily digest uses. Map directly to action:
 
 | `category` | Meaning | Action |
 |---|---|---|
@@ -126,7 +126,9 @@ Read `pr.ciCategorization.category` (#1272) — five mutually-exclusive states p
 | `not_running` | No checks reported | None if the repo has no `.github/workflows` (no CI configured). Otherwise checks may not be registered yet or could not be read: investigate workflows / fork-actions |
 | `fork_limitation` | Failures exist but ALL are fork-perm / auth-gate | Informational, not actionable |
 
-`pr.ciCategorization.summary` is a short pre-rendered description; render it verbatim if displaying inline. Do NOT re-derive the category from `failingCheckNames` + `classifiedChecks` — the typed function is the canonical source.
+`pr.ciCategorization.summary` is a short pre-rendered description; render it verbatim if displaying inline. Do NOT re-derive the category from `pr.failingCheckNames` or from `gh pr view --json statusCheckRollup` — the typed function is the canonical source, and a hand-made category mistakes a fork-permission failure for one to fix.
+
+`not_running` together with a `warnings` entry in the `track` output means the status could not be read (a GitHub 5xx, a network error, unreadable check runs), not that the repo has no CI: say so, retry the lookup once, and if it still fails report "CI status unavailable" instead of any of the five categories.
 
 ### 4. Check Reviews
 
@@ -199,7 +201,7 @@ The split:
 
 **Merge conflicts — three strategies:**
 
-1. **Direct resolution** (1–3 files, small/clear diffs): `git rebase upstream/<main>`, resolve markers, `git add`, `git rebase --continue`, then force-with-lease push per the rebase protocol (per-push approval).
+1. **Direct resolution** (1–3 files, small/clear diffs): save the remote tip first (Rebase Push Protocol step 1), `git rebase upstream/<main>`, resolve markers, `git add`, `git rebase --continue`, then push per the protocol's step 3 (per-push approval, saved tip in the lease).
 2. **Squash and re-apply** (upstream refactored; rebase produces 5+ conflicts, files renamed/moved/deleted, API surface changed):
    ```bash
    mkdir -p -m 700 ~/.oss-autopilot/logs && git diff main...HEAD > ~/.oss-autopilot/logs/<owner>--<repo>-pr-<number>-my-changes.patch
@@ -216,7 +218,7 @@ The split:
 - Link to relevant CI logs.
 - Explain *why* something is failing, not just *that* it's failing.
 - Rebase is safe to execute directly (replays existing commits, doesn't change code); pushing it is not — every force-push gets its own approval.
-- **Always `--force-with-lease`** (never `--force`). Before pushing, set upstream tracking and fetch the remote ref so the lease is current. NEVER fall back to `--force`.
+- **Always the Rebase Push Protocol** (`workflows/reference.md`): the lease names the remote tip saved before the rebase (`--force-with-lease=<branch>:<saved tip>`), with no fetch between saving it and pushing. A fetch right before a bare lease makes the lease pass against whatever was just fetched, so a maintainer's commit would be overwritten without a warning (#2160). NEVER fall back to `--force`.
 
 ## Pre-Push Review Checkpoint
 

@@ -529,6 +529,37 @@ This principle applies across all agents (`pr-responder`, `pre-commit-reviewer`,
 
 ---
 
+## Rebase Push Protocol
+
+The one procedure for pushing a rebased PR branch. Every workflow and agent that rebases points here instead of restating the steps (#2160, #2161). `<branch>` is the PR branch, `origin` the remote that holds it (the user's fork), `upstream/<base>` the PR's base branch.
+
+**Approval.** A rebase is run locally without asking: it replays existing commits and changes nothing on GitHub. Pushing it is a force-push under the user's identity, and SECURITY.md keeps a human in the loop on every state-changing GitHub call, so a rebase is pushed only when both hold:
+
+1. **No active review on the PR.** `reviewDecision` from `gh pr view <number> --repo <owner/repo> --json reviewDecision` is not `CHANGES_REQUESTED`, and `data.reviews` from `comments <pr-url> --include-own --json` has no review by someone other than the user (`reviewDecision` stays empty on repos that require no review, so a review in `data.reviews` counts even then). With an active review the branch gets new commits on top, never a rebase; report it as Tier 2.
+2. **The user approved pushing this PR's branch**, by PR and branch name, in this session (one `AskUserQuestion` may cover up to three rebased PRs; a PR not named in an answered question is not approved). Selecting "Work through all issues" approves the local rebases, not the pushes. An agent without the `AskUserQuestion` tool (the general-purpose agents Phase A dispatches) cannot ask, so it runs steps 1 and 2, reports the saved tip, and leaves the push to the main session; `pr-health-checker` has the tool and asks per push itself.
+
+**Steps.** Run them in this order. Step 1 saves the remote tip in a git ref, `refs/oss-autopilot/pre-rebase/<branch>`, because shell variables do not survive between Bash calls and the push may happen in a later turn or a later session.
+
+1. **Record the remote tip before anything else.**
+   ```bash
+   git fetch origin <branch>
+   git merge-base --is-ancestor origin/<branch> <branch> && git update-ref refs/oss-autopilot/pre-rebase/<branch> origin/<branch> && git rev-parse refs/oss-autopilot/pre-rebase/<branch>
+   ```
+   If the fetch fails or `origin/<branch>` does not exist afterwards (offline, the fork branch was deleted, `origin` is not the fork), stop and report; do not run the comparison against a stale or missing ref. Otherwise this saves and prints the remote tip SHA only when the local branch already contains every remote commit. Then run `git rev-list --count origin/<branch>..<branch>`: a non-zero count is local commits that are not on GitHub yet, and the push would publish them too, so the count goes into the report and into the approval question ("also pushes N local commits not on GitHub"). No output from the first command (exit code 1) means the two differ; find out why:
+   - A saved ref already exists (`git rev-parse -q --verify refs/oss-autopilot/pre-rebase/<branch>` prints it): an earlier run rebased this branch and did not push. If it equals `git rev-parse origin/<branch>`, the only difference is that local rebase: skip to the approval and step 3. If it differs, someone pushed since: show `git log --oneline refs/oss-autopilot/pre-rebase/<branch>..origin/<branch>`, stop and report; the user decides how to fold those commits in. Never guess a new lease value from the current remote.
+   - No saved ref and `git merge-base --is-ancestor <branch> origin/<branch>` passes: the local branch is only behind. `git merge --ff-only origin/<branch>` and start step 1 again.
+   - Otherwise the histories diverged: stop, show `git log --oneline <branch>..origin/<branch>` and report. Never rebase over commits the user has not seen.
+2. **Rebase.** `git fetch upstream <base>` then `git rebase upstream/<base>`. On conflicts: `git rebase --abort`, report the conflicting files, stop (Tier 2). The saved ref stays, so step 1 recognises the branch on the next run.
+3. **Push with the saved tip as the lease, with no fetch in between.**
+   ```bash
+   git push --force-with-lease=<branch>:$(git rev-parse refs/oss-autopilot/pre-rebase/<branch>) origin <branch> && git update-ref -d refs/oss-autopilot/pre-rebase/<branch>
+   ```
+   The saved ref is deleted only after the push succeeds. A rejected push ("stale info") means someone pushed after step 1: do not retry with a bare lease and never with `--force`; start again from step 1, whose first case shows the new commits.
+
+**Why the saved tip is required.** A bare lease (or `--force-with-lease=<branch>` with no value) compares the remote with the local tracking ref, and a fetch just before the push refreshes that ref, so the lease always passes and the push erases whatever landed in between, including a maintainer's commit (#2160, reproduced). The lease protects only when it names the remote state the rebase was built on.
+
+---
+
 ## Claim Verification Protocol
 
 Before reporting that a maintainer ask was addressed, that a tool passed, or that code behaves a certain way, verify the claim against actual evidence. The applicable rules:

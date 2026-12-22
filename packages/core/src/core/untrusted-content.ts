@@ -29,11 +29,12 @@
  *    / `userLastCommentBody` in the daily/startup JSON. The producer
  *    (`issue-conversation.ts`) stays raw because the dashboard SPA and the
  *    CLI text renderers consume the same objects.
- *  - MCP-only surfaces (#1455): PR titles and branch-ref names via
- *    {@link fenceFetchedPRTitles} (mcp-server resources.ts / prompts.ts),
- *    every title and branch-ref string in MCP tool results via
- *    {@link fenceTitlesDeep} (mcp-server tools.ts `wrapTool`, #1931),
- *    and stored guidelines provenance via {@link labelGuidelinesContent}.
+ *  - MCP-only surfaces (#1455): every title, branch-ref and issue-label
+ *    string in MCP tool results (mcp-server tools.ts `wrapTool`, #1931),
+ *    resource payloads (resources.ts `resourceContent`) and prompt data
+ *    (prompts.ts) via {@link fenceTitlesDeep} (#2144), and stored
+ *    guidelines provenance via {@link labelGuidelinesContent}.
+ *    {@link fenceFetchedPRTitles} does the same for one FetchedPR.
  *    These do NOT apply on the CLI envelope — see the helpers' docs.
  *
  * Human-facing display paths unwrap with {@link safeExtractFromFence}.
@@ -165,7 +166,9 @@ export function fenceFetchedPR<T extends FenceablePR>(pr: T): T {
  *    fencing titles there would change the CLI contract (goldens + agent
  *    parsing) for no security gain.
  *  - An arbitrary MCP host LLM never sees that awareness block, so the MCP
- *    resources/prompts apply this helper on top of {@link fenceFetchedPR}.
+ *    surfaces fence titles on top of {@link fenceFetchedPR}; since #2144 the
+ *    resources and prompts do it with {@link fenceTitlesDeep} over the whole
+ *    payload, and this helper remains for fencing a single FetchedPR.
  *
  * Composes safely with {@link fenceFetchedPR} (disjoint fields), and is
  * applied to already-body-fenced digest PRs without double-wrapping.
@@ -227,8 +230,9 @@ function fenceRowLabels(obj: Record<string, unknown>, labels: unknown[], label: 
 /**
  * Fence every non-empty PR/issue title and branch-ref string anywhere in an
  * MCP tool result (#1931), and each label of an issue or PR row (#2046).
- * Tool results reach an arbitrary MCP host LLM that never sees the "Prompt
- * Injection Awareness" block, the same reason {@link fenceFetchedPRTitles} exists for resources and prompts, but tool
+ * Tool results, resource payloads and prompt data reach an arbitrary MCP
+ * host LLM that never sees the "Prompt Injection Awareness" block, the same
+ * reason {@link fenceFetchedPRTitles} exists for a single PR, but these
  * payloads have no single shape, so this walks the whole value and matches
  * by key. Field names and types are unchanged; only the string values gain
  * the fence. Never skips a value that already looks fenced: an attacker can

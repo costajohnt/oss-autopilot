@@ -125,6 +125,13 @@ export interface CIStatusResult {
   status: CIStatus;
   failingCheckNames: string[];
   failingCheckConclusions: Map<string, string>;
+  /**
+   * Set when `status` is `unknown` because the checks could not be read (a
+   * 5xx, a network error, a non-rate-limit 403), not because the commit has
+   * no checks (#2164). Callers that show the status to an agent surface it:
+   * without it a transient GitHub error reads as "no CI configured".
+   */
+  lookupError?: string;
 }
 
 /**

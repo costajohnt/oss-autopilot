@@ -12,6 +12,7 @@
  */
 
 import { getOctokit, requireGitHubToken } from '../core/index.js';
+import { categorizeCIStatus, classifyFailingChecks, getCIStatus } from '../core/ci-analysis.js';
 import { ValidationError } from '../core/errors.js';
 import type { TrackOutput } from '../formatters/json.js';
 import { validateUrl, PR_URL_PATTERN, validateGitHubUrl } from './validation.js';
@@ -22,11 +23,16 @@ import { parseGitHubUrl } from '../core/urls.js';
  *
  * In v2 this is a read-only lookup. PRs are discovered automatically on each
  * `daily` run; this command exists for one-off inspection of a specific PR's
- * shape (title, repo, number).
+ * shape (title, repo, number) and its CI state.
+ *
+ * The CI fields are the ones the pr-health-checker agent reads (#2164):
+ * `ciStatus`, `failingCheckNames` and the `ciCategorization` that
+ * `categorizeCIStatus()` derives from them, computed exactly as the daily
+ * digest computes them for every open PR.
  *
  * @param options - Track options
  * @param options.prUrl - Full GitHub PR URL
- * @returns PR metadata (repo, number, title, url)
+ * @returns PR metadata (repo, number, title, URL, CI status and categorization)
  * @throws {ValidationError} If the URL is not a valid GitHub PR URL
  */
 export async function runTrack(options: { prUrl: string }): Promise<TrackOutput> {
@@ -41,16 +47,31 @@ export async function runTrack(options: { prUrl: string }): Promise<TrackOutput>
     throw new ValidationError(`Invalid PR URL: ${options.prUrl}`);
   }
 
-  const { owner, repo, number } = parsed;
+  const { owner, repo: repoName, number } = parsed;
 
-  const { data: ghPR } = await octokit.pulls.get({ owner, repo, pull_number: number });
+  const { data: ghPR } = await octokit.pulls.get({ owner, repo: repoName, pull_number: number });
 
+  const {
+    status: ciStatus,
+    failingCheckNames,
+    failingCheckConclusions,
+    lookupError,
+  } = await getCIStatus(octokit, owner, repoName, ghPR.head.sha);
+  const classifiedChecks = classifyFailingChecks(failingCheckNames, failingCheckConclusions);
+  const ciCategorization = categorizeCIStatus({ ciStatus, failingCheckNames, classifiedChecks });
+
+  const repo = `${owner}/${repoName}`;
+  const title = ghPR.title;
+  const url = options.prUrl;
+  // A failed lookup must not read as "no CI configured" (#2164): getCIStatus
+  // only logs it to stderr, which an MCP host never shows the agent.
+  const warnings = lookupError
+    ? [
+        `CI status could not be read (${lookupError}): ciStatus is unknown and ciCategorization is not_running for that reason, not because ${repo} has no CI. Retry before concluding anything about CI.`,
+      ]
+    : undefined;
   return {
-    pr: {
-      repo: `${owner}/${repo}`,
-      number,
-      title: ghPR.title,
-      url: options.prUrl,
-    },
+    pr: { repo, number, title, url, ciStatus, failingCheckNames, ciCategorization },
+    ...(warnings && { warnings }),
   };
 }

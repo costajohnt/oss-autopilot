@@ -192,6 +192,14 @@ describe('tool execution', () => {
       expect(mockRunSearch).toHaveBeenCalledWith({ maxResults: 15 });
     });
 
+    it('passes full through to runSearch, as the CLI --full does (#2147)', async () => {
+      mockRunSearch.mockResolvedValueOnce({ candidates: [] });
+
+      await client.callTool({ name: 'search', arguments: { full: true } });
+
+      expect(mockRunSearch).toHaveBeenCalledWith({ maxResults: 15, full: true });
+    });
+
     // Previously the handler silently clamped maxResults > 100 to the cap.
     // After #1058 M41, the Zod schema rejects values over the cap with a
     // proper JSON-RPC -32602 InvalidParams error so misuse is surfaced

@@ -698,3 +698,270 @@ describe('no prompt file opens a PR with a bare `gh pr create` or `gh pr new` (#
     expect(offenders).toEqual([]);
   });
 });
+
+// ── Shell captures that no one reads (#2163) ──────────────────────────────
+//
+// A fenced block that stores a command's output in a shell variable and never
+// uses it prints nothing: the agent sees neither the output nor a failure, and
+// the variable is gone by the next Bash call, so the prose that tells it to
+// "read $OUT" cannot work. `work claim` refusals looked like silence this way.
+
+interface FencedBlock {
+  file: string;
+  /** 1-indexed line of the opening fence. */
+  startLine: number;
+  lines: string[];
+}
+
+function fencedBlocks(file: string): FencedBlock[] {
+  const lines = fs.readFileSync(file, 'utf8').split('\n');
+  const rel = path.relative(REPO_ROOT, file);
+  const blocks: FencedBlock[] = [];
+  let open: FencedBlock | null = null;
+  for (const [index, line] of lines.entries()) {
+    if (!FENCE.test(line)) {
+      if (open) open.lines.push(line);
+    } else if (open) {
+      blocks.push(open);
+      open = null;
+    } else {
+      open = { file: rel, startLine: index + 1, lines: [] };
+    }
+  }
+  return blocks;
+}
+
+/**
+ * `NAME=$(…)`, `NAME="$(…)"` or `NAME=$?` as the whole line (a trailing shell
+ * comment allowed): a capture, not an env prefix on a command.
+ */
+const CAPTURE_LINE = /^\s*([a-z_]\w*)=(?:"?\$\(.*\)"?|\$\?)\s*(?:#.*)?$/i;
+
+/** `$NAME`, `${NAME}` or `export … NAME` on the line. */
+function isVariableUsed(line: string, name: string): boolean {
+  const expansion = new RegExp(String.raw`\$\{?${name}\b`);
+  const exported = new RegExp(String.raw`\bexport\b.*\b${name}\b`);
+  return expansion.test(line) || exported.test(line);
+}
+
+/** Capture lines of `block` whose variable no other line of the block reads. */
+function unusedCaptures(block: FencedBlock): Array<{ lineNo: number; name: string; line: string }> {
+  const unused: Array<{ lineNo: number; name: string; line: string }> = [];
+  for (const [index, line] of block.lines.entries()) {
+    const name = CAPTURE_LINE.exec(line)?.[1];
+    if (name === undefined) continue;
+    const isUsed = block.lines.some((other, j) => j !== index && isVariableUsed(other, name));
+    if (!isUsed) unused.push({ name, lineNo: block.startLine + index + 1, line: line.trim() });
+  }
+  return unused;
+}
+
+describe('no fenced block captures command output into a variable it never uses (#2163)', () => {
+  it.each([
+    'OUT=$(node cli.bundle.cjs work list --json)',
+    '  OUT="$(gh repo view --json owner --jq .owner.login)"',
+    'RC=$?',
+    'TAIL=$(tail -5 "$LOG" 2>/dev/null | tr -s " ") # one line',
+  ])('recognises the capture %j', (line) => {
+    expect(CAPTURE_LINE.test(line)).toBe(true);
+  });
+
+  it.each([
+    'GITHUB_TOKEN=$(gh auth token) node cli.bundle.cjs daily --json',
+    'OSS_LOG_DIR="$HOME/.oss-autopilot/logs"',
+    'CLI_BUILD_RC=0',
+    '"$ROOT/scripts/build.sh" >"$LOG" 2>&1 || CLI_BUILD_RC=$?',
+    'node cli.bundle.cjs work list --json',
+  ])('does not mistake %j for a capture', (line) => {
+    expect(CAPTURE_LINE.test(line)).toBe(false);
+  });
+
+  it('every `VAR=$(…)` / `VAR=$?` line is read later in the same block, or the command runs bare', () => {
+    const offenders: string[] = [];
+    let captureCount = 0;
+    for (const file of listMarkdownFiles()) {
+      for (const block of fencedBlocks(file)) {
+        captureCount += block.lines.filter((line) => CAPTURE_LINE.test(line)).length;
+        for (const { lineNo, name, line } of unusedCaptures(block)) {
+          offenders.push(
+            `${block.file}:${lineNo}: ${name} is captured and never used in its block; ` +
+              `the agent sees no output and no exit code, and the variable is gone by the next Bash call\n      ${line}`,
+          );
+        }
+      }
+    }
+    // Sanity: the corpus still has captures that ARE used in their block
+    // (the CLI build helpers), so an empty match would mean the regex broke.
+    expect(captureCount).toBeGreaterThan(0);
+    expect(
+      offenders,
+      `Run the command without capturing it so its output and exit code reach the agent:\n  ` + offenders.join('\n  '),
+    ).toEqual([]);
+  });
+
+  it('no cli.bundle.cjs invocation hides its output or errors in /dev/null', () => {
+    // `2>/dev/null`, `2> /dev/null`, `&>/dev/null`, `>/dev/null 2>&1`: every
+    // spelling that sends the CLI's stdout or stderr away from the agent.
+    const devNull = /(?:\d?>>?|&>)\s*\/dev\/null/;
+    const offenders: string[] = [];
+    for (const file of listMarkdownFiles()) {
+      const rel = path.relative(REPO_ROOT, file);
+      for (const [index, line] of fs.readFileSync(file, 'utf8').split('\n').entries()) {
+        // Only a redirect AFTER the bundle path, inside the same code span,
+        // belongs to the CLI; the `gh auth token 2>/dev/null` env prefix
+        // before it (or in the next span on a prose line) is fine.
+        const tails = line.split(MARKER).slice(1);
+        if (tails.some((tail) => devNull.test(tail.split('`', 1)[0]))) {
+          offenders.push(`${rel}:${index + 1}: ${line.trim()}`);
+        }
+      }
+    }
+    expect(
+      offenders,
+      `A CLI failure must reach the agent; drop the /dev/null redirect:\n  ` + offenders.join('\n  '),
+    ).toEqual([]);
+  });
+});
+
+// ── `gh … --json` field lists (#2164) ─────────────────────────────────────
+//
+// `gh repo view --json openIssues` fails with `Unknown JSON field`, and the
+// step after it said to stop when gh fails. The field lists below are what
+// `gh <command> --json bogus` prints (gh 2.108.0); regenerate one the same way
+// when a prompt needs a field gh added since.
+
+const GH_JSON_FIELDS: Readonly<Record<string, readonly string[]>> = {
+  'pr view':
+    'additions assignees author autoMergeRequest baseRefName baseRefOid body changedFiles closed closedAt closingIssuesReferences comments commits createdAt deletions files fullDatabaseId headRefName headRefOid headRepository headRepositoryOwner id isCrossRepository isDraft labels latestReviews maintainerCanModify mergeCommit mergeStateStatus mergeable mergedAt mergedBy milestone number potentialMergeCommit projectCards projectItems reactionGroups reviewDecision reviewRequests reviews state statusCheckRollup title updatedAt url'.split(
+      ' ',
+    ),
+  'issue view':
+    'assignees author blockedBy blocking body closed closedAt closedByPullRequestsReferences comments createdAt id isPinned issueType labels milestone number parent projectCards projectItems reactionGroups state stateReason subIssues subIssuesSummary title updatedAt url'.split(
+      ' ',
+    ),
+  'repo view':
+    'archivedAt assignableUsers codeOfConduct contactLinks createdAt defaultBranchRef deleteBranchOnMerge description diskUsage forkCount fundingLinks hasDiscussionsEnabled hasIssuesEnabled hasProjectsEnabled hasWikiEnabled homepageUrl id isArchived isBlankIssuesEnabled isEmpty isFork isInOrganization isMirror isPrivate isSecurityPolicyEnabled isTemplate isUserConfigurationRepository issueTemplates issues labels languages latestRelease licenseInfo mentionableUsers mergeCommitAllowed milestones mirrorUrl name nameWithOwner openGraphImageUrl owner parent primaryLanguage projects projectsV2 pullRequestTemplates pullRequests pushedAt rebaseMergeAllowed repositoryTopics securityPolicyUrl sshUrl squashMergeAllowed stargazerCount templateRepository updatedAt url usesCustomOpenGraphImage viewerCanAdminister viewerDefaultCommitEmail viewerDefaultMergeMethod viewerHasStarred viewerPermission viewerPossibleCommitEmails viewerSubscription visibility watchers'.split(
+      ' ',
+    ),
+  'run list':
+    'attempt conclusion createdAt databaseId displayTitle event headBranch headSha name number startedAt status updatedAt url workflowDatabaseId workflowName'.split(
+      ' ',
+    ),
+  'run view':
+    'attempt conclusion createdAt databaseId displayTitle event headBranch headSha jobs name number startedAt status updatedAt url workflowDatabaseId workflowName'.split(
+      ' ',
+    ),
+};
+// `list` takes the same fields as `view` for PRs and issues.
+const GH_JSON_FIELD_LISTS: Readonly<Record<string, readonly string[]>> = {
+  ...GH_JSON_FIELDS,
+  'pr list': GH_JSON_FIELDS['pr view'],
+  'issue list': GH_JSON_FIELDS['issue view'],
+};
+
+/**
+ * `gh <noun> <verb> … --json a,b,c` anywhere on a line (prose spans and
+ * fenced code alike). Every match must resolve to a known field list, so a
+ * `gh search …` or `gh pr checks … --json` line fails until its list is added
+ * rather than slipping past unchecked.
+ */
+const GH_JSON_USE = /\bgh\s+(\w+)\s+([\w-]+)\b[^\n`]*?\s--json\s+([A-Za-z][\w,]*)/g;
+
+/** Problems with one `gh … --json a,b,c` use: unknown command, or a field gh does not print for it. */
+function ghJsonFieldProblems(command: string, fieldList: string): string[] {
+  const known = GH_JSON_FIELD_LISTS[command];
+  if (!known) return [`no field list known for \`gh ${command}\`; add it to GH_JSON_FIELDS`];
+  const problems: string[] = [];
+  const fields = fieldList.split(',').filter(Boolean);
+  for (const field of fields) {
+    if (known.includes(field)) continue;
+    const hint = nearest(field, known);
+    const suggestion = hint ? ` (did you mean '${hint}'?)` : '';
+    problems.push(`\`gh ${command} --json ${field}\` fails with "Unknown JSON field"${suggestion}`);
+  }
+  return problems;
+}
+
+describe('every `gh … --json` field list in the prompt files exists (#2164)', () => {
+  it('each field is one gh prints for that command', () => {
+    const offenders: string[] = [];
+    let useCount = 0;
+    for (const file of listMarkdownFiles()) {
+      const rel = path.relative(REPO_ROOT, file);
+      for (const [index, line] of fs.readFileSync(file, 'utf8').split('\n').entries()) {
+        for (const match of line.matchAll(GH_JSON_USE)) {
+          useCount++;
+          const problems = ghJsonFieldProblems(`${match[1]} ${match[2]}`, match[3]);
+          offenders.push(...problems.map((problem) => `${rel}:${index + 1}: ${problem}\n      ${line.trim()}`));
+        }
+      }
+    }
+    expect(useCount).toBeGreaterThan(10);
+    expect(offenders, `gh refuses these --json fields at run time:\n  ` + offenders.join('\n  ')).toEqual([]);
+  });
+});
+
+// ── One Rebase Push Protocol (#2160, #2161) ───────────────────────────────
+//
+// A bare `--force-with-lease` after a fetch always passes, so the steps that
+// were copied into three files could erase a maintainer's commit. The protocol
+// now lives once in workflows/reference.md; every other mention points there
+// and every push spells the lease with the recorded SHA.
+
+const PROTOCOL_FILE = 'workflows/reference.md';
+const PROTOCOL_HEADING = '## Rebase Push Protocol';
+
+describe('force-pushes follow the one Rebase Push Protocol (#2160, #2161)', () => {
+  it('workflows/reference.md defines the protocol with the SHA-pinned lease and the approval rule', () => {
+    const text = fs.readFileSync(path.join(REPO_ROOT, PROTOCOL_FILE), 'utf8');
+    expect(text).toContain(PROTOCOL_HEADING);
+    const protocol = text.slice(text.indexOf(PROTOCOL_HEADING));
+    // The tip is saved in a ref before the rebase and the lease reads it back,
+    // so the push works from a later turn or session and never pastes a SHA.
+    expect(protocol).toContain(
+      'git merge-base --is-ancestor origin/<branch> <branch> && git update-ref refs/oss-autopilot/pre-rebase/<branch> origin/<branch>',
+    );
+    expect(protocol).toContain(
+      'git push --force-with-lease=<branch>:$(git rev-parse refs/oss-autopilot/pre-rebase/<branch>) origin <branch>',
+    );
+    expect(protocol).toContain('No active review');
+    expect(protocol).toContain('approved pushing this PR');
+  });
+
+  it('no prompt file pushes with a bare lease (`--force-with-lease` without `=<branch>:<expected>`) or with --force', () => {
+    // `--force-with-lease=<branch>` alone still compares with the tracking
+    // ref, so the lookahead requires the explicit `<branch>:<expected>` form.
+    const bareLease = /git push\b[^\n]*--force-with-lease(?!=\S+:\S)/;
+    const plainForce = /git push\b[^\n]*\s(?:--force|-f)(?![\w-])/;
+    const offenders = listMarkdownFiles().flatMap((file) =>
+      fs
+        .readFileSync(file, 'utf8')
+        .split('\n')
+        .map((line, index) =>
+          bareLease.test(line) || plainForce.test(line)
+            ? `${path.relative(REPO_ROOT, file)}:${index + 1}: ${line.trim()}`
+            : '',
+        )
+        .filter((hit) => hit !== ''),
+    );
+    expect(
+      offenders,
+      `A bare lease passes against the ref a fetch just updated and --force checks nothing; push per the Rebase Push Protocol:\n  ` +
+        offenders.join('\n  '),
+    ).toEqual([]);
+  });
+
+  it('every other file that mentions force-with-lease points at the protocol instead of restating it', () => {
+    const offenders: string[] = [];
+    for (const file of listMarkdownFiles()) {
+      const rel = path.relative(REPO_ROOT, file);
+      if (rel === PROTOCOL_FILE) continue;
+      const text = fs.readFileSync(file, 'utf8');
+      if (text.includes('force-with-lease') && !text.includes('Rebase Push Protocol')) offenders.push(rel);
+    }
+    expect(
+      offenders,
+      `mention the "Rebase Push Protocol" in workflows/reference.md:\n  ` + offenders.join('\n  '),
+    ).toEqual([]);
+  });
+});

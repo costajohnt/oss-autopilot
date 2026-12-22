@@ -117,13 +117,13 @@ The token persists across restarts. To rotate, delete the file and restart — a
 |------|-------------|-----------|
 | `daily` | Run daily PR monitoring check with prioritized summary | No |
 | `status` | Show current PR tracking status | Yes |
-| `search` | Search GitHub for contributable issues; records the issues it showed in state | No |
+| `search` | Search GitHub for contributable issues; records the issues it showed in state. `full: true` runs every discovery strategy in one call instead of one per call in rotation (the CLI's `--full`) | No |
 | `features` | Find feature-scoped opportunities in repos with 3+ merged PRs (relationship-anchored) | Yes |
 | `vet` | Analyze an issue for contribution suitability; records the vet-time prediction and issue traits (labels, author association, competing PRs, first PR in the repo) for calibration | No |
 | `verify-issue` | Deterministically verify issue state and linked-PR claims before vetting; also returns the issue author, author association and comment count | Yes |
 | `issue-thread` | Read an issue's title, body and comments, each fenced as untrusted content with author and author association | Yes |
 | `vet-list` | Re-vet all available issues in the configured curated issue list (no other path) | No |
-| `track` | Inspect a PR: read-only metadata lookup (nothing is tracked or persisted) | Yes |
+| `track` | Inspect a PR: read-only lookup of its metadata and the CI state of its head commit (`ciStatus`, `failingCheckNames`, `ciCategorization`); nothing is tracked or persisted | Yes |
 | `compliance-score` | Score a PR against opensource.guide best practices (#1245) | Yes |
 | `fork-prune` | List your forks and which could be deleted, with the reason for every kept one; dry run only, deleting is terminal-only (#1912) | No (caches the prunable count for the digest) |
 | `repo-vet` | Compute the repo health rubric (1–10 + verdict) for `owner/repo` (#1271) | Yes |
@@ -135,7 +135,7 @@ The token persists across restarts. To rotate, delete the file and restart — a
 | `pr-create` | Run the PR preflight checks on a title and body, then open the PR with exactly that text; nothing is created when a check fails, a warn is not accepted, or a GitHub read fails. Asks the user to approve first, showing the repo, base, issue, head and accepted checks (see below) | No |
 | `config` | Get or set configuration values (not the terminal-only settings, see below) | No |
 | `init` | Initialize with a GitHub username | No |
-| `setup` | Configure preferences (languages, interests); same settings refused | No |
+| `setup` | Configure preferences (languages, interests); same settings refused. `reset: true` only returns the setup prompts again; it restores no defaults | No |
 | `check-setup` | Check if setup is complete | Yes |
 | `startup` | Run startup checks (auth, state, config) | No |
 | `dismiss` | Dismiss an issue from notifications | No |

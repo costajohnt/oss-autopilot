@@ -19,6 +19,8 @@ import type {
   CompactActionableIssue,
   ActionMenu,
   WorkClaim,
+  CIStatus,
+  CIStatusCategorization,
 } from '../core/types.js';
 import { RepoPolicySchema, WorkClaimSchema } from '../core/state-schema.js';
 import type { RepoPolicySummary } from '../core/repo-policy.js';
@@ -1701,7 +1703,24 @@ export interface TrackOutput {
     number: number;
     title: string;
     url: string;
+    /** Aggregate CI status of the PR's head commit, as `daily` computes it. */
+    ciStatus: CIStatus;
+    /** Names of the failing checks (empty unless `ciStatus` is `failing`). */
+    failingCheckNames: string[];
+    /**
+     * The 5-state CI categorization (#1272) the pr-health-checker agent reads
+     * (#2164): derived from `ciStatus` and the classified failing checks by the
+     * same `categorizeCIStatus()` the daily digest uses.
+     */
+    ciCategorization: CIStatusCategorization;
   };
+  /**
+   * Present when the CI lookup failed (a 5xx, a network error, unreadable
+   * check runs): `ciStatus` is then `unknown` and `ciCategorization` is
+   * `not_running` for that reason, not because the repo has no CI. Absent
+   * when the status was read.
+   */
+  warnings?: string[];
 }
 
 export interface ConfigOutput {
