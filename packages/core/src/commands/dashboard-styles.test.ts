@@ -45,11 +45,10 @@ describe('dashboard styles.css below 900 px (#2189)', () => {
     expect(rule(narrow, '.dashboard-content')).toContain('align-items: stretch');
   });
 
-  it('lets a long repo name shrink with an ellipsis instead of pushing status and age off screen', () => {
-    const id = rule(narrow, '.pr-row-id');
-    expect(id).toContain('min-width: 0');
-    expect(id).toContain('text-overflow: ellipsis');
-    expect(id).not.toContain('flex-shrink: 0');
+  it('shortens a long repo name and gives the title its own line, so title, status and age all stay visible', () => {
+    expect(rule(narrow, '.pr-row')).toContain('grid-template-columns: auto minmax(0, 1fr) auto auto');
+    expect(rule(narrow, '.pr-row-id')).toContain('text-overflow: ellipsis');
+    expect(rule(narrow, '.pr-row-title')).toContain('grid-row: 2');
   });
 
   it('wraps the header stats so the theme button stays inside a phone-width window', () => {

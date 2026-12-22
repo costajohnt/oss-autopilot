@@ -1875,13 +1875,21 @@ a:hover {
     align-items: stretch;
   }
 
-  /* A long repo name may not push the status and age off screen (#2189). */
+  /* A long repo name may not push the status and age off screen (#2189).
+     The title gets its own line: sharing one, it shrank to nothing on a phone. */
+  .pr-row {
+    display: grid;
+    grid-template-columns: auto minmax(0, 1fr) auto auto;
+  }
+
   .pr-row-id {
-    flex-shrink: 1;
-    min-width: 0;
-    max-width: 60%;
     overflow: hidden;
     text-overflow: ellipsis;
+  }
+
+  .pr-row-title {
+    grid-row: 2;
+    grid-column: 2 / -1;
   }
 
   .pr-detail {
