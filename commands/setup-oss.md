@@ -170,7 +170,7 @@ If the file doesn't exist at the given path, warn the user but still save the pa
 
 This path and the skipped-issues path below are saved for this machine only (`~/.oss-autopilot/local-config.json`). They are not part of Gist sync, so set them once on each machine. If a machine ends up with the wrong path (one picked up from an older synced setting or found by auto-detection), run the same `setup --set issueListPath=<path>` or `setup --set skippedIssuesPath=<path>` command on that machine to override it, or `setup --set issueListPath=` to clear it. `config --json` shows the paths in effect and where each came from (`machinePathSources`).
 
-The directories `local-repos` scans for clones are per machine too. If the user keeps clones somewhere other than `~/Documents/oss` or `~/dev`, save them as a comma-separated list (`~/` is expanded; `setup --set localRepoScanPaths=` clears it and the defaults apply):
+The directories `local-repos` scans for clones are per machine too. If the user keeps clones somewhere other than the defaults (`~/Documents/oss`, `~/dev`, `~/projects`, `~/src`, `~/code`, `~/repos`), save them as a comma-separated list (`~/` is expanded; `setup --set localRepoScanPaths=` clears it and the defaults apply):
 
 ```bash
 node "${CLAUDE_PLUGIN_ROOT}/packages/core/dist/cli.bundle.cjs" setup --set localRepoScanPaths="~/code,~/projects" --json
@@ -181,7 +181,7 @@ node "${CLAUDE_PLUGIN_ROOT}/packages/core/dist/cli.bundle.cjs" setup --set local
 If the user configured an issue list path, ask:
 
 ```
-Question: "Where should skipped/rejected issues be tracked? This prevents re-surfacing issues you've already vetted and rejected. Entries auto-expire after 90 days."
+Question: "Where should skipped/rejected issues be tracked? This prevents re-surfacing issues you've already vetted and rejected. Entries are permanent until you edit the file."
 
 Options:
 1. "Use default ({issueListDir}/skipped-issues.md)" — "Same folder as your issue list"
@@ -247,18 +247,18 @@ gh api user --jq '.login' 2>/dev/null
 node "${CLAUDE_PLUGIN_ROOT}/packages/core/dist/cli.bundle.cjs" setup --set complete=true --json
 ```
 
-## Step 6: Import Existing PRs
+## Step 6: First Daily Check
 
-Ask user:
-> "Would you like me to import your existing open PRs?"
+There is no import step: every `daily` run fetches your open PRs fresh from GitHub (`init USERNAME` only saves the username, which Step 2 already did). Ask user:
+> "Would you like to run the first daily check now to see your open PRs?"
 
 If yes:
 
 ```bash
-GITHUB_TOKEN=$(gh auth token) node "${CLAUDE_PLUGIN_ROOT}/packages/core/dist/cli.bundle.cjs" init USERNAME --json
+GITHUB_TOKEN=$(gh auth token) node "${CLAUDE_PLUGIN_ROOT}/packages/core/dist/cli.bundle.cjs" daily --json
 ```
 
-This fetches all open PRs from GitHub and adds them to tracking.
+Report how many open PRs it found. If no, `/oss` runs the same check later.
 
 ## Step 7: Confirmation
 
@@ -280,8 +280,8 @@ Show summary:
 - **Squash PRs**: Yes (default) / No / Ask each time
 - **Score Threshold**: NUMBER/10
 
-### Imported PRs
-- X open PRs imported
+### Open PRs
+- X open PRs found (or "Not checked yet, run `/oss`")
 
 ### Next Steps
 - Run `/oss` to check your PRs and find new contribution opportunities
@@ -299,5 +299,5 @@ Show summary:
 
 - State is stored in `~/.oss-autopilot/state.json` (separate from the plugin code)
 - Configuration can be edited manually or by running `/setup-oss` again
-- The plugin works with either `gh` CLI or GitHub MCP servers
+- The plugin needs the `gh` CLI logged in (or `GITHUB_TOKEN` set): its workflows call `gh` directly
 - **NEVER add AI attribution** to commits, comments, or PRs unless the repository explicitly requires disclosure of AI tool usage. Contributions should appear as solely from the user.

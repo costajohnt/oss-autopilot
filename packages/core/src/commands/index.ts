@@ -78,7 +78,7 @@ export { planPrCreate, runPrCreate } from './pr-create.js';
 
 /** Read or write user configuration (githubUsername, languages, labels, etc). */
 export { runConfig } from './config.js';
-/** Initialize with a GitHub username and import open PRs. */
+/** Save the GitHub username; open PRs are fetched fresh by `daily`, nothing is imported. */
 export { runInit } from './init.js';
 /** Interactive first-run setup wizard. */
 export { runSetup } from './setup.js';

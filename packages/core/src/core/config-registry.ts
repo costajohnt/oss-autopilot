@@ -377,16 +377,17 @@ export const CONFIG_KEY_REGISTRY: readonly ConfigKeyDef[] = [
   },
   {
     key: 'diffToolCustomCommand',
-    description: 'Shell command template used when diffTool=custom.',
+    description: 'Shell command run when diffTool=custom; the repo path is appended as its last argument.',
     settableVia: 'both',
-    valueHint: 'shell command with {old}/{new} placeholders',
+    valueHint: 'shell command (no placeholders; the repo path is appended)',
     trust: 'command',
   },
 
   // ── Behavior ─────────────────────────────────────────────────────────
   {
     key: 'squashByDefault',
-    description: 'Default merge strategy — squash-merge, prompt, or standard merge.',
+    description:
+      'Squash your local commits into one before the branch is pushed and the PR opened: true, false, or ask each time.',
     settableVia: 'setup',
     valueHint: 'true|false|ask',
     trust: 'preference',

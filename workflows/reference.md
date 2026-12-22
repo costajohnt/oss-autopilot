@@ -27,7 +27,7 @@ Local-only commands (no GitHub token needed): `checkSetup`, `cleanup`, `config`,
 # Daily check (syncs and checks all PRs)
 <prefix> daily --json
 
-# Status overview (local-only)
+# Status overview (local-only). lastRunAt is when daily, or a dashboard refresh, last saved a digest; absent before the first one.
 <prefix> status --json
 
 # On-demand contribution strategy snapshot (#1243). Always runs against local
@@ -280,7 +280,7 @@ The draft protocol, "Before drafting a comment" and "Approval to post" live in [
 ### Configuration
 
 ```bash
-# View/set config (local-only)
+# View/set config (local-only): no key shows everything, a key alone reads that setting, key and value set it
 <prefix> config [key] [value] --json
 
 # List every known config key with descriptions (local-only)
@@ -304,8 +304,9 @@ The draft protocol, "Before drafting a comment" and "Approval to post" live in [
 The canonical list of config keys lives in
 `config-registry.ts` in the oss-autopilot repository source (core package; not shipped with the plugin). Run `config --list-keys` to see
 the live list: `config <key> <value>` sets every key except the `(auto)` ones,
-and keys tagged `[setup]` or `[both]` also work with `setup --set`. Unknown keys are
-rejected with a did-you-mean suggestion.
+and keys tagged `[setup]` or `[both]` also work with `setup --set`. `config <key>` alone
+reads a setting, by its key or, for the lists the mutators edit, by the list's name
+(`config excludeRepos`); a list mutator such as `add-label` needs a value. Unknown keys are rejected with a did-you-mean suggestion.
 
 ### Utilities
 

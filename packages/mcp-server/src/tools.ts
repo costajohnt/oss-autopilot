@@ -952,7 +952,7 @@ export function registerTools(server: McpServer): void {
   server.registerTool(
     'config',
     {
-      description: `Get or set OSS Autopilot configuration values. With no args, shows all config. With key and value, sets the value. ${MCP_REFUSED_SETTINGS} cannot be set here: the user sets them in a terminal.`,
+      description: `Get or set OSS Autopilot configuration values. With no args, shows all config. With a key alone, reads that setting. With key and value, sets the value. ${MCP_REFUSED_SETTINGS} cannot be set here: the user sets them in a terminal.`,
       inputSchema: z.strictObject({
         key: configKeySchema
           .optional()

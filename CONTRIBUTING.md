@@ -161,25 +161,20 @@ The release-please workflow (`.github/workflows/release-please.yml`) uses `secre
 - **GitHub Actions**: Allow all actions and reusable workflows
 - **Merge button**: "Allow squash merging" enabled (default merge strategy)
 
-### Manual Release (if automation fails)
+### If the Release Workflow Fails
 
-If release-please or the release workflow fails:
+Versions are bumped only by the release PR (see `release-please-config.json` and `.github/workflows/release-please.yml`), so never run `npm version` in the repo: the root package has no version, and the published packages would not be bumped. Instead:
 
 ```bash
-# 1. Bump version manually
-npm version patch  # or minor/major
+# 1. Find the failed run of the release workflow
+gh run list -R costajohnt/oss-autopilot --workflow release-please.yml --limit 5
 
-# 2. Update CHANGELOG.md with the new version section
-
-# 3. Commit and push
-git add -A && git commit -m "chore: release X.Y.Z"
-git push origin main
-
-# 4. Create a GitHub release
-gh release create vX.Y.Z --generate-notes
-
-# 5. GitHub release is created
+# 2. If the cause was outside the repo (npm outage, expired token), re-run the failed jobs.
+#    A re-run uses the original commit, so it does not pick up a fix made in the repo.
+gh run rerun <run-id> --failed -R costajohnt/oss-autopilot
 ```
+
+If the cause is in the repo, merge a fix PR to `main`; that merge runs release-please again. Use `fix:` or `feat:` when the fix itself must ship in a release.
 
 ## Questions?
 

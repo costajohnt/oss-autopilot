@@ -26,7 +26,7 @@ Flags:
   --help, -h       Show this help and exit
   --version, -v    Show version and exit
 
-See docs/mcp.md in the oss-autopilot repo for client configuration examples.
+See packages/mcp-server/README.md in the oss-autopilot repo (the @oss-autopilot/mcp page on npm) for client configuration examples.
 `.trim();
 
 /**
