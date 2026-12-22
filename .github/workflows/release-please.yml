@@ -135,6 +135,7 @@ jobs:
       - name: Checkout tagged release
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          persist-credentials: false
           ref: ${{ needs.release-please.outputs.core-tag }}
 
       - name: Setup pnpm
@@ -195,6 +196,7 @@ jobs:
       - name: Checkout tagged release
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          persist-credentials: false
           ref: ${{ needs.release-please.outputs.mcp-tag }}
 
       - name: Setup pnpm
@@ -255,6 +257,7 @@ jobs:
       - name: Checkout tagged release
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          persist-credentials: false
           ref: ${{ needs.release-please.outputs.mcp-tag }}
 
       - name: Install cosign
@@ -311,8 +314,10 @@ jobs:
   # unreleased commits under the last released core version). It used
   # to launch the npm package at the .mcp.json pin, which on a core-only
   # release was the previous MCP release on the previous core (#2037).
-  publish-directory-branch:
-    name: Update the plugin directory branch
+  # Two jobs: this one runs installed code and holds no secret, the next one
+  # holds RELEASE_TOKEN and runs none of it (#2175).
+  build-directory-tree:
+    name: Build the plugin directory tree
     needs: [release-please, publish-npm, publish-mcp-npm]
     if: >-
       always()
@@ -320,12 +325,16 @@ jobs:
       && !cancelled()
       && (needs.publish-npm.result == 'success' || needs.publish-mcp-npm.result == 'success')
     runs-on: ubuntu-latest
+    outputs:
+      core-version: ${{ steps.core.outputs.version }}
     permissions:
-      contents: write
+      contents: read
     steps:
       # The release merge commit carries both packages' bumped versions.
       - name: Checkout release commit
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
 
       - name: Setup pnpm
         uses: pnpm/action-setup@fc06bc1257f339d1d5d8b3a19a8cae5388b55320 # v5
@@ -335,14 +344,7 @@ jobs:
         with:
           node-version: 22
 
-      # simple-git-hooks' postinstall would write this repo's pre-commit,
-      # pre-push and commit-msg hooks into .git/hooks, and the directory
-      # worktree below shares them but has no package.json or scripts, so the
-      # commit would fail. The push step also disables hooks, in case a later
-      # install step brings them back.
       - name: Install dependencies
-        env:
-          SKIP_INSTALL_SIMPLE_GIT_HOOKS: '1'
         run: pnpm install --frozen-lockfile
 
       - name: Read the released core version
@@ -368,11 +370,59 @@ jobs:
       - name: Check the plugin tree
         run: node scripts/check-plugin-tree.mjs "$RUNNER_TEMP/directory"
 
+      # A tarball, because artifacts drop file modes and hidden files.
+      - name: Pack the tree
+        run: tar -czf "$RUNNER_TEMP/directory.tgz" -C "$RUNNER_TEMP/directory" .
+
+      - name: Upload the tree
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: directory-tree
+          path: ${{ runner.temp }}/directory.tgz
+          if-no-files-found: error
+          overwrite: true
+          retention-days: 7
+
+  publish-directory-branch:
+    name: Update the plugin directory branch
+    needs: [build-directory-tree]
+    if: always() && needs.build-directory-tree.result == 'success'
+    runs-on: ubuntu-latest
+    # One push at a time: two releases a few minutes apart must not race (#2165).
+    concurrency:
+      group: directory-branch
+      cancel-in-progress: false
+    # The push uses RELEASE_TOKEN: a ruleset on `directory` refuses every
+    # workflow's GITHUB_TOKEN, so only this job can update it (#2175).
+    permissions:
+      contents: read
+    # No setup, install or build steps here, and nothing from the tree is run.
+    steps:
+      - name: Checkout release commit
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Download the tree
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: directory-tree
+          path: ${{ runner.temp }}
+
       - name: Commit and push to the directory branch
         env:
-          TAG: core-v${{ steps.core.outputs.version }} / ${{ github.sha }}
+          GH_TOKEN: ${{ secrets.RELEASE_TOKEN }}
+          TAG: core-v${{ needs.build-directory-tree.outputs.core-version }} / ${{ github.sha }}
         run: |
           set -euo pipefail
+          # A slower run of an older release must not replace a newer tree. The
+          # newer release's own run publishes its tree.
+          git fetch -q --depth=1 origin main
+          LATEST=$(git show FETCH_HEAD:.release-please-manifest.json)
+          if [ "$LATEST" != "$(cat .release-please-manifest.json)" ]; then
+            echo "::notice::A newer release is on main, leaving the directory branch to its run"
+            exit 0
+          fi
           git config user.name "github-actions[bot]"
           git config user.email "github-actions[bot]@users.noreply.github.com"
           WT="$RUNNER_TEMP/directory-wt"
@@ -383,6 +433,14 @@ jobs:
             git -C "$WT" checkout --orphan directory-init
           fi
           git -C "$WT" rm -rqf --ignore-unmatch .
+          # Refuse a .git entry or a workflow: neither belongs in the tree, and
+          # both would act with this job's token or on this branch.
+          mkdir "$RUNNER_TEMP/directory"
+          tar -xzf "$RUNNER_TEMP/directory.tgz" --no-same-owner -C "$RUNNER_TEMP/directory"
+          if [ -n "$(find "$RUNNER_TEMP/directory" -iname .git -print -quit)" ] || [ -e "$RUNNER_TEMP/directory/.github" ]; then
+            echo "::error::The plugin tree contains .git or .github"
+            exit 1
+          fi
           cp -R "$RUNNER_TEMP/directory/." "$WT/"
           git -C "$WT" add -A
           if git -C "$WT" diff --cached --quiet; then
@@ -390,4 +448,5 @@ jobs:
             exit 0
           fi
           git -c core.hooksPath=/dev/null -C "$WT" commit -q -m "chore: plugin directory build for ${TAG}"
+          gh auth setup-git
           git -c core.hooksPath=/dev/null -C "$WT" push origin HEAD:refs/heads/directory

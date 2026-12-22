@@ -41,9 +41,10 @@ jobs:
           GITHUB_USER=$(gh api user --jq '.login')
           echo "Triaging dependabot PRs for $GITHUB_USER..."
 
-          # Find all open dependabot PRs across repos
+          # Find all open dependabot PRs across repos. A failed search fails the
+          # step: reporting it as "no open PRs" hid rate limits (#2165).
           prs=$(gh search prs --author "app/dependabot" --state open --owner "$GITHUB_USER" \
-            --json repository,number,title,url --limit 100 2>/dev/null || echo "[]")
+            --json repository,number,title,url --limit 100)
 
           pr_count=$(echo "$prs" | jq 'length')
           echo "Found $pr_count open dependabot PR(s)"
@@ -166,7 +167,7 @@ jobs:
           report_title="Dependabot Triage Report (auto-updated)"
           existing_issue=$(gh issue list --repo "$REPORT_REPO" \
             --search "$report_title in:title" --state open \
-            --json number --jq '.[0].number' 2>/dev/null || echo "")
+            --json number --jq '.[0].number // empty')
 
           report_body=$(printf '%b' "$report")
 
