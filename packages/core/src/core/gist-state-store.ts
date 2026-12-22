@@ -45,10 +45,11 @@
  *     `push()` throws {@link GistConcurrencyError} instead of overwriting,
  *     honoring the `StateManager` optimistic compare-and-swap contract
  *     (state.ts). The local mutation stays in memory so the caller can
- *     `refreshFromGist()` and reapply. A small TOCTOU window remains between
- *     the re-read and the write (the Gist API offers no atomic conditional
- *     write), but it is far narrower than the last-fetch-to-push window the
- *     dropped `If-Match` covered.
+ *     `refreshFromGist()` and reapply. The Gist API offers no atomic
+ *     conditional write, so another machine can still write between the
+ *     re-read and the write. The reply's version history shows that: the
+ *     version replaced is then put back and reported as the same conflict
+ *     (#2197). Processes of one machine take turns (gist-push-lock.ts).
  *   - Freeform documents (e.g. per-repo guidelines) keep last-write-wins.
  *     The `setDocument` / `setGuidelines` callers' intent on a manual write
  *     is "overwrite", and the Gist `files` parameter is a partial update, so
@@ -65,7 +66,7 @@ import {
   migrateState,
   warnMalformedWorkClaims,
 } from './state-persistence.js';
-import { mergeLocalChoices } from './gist-adoption.js';
+import { entriesMissing, mergeLocalChoices } from './gist-adoption.js';
 import { preserveRejected } from './stale-data.js';
 import {
   combineCopies,
@@ -84,6 +85,7 @@ import {
   wholeCopy,
   type HeldCopy,
 } from './state-copies.js';
+import { queueGistPush } from './gist-push-lock.js';
 import { getGistIdPath, getStateCachePath } from './paths.js';
 import { debug, warn } from './logger.js';
 import { recordStateNotice } from './state-notices.js';
@@ -94,6 +96,7 @@ import {
   GistCorruptError,
   GistDiscoveryError,
   GistFileSizeError,
+  GistOverwriteError,
   NewerStateVersionError,
   getHttpStatusCode,
   isOutcomeUnknown,
@@ -103,6 +106,10 @@ import {
 } from './errors.js';
 
 const MODULE = 'gist-store';
+
+const TOKEN_REJECTED =
+  'GitHub rejected the token (HTTP 401), so the state Gist cannot be used: the token is expired or revoked. Run ' +
+  '`gh auth login`, or set a new $GITHUB_TOKEN; the token needs the gist scope.';
 
 /**
  * Extract the ETag header from an Octokit response, tolerating both lower-
@@ -271,6 +278,8 @@ export interface OctokitLike {
       files: Record<string, { content: string }>;
       headers?: Record<string, string>;
     }) => Promise<{ data: GistResponseData; headers?: Record<string, string | undefined> }>;
+    /** One earlier version. Optional like {@link GistResponseData.history}, without which it is never called. */
+    getRevision?: (params: { gist_id: string; sha: string }) => Promise<{ data: GistResponseData }>;
   };
   /**
    * Generic request, used only to fetch the `raw_url` of a file the Gist API
@@ -292,6 +301,36 @@ interface GistResponseData {
   id: string;
   description: string | null;
   files: Record<string, { filename: string; content?: string; truncated?: boolean; raw_url?: string } | null>;
+  /** The Gist's versions, newest first; every read and every write reply has it. Optional for test mocks. */
+  history?: Array<{ version?: string }>;
+}
+
+type GistFiles = Record<string, { content: string }>;
+
+/** The state in `raw`, `state.json` as a Gist holds it. Throws when it is damaged or a newer release wrote it. */
+function parseStateJson(raw = ''): AgentState {
+  const parsed: unknown = JSON.parse(raw);
+  assertNotNewerVersion(parsed, 'Gist state');
+  return AgentStateSchema.parse(migrateState(parsed));
+}
+
+/** One write of `state.json`, with what it was meant to replace. */
+interface SentState {
+  content: string;
+  /** Newest version of the Gist when it was read before the write; undefined when the reply had no history. */
+  readVersion: string | undefined;
+  /** `state.json` in that version. */
+  replaced: string | undefined;
+}
+
+/** How a write ended: `conflict` when another machine's write is in the Gist, `unknown` when nothing can say. */
+type WriteOutcome = { kind: 'stored' | 'conflict'; data: GistResponseData } | { kind: 'unknown' };
+
+/** A version of the Gist this machine wrote over without having read it (#2197). */
+interface OverwrittenVersion {
+  version: string;
+  /** Its `state.json`; null when it could not be read back. */
+  state: string | null;
 }
 
 /**
@@ -337,7 +376,11 @@ export class GistStateStore {
    * `null` when the SDK didn't surface the header (e.g. test mocks).
    */
   private lastFetchedEtag: string | null = null;
-  private readonly octokit: OctokitLike;
+  /** The reply to the last fetch, for its version history. */
+  private lastRead: GistResponseData | null = null;
+  /** A write whose outcome is not known: finding it in the Gist later is no conflict. */
+  private unconfirmed: SentState | null = null;
+  private octokit: OctokitLike;
   private lastRefreshAt = 0;
   private static readonly REFRESH_THROTTLE_MS = 30_000;
   /**
@@ -350,6 +393,11 @@ export class GistStateStore {
   lastRefreshError: Error | null = null;
 
   constructor(octokit: OctokitLike) {
+    this.octokit = octokit;
+  }
+
+  /** Go on with another client for the same Gist, after the token was renewed (#2150). */
+  useClient(octokit: OctokitLike): void {
     this.octokit = octokit;
   }
 
@@ -576,7 +624,7 @@ export class GistStateStore {
   private async didPushState(state: AgentState): Promise<boolean> {
     this.setState(serializeState(state));
     try {
-      if (await this.push()) return true;
+      if (await queueGistPush(() => this.push())) return true;
     } catch (err) {
       warn(MODULE, `Could not push this machine's exclusions and dismissals to the Gist: ${errorMessage(err)}`);
     }
@@ -730,23 +778,24 @@ export class GistStateStore {
    *    wrote concurrently and `push()` throws {@link GistConcurrencyError}
    *    instead of clobbering — preserving the StateManager compare-and-swap
    *    contract (#1235). The local mutation stays in memory so the caller
-   *    can `refreshFromGist()` and reapply. There is a small unavoidable
-   *    TOCTOU window between the re-read and the write (the Gist API offers
-   *    no atomic conditional write), but it is far narrower than the
-   *    last-fetch-to-push window the dropped `If-Match` covered.
+   *    can `refreshFromGist()` and reapply. Another machine can still write
+   *    between the re-read and the write; see {@link assertNothingReplaced}.
    *  - Freeform documents (guidelines, etc.) keep last-write-wins: the Gist
    *    `files` parameter is a partial update, so a freeform-only push needs
    *    no re-read and cannot clobber another file.
-   *  - On any push error, retries once. If the retry also fails, returns
-   *    `false`.
+   *  - A failed write is sent once more, after a re-read has shown that it was
+   *    not stored and that nobody else wrote; see {@link write}.
    *
    * Returns `true` on success (or when there is nothing to push).
-   * Returns `false` if a push fails on both attempts.
+   * Returns `false` when the write did not go through.
    * Throws {@link GistConcurrencyError} when `state.json` moved remotely
-   * since our last fetch (#1235, #1510).
+   * since our last fetch (#1235, #1510), or while this push ran (#2197).
+   * Throws {@link GistOverwriteError} when this push replaced another
+   * machine's version that could not be put back.
    * Throws {@link GistCorruptError} when the pre-write re-read finds a
    * corrupt remote (so the caller does not retry against it), and another
    * {@link ConfigurationError} when the Gist is gone or refused to this token.
+   * Any other failure of that re-read is thrown as it is (#2199).
    * Throws if the Gist ID has not been resolved yet (bootstrap not called).
    */
   async push(): Promise<boolean> {
@@ -759,44 +808,6 @@ export class GistStateStore {
     }
 
     this.checkPushSize();
-
-    const buildFiles = (): Record<string, { content: string }> => {
-      const out: Record<string, { content: string }> = {};
-      for (const filename of this.dirtyFiles) {
-        const content = this.cachedFiles.get(filename);
-        if (content !== undefined) {
-          out[filename] = { content };
-        }
-      }
-      return out;
-    };
-
-    /**
-     * Attempt a single push, capturing the response ETag for the next push.
-     *
-     * Deliberately does NOT send an `If-Match` conditional header (#1510).
-     * GitHub's REST API rejects conditional request headers on unsafe methods
-     * (`PATCH /gists/{id}` among them) with HTTP 400 ("Conditional request
-     * headers are not allowed in unsafe requests unless supported by the
-     * endpoint"), which made every Gist write fail. Reads still capture the
-     * ETag, but it is no longer replayed on the write.
-     */
-    const attempt = async (): Promise<{ ok: true } | { ok: false; status?: number; err: unknown }> => {
-      try {
-        const params: Parameters<OctokitLike['gists']['update']>[0] = {
-          gist_id: this.gistId as string,
-          files: buildFiles(),
-        };
-        const response = await this.octokit.gists.update(params);
-        // Refresh our cached ETag so the next push uses the post-update value.
-        const newEtag = extractEtag(response.headers);
-        if (newEtag) this.lastFetchedEtag = newEtag;
-        return { ok: true };
-      } catch (err) {
-        const status = (err as { status?: number }).status;
-        return { ok: false, status, err };
-      }
-    };
 
     // ── Optimistic-concurrency check (#1510) ──────────────────────────
     // The Gist PATCH endpoint rejects conditional `If-Match` headers, so we
@@ -845,17 +856,17 @@ export class GistStateStore {
         // Roll back any partial mutation so the caller's retry path sees the
         // prior in-memory state with local mutations re-applied on top.
         rollBackPreRead();
-        // Only a failure that refresh + retry can clear surfaces as a conflict.
-        // A Gist that is gone, corrupt, too large, refused to this token or
-        // written by a newer release (#1951) is a ConfigurationError with its
-        // own remedy, and a retry would hit the same rate limit (#1510).
-        const cause = this.explainReadFailure(readErr);
-        if (cause instanceof ConfigurationError || isRateLimitError(cause)) throw cause;
-        throw new GistConcurrencyError(preReadEtag, null);
+        // Not a conflict: nothing says that another machine wrote (#2199).
+        throw this.explainReadFailure(readErr);
       }
 
       const remoteStateJson = this.cachedFiles.get(STATE_FILE_NAME);
-      if (baselineStateJson !== remoteStateJson) {
+      // An earlier write of ours whose reply was lost: finding it there is no conflict.
+      const earlier = this.unconfirmed;
+      this.unconfirmed = null;
+      const isConflict = baselineStateJson !== remoteStateJson && remoteStateJson !== earlier?.content;
+      const remoteEtag = this.lastFetchedEtag;
+      if (isConflict) {
         warn(
           MODULE,
           'state.json changed remotely since our last fetch; surfacing GistConcurrencyError instead of clobbering (#1235, #1510)',
@@ -866,25 +877,39 @@ export class GistStateStore {
         // we just refused to overwrite would let the next push() pass this
         // comparison and clobber the other machine's write with the same
         // stale local state.
-        const remoteEtag = this.lastFetchedEtag;
         rollBackPreRead();
-        throw new GistConcurrencyError(preReadEtag, remoteEtag);
+      } else {
+        // No conflict — re-apply our staged dirty contents on top of the
+        // refreshed remote so the write carries our edits.
+        reapplyStaged();
       }
-
-      // No conflict — re-apply our staged dirty contents on top of the
-      // refreshed remote so the write carries our edits.
-      reapplyStaged();
+      // This change is not sent yet, so whatever comes of it, it has to be made again.
+      if (earlier !== null && this.lastRead !== null) await this.assertNothingReplaced(this.lastRead, earlier, false);
+      if (isConflict) throw new GistConcurrencyError(preReadEtag, remoteEtag);
     }
 
-    // ── Write (unconditional) with a single retry on transient failure ─
-    let result = await attempt();
-    if (!result.ok) {
-      debug(MODULE, `push failed on first attempt, retrying: ${result.err}`);
-      result = await attempt();
-      if (!result.ok) {
-        warn(MODULE, `push failed after retry, giving up: ${result.err}`);
-        return false;
-      }
+    // ── Write (unconditional) ─────────────────────────────────────────
+    const files: GistFiles = {};
+    for (const filename of this.dirtyFiles) {
+      const content = this.cachedFiles.get(filename);
+      if (content !== undefined) files[filename] = { content };
+    }
+    const stateFile = files[STATE_FILE_NAME];
+    const sent: SentState | null = stateFile
+      ? {
+          content: stateFile.content,
+          readVersion: this.lastRead?.history?.[0]?.version,
+          replaced: this.baselineFiles.get(STATE_FILE_NAME),
+        }
+      : null;
+    // Until the outcome is known, also when `write` throws after a first attempt that may have been stored.
+    this.unconfirmed = sent;
+    const outcome = await this.write(this.gistId, files);
+    if (outcome.kind === 'unknown') return false;
+    this.unconfirmed = null;
+    if (outcome.kind === 'conflict') {
+      if (sent) await this.assertNothingReplaced(outcome.data, sent);
+      throw new GistConcurrencyError(this.lastFetchedEtag, null);
     }
 
     // Success: flush dirty set and write local cache. Refresh the per-file
@@ -892,6 +917,7 @@ export class GistStateStore {
     // check compares against this.
     this.dirtyFiles.clear();
     this.baselineFiles = new Map(this.cachedFiles);
+    if (sent) await this.assertNothingReplaced(outcome.data, sent);
 
     const raw = this.cachedFiles.get(STATE_FILE_NAME);
     if (raw) {
@@ -953,6 +979,184 @@ export class GistStateStore {
   // ── Private helpers ─────────────────────────────────────────────────
 
   /**
+   * Send one update, capturing the response ETag. Deliberately does NOT send
+   * an `If-Match` conditional header (#1510): GitHub rejects it on unsafe
+   * methods with HTTP 400, which made every Gist write fail.
+   */
+  private async sendUpdate(gistId: string, files: GistFiles): Promise<GistResponseData> {
+    const { data, headers } = await this.octokit.gists.update({ files, gist_id: gistId });
+    const newEtag = extractEtag(headers);
+    if (newEtag) this.lastFetchedEtag = newEtag;
+    return data;
+  }
+
+  /**
+   * Write `files`, and once more when that failed. The reply alone may have
+   * been lost, and another machine may have written on top since, so the Gist
+   * is read again after a failure: holding what was sent means success, and
+   * anything but that or the baseline is another machine's write (#2196).
+   */
+  private async write(gistId: string, files: GistFiles): Promise<WriteOutcome> {
+    const outcome = await this.writeOnce(gistId, files);
+    if (outcome !== 'not-stored') return outcome;
+    const retried = await this.writeOnce(gistId, files);
+    if (retried !== 'not-stored') return retried;
+    warn(MODULE, 'push failed after retry, giving up');
+    return { kind: 'unknown' };
+  }
+
+  /** One attempt of {@link write}: `not-stored` when the Gist still holds the baseline, so it may be sent again. */
+  private async writeOnce(gistId: string, files: GistFiles): Promise<WriteOutcome | 'not-stored'> {
+    let failure: unknown;
+    try {
+      const data = await this.sendUpdate(gistId, files);
+      return { data, kind: 'stored' };
+    } catch (err) {
+      failure = err;
+    }
+    warn(MODULE, `push attempt failed: ${errorMessage(failure)}`);
+    const status = getHttpStatusCode(failure);
+    const refusal = status === 401 || status === 403 ? this.explainReadFailure(failure) : null;
+    if (refusal instanceof ConfigurationError) throw refusal;
+    const current = await this.readAfterFailedWrite(gistId);
+    if (current === null) return { kind: 'unknown' };
+    const { data, contents } = current;
+    // The files that do not hold what was sent, as they are now and as they were.
+    const differing = Object.entries(files)
+      .map(([name, { content }]) => ({ name, content, remote: contents.get(name) ?? '' }))
+      .filter((file) => file.remote !== file.content);
+    if (differing.length === 0) return { data, kind: 'stored' };
+    if (differing.some((file) => file.remote !== (this.baselineFiles.get(file.name) ?? ''))) {
+      return { data, kind: 'conflict' };
+    }
+    if (status !== 404) return 'not-stored';
+    throw new GistPermissionError(
+      `This token can read the state Gist ${gistId} but not write to it (HTTP 404). It lacks the gist scope, or ` +
+        'belongs to another account: run `gh auth refresh -s gist`, or set a new $GITHUB_TOKEN.',
+    );
+  }
+
+  /** The Gist after a failed write, or null when it cannot be read either. */
+  private async readAfterFailedWrite(
+    gistId: string,
+  ): Promise<{ data: GistResponseData; contents: Map<string, string> } | null> {
+    try {
+      const { data } = await this.octokit.gists.get({ gist_id: gistId });
+      return { data, contents: await this.readFiles(data) };
+    } catch (err) {
+      const cause = this.explainReadFailure(err);
+      if (cause instanceof ConfigurationError) throw cause;
+      warn(MODULE, `Could not check whether the failed push was stored: ${errorMessage(cause)}`);
+      return null;
+    }
+  }
+
+  /**
+   * The version another machine wrote between the read before `sent` and
+   * `sent` itself, going by the history in `current`, a reply from after the
+   * write; null when there is none, or the replies had no history (#2197).
+   * Versions on top of ours were made from ours or are for their own writer
+   * to settle. One that only changed a document replaced nothing.
+   */
+  private async findOverwritten(current: GistResponseData, sent: SentState): Promise<OverwrittenVersion | null> {
+    const versions = (current.history ?? []).flatMap((entry) => entry.version ?? []);
+    const readAt = sent.readVersion === undefined ? 0 : versions.indexOf(sent.readVersion);
+    const [head, ...before] = readAt === -1 ? versions : versions.slice(0, readAt);
+    if (before.length === 0) return null;
+    let isOursSeen = false;
+    for (const version of [head, ...before]) {
+      const state = await this.readRevision(current.id, version);
+      const isOurs = state === sent.content;
+      if (isOursSeen && !isOurs) return state === sent.replaced ? null : { version, state };
+      // An unreadable one is taken for ours: a false alarm is better than a loss nobody hears of.
+      if (isOurs || state === null) isOursSeen = true;
+    }
+    return null;
+  }
+
+  /** `state.json` as it was in `version`; null when it cannot be read. */
+  private async readRevision(gistId: string, version: string): Promise<string | null> {
+    try {
+      const response = await this.octokit.gists.getRevision?.({ gist_id: gistId, sha: version });
+      if (!response) return null;
+      const contents = await this.readFiles(response.data);
+      return contents.get(STATE_FILE_NAME) ?? null;
+    } catch (err) {
+      warn(MODULE, `Could not read version ${version} of the state Gist: ${errorMessage(err)}`);
+      return null;
+    }
+  }
+
+  /**
+   * Settle the case that `sent` replaced a version another machine had just
+   * written, and was told is synced. That version is put back, so that the
+   * Gist is as if this push had found it there, and the conflict the push
+   * would have thrown is thrown: the caller's recovery then makes its change
+   * on top. When that fails the user is told what is missing.
+   *
+   * @param isLastChange - `sent` holds the change being pushed, not only an earlier one
+   */
+  private async assertNothingReplaced(current: GistResponseData, sent: SentState, isLastChange = true): Promise<void> {
+    const overwritten = await this.findOverwritten(current, sent);
+    if (overwritten === null) return;
+    warn(MODULE, `This push replaced version ${overwritten.version}, which another machine wrote meanwhile`);
+    const { missing, isOursStored } = await this.putBack(overwritten, sent.content);
+    // Whatever the Gist holds now, this change has to be compared and sent again.
+    this.markDirty(STATE_FILE_NAME);
+    if (missing !== null) this.reportMissing(missing, sent.content);
+    if (missing !== null && isOursStored && isLastChange) throw new GistOverwriteError(missing.version);
+    throw new GistConcurrencyError(this.lastFetchedEtag, null);
+  }
+
+  /**
+   * Make `overwritten` the Gist's state again. `missing` is the version that
+   * is not in the Gist afterwards, null when none is; `isOursStored` is false
+   * once a write went out that may have replaced `ours`.
+   */
+  private async putBack(
+    overwritten: OverwrittenVersion,
+    ours: string,
+  ): Promise<{ missing: OverwrittenVersion | null; isOursStored: boolean }> {
+    const { state: content, version } = overwritten;
+    let isOursStored = true;
+    if (content === null || this.gistId === null) return { isOursStored, missing: overwritten };
+    try {
+      const { data } = await this.octokit.gists.get({ gist_id: this.gistId });
+      const contents = await this.readFiles(data);
+      // Another machine went on from our version: putting the older one back would drop its change.
+      if (contents.get(STATE_FILE_NAME) !== ours) return { isOursStored, missing: overwritten };
+      isOursStored = false;
+      const outcome = await this.write(this.gistId, { [STATE_FILE_NAME]: { content } });
+      if (outcome.kind !== 'stored') return { isOursStored, missing: overwritten };
+      const readVersion = data.history?.[0]?.version;
+      const missing = await this.findOverwritten(outcome.data, { content, readVersion, replaced: ours });
+      return { missing, isOursStored };
+    } catch (err) {
+      warn(MODULE, `Could not put version ${version} back: ${errorMessage(err)}`);
+      return { isOursStored, missing: overwritten };
+    }
+  }
+
+  /** Tell the user which version of the Gist is missing, what it had, and where it is kept. */
+  private reportMissing({ version, state }: OverwrittenVersion, ours: string): void {
+    const parts = [
+      `Two machines wrote the state Gist ${this.gistId} at the same time. Gist revision ${version} was replaced ` +
+        'and could not be put back, so what it changed is missing.',
+    ];
+    if (state !== null) {
+      try {
+        const entries = entriesMissing(parseStateJson(ours), parseStateJson(state));
+        if (entries.length > 0) parts.push(`It had these entries: ${entries.join('; ')}.`);
+        parts.push(`That version was kept at ${keepCopy(state)}.`);
+      } catch (err) {
+        warn(MODULE, `Could not read or keep version ${version}: ${errorMessage(err)}`);
+      }
+    }
+    parts.push("The Gist's revision history on GitHub has it too. Make the missing change again.");
+    recordStateNotice(parts.join(' '));
+  }
+
+  /**
    * What a failed read of the Gist in use means for the user, or `err` itself
    * when it says so already. A Gist that is gone (404) also disarms the store,
    * as a failed bootstrap does, so that the next call bootstraps again instead
@@ -968,7 +1172,8 @@ export class GistStateStore {
           'the next command finds or creates the state Gist and carries it over.',
       );
     }
-    if (isRateLimitError(err) || (status !== 401 && status !== 403)) return err;
+    if (status === 401) return new GistPermissionError(TOKEN_REJECTED);
+    if (status !== 403 || isRateLimitError(err)) return err;
     return new GistPermissionError(
       `GitHub refused this token access to the state Gist (HTTP ${status}). Check that the token is valid and has ` +
         'the gist scope: run `gh auth refresh -s gist`, or set a new $GITHUB_TOKEN.',
@@ -1017,8 +1222,9 @@ export class GistStateStore {
       await this.octokit.gists.list({ per_page: 1, page: 1 });
     } catch (err) {
       if (isRateLimitError(err)) throw err;
-      const status = (err as { status?: number }).status;
-      if (status === 401 || status === 403) {
+      const status = getHttpStatusCode(err);
+      if (status === 401) throw new GistPermissionError(TOKEN_REJECTED);
+      if (status === 403) {
         throw new GistPermissionError();
       }
       throw err;
@@ -1035,12 +1241,7 @@ export class GistStateStore {
 
     // Resolve every file's full content before touching the cache or ETag, so
     // a truncated file we cannot read leaves the store as it was.
-    const contents = new Map<string, string>();
-    for (const [filename, file] of Object.entries(response.data.files)) {
-      if (!file) continue;
-      const content = file.truncated ? await this.fetchRawContent(filename, file.raw_url) : file.content;
-      if (content != null) contents.set(filename, content);
-    }
+    const contents = await this.readFiles(response.data);
     // Not a new user: the Gist was found by its ID or description, so the file
     // was removed from it. Blank state would go over the cache and then the Gist.
     if (!contents.get(STATE_FILE_NAME)) {
@@ -1054,6 +1255,7 @@ export class GistStateStore {
     // Capture the ETag for optimistic-concurrency push (#1115). Header
     // names from Octokit are lower-cased; tolerate both shapes for robustness.
     this.lastFetchedEtag = extractEtag(response.headers);
+    this.lastRead = response.data;
 
     // Populate in-memory cache with ALL files from the Gist
     this.cachedFiles.clear();
@@ -1074,6 +1276,25 @@ export class GistStateStore {
     return state;
   }
 
+  /** Every file's full content in a Gist response. Touches nothing in the store. */
+  private async readFiles(data: GistResponseData): Promise<Map<string, string>> {
+    const contents = new Map<string, string>();
+    for (const [filename, file] of Object.entries(data.files)) {
+      if (!file) continue;
+      const content = file.truncated ? await this.fetchRawContent(filename, file.raw_url) : file.content;
+      if (content != null) contents.set(filename, content);
+    }
+    return contents;
+  }
+
+  /** The state in the Gist right now. Leaves the store, its baseline and the local cache as they are. */
+  async readRemoteState(): Promise<AgentState> {
+    if (this.gistId === null) throw new Error('GistStateStore: cannot read before bootstrap — gistId is null');
+    const { data } = await this.octokit.gists.get({ gist_id: this.gistId });
+    const contents = await this.readFiles(data);
+    return parseStateJson(contents.get(STATE_FILE_NAME));
+  }
+
   /**
    * Fetch the full body of a file the Gist API truncated (>1 MB of content).
    *
@@ -1082,7 +1303,7 @@ export class GistStateStore {
    * body, or a non-transient HTTP error such as 404/413). Rate limits and
    * transient network errors (5xx, ECONNRESET, timeouts) are rethrown as-is
    * so callers keep treating them as retryable: bootstrap degrades to the
-   * local cache and the pre-write re-read reports a GistConcurrencyError.
+   * local cache and the pre-write re-read fails the push with the error itself.
    * Either way the cache is left unchanged.
    */
   private async fetchRawContent(filename: string, rawUrl: string | undefined): Promise<string> {

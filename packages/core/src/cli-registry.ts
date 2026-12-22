@@ -10,10 +10,13 @@
  */
 
 import type { Command } from 'commander';
-import { ValidationError, errorMessage, resolveErrorCode } from './core/errors.js';
+import { ConcurrencyError, ValidationError, errorMessage, resolveErrorCode } from './core/errors.js';
 import { outputJson, outputJsonError, outputJsonValidated } from './formatters/json.js';
 import type { ZodType } from 'zod';
+import { debug } from './core/logger.js';
 import { pacingLines } from './core/pacing.js';
+
+const MODULE = 'cli';
 
 /** Options commander parses for `search`; typed so reads are not `any`. */
 interface SearchCliOptions {
@@ -183,6 +186,38 @@ async function executeAction<T>(
   } catch (err) {
     handleCommandError(err, options.json);
   }
+}
+
+/** How many times a state-only command is run before a concurrent write is reported (#2200). */
+const CONFLICT_ATTEMPTS = 5;
+
+/**
+ * Run a command again when another process wrote state meanwhile (#2200):
+ * reload what it wrote, then re-run the command, up to CONFLICT_ATTEMPTS
+ * times. Only for commands that record a value in state and nothing else
+ * (no GitHub call, no file): each of their mutations is an absolute set, so a
+ * re-run on the reloaded state costs one more save. A search that conflicts
+ * keeps its results instead (search.ts). Twenty-four `dismiss` runs at once
+ * used to end with most of them failing with CONCURRENCY.
+ *
+ * The re-run happens only when the reload replaced the state held here. A
+ * failed save leaves its mutation in memory, so with nothing new on disk (a
+ * lock timeout, a lock taken over) the re-run would find the value already
+ * set, save nothing and report success for a write that never happened.
+ */
+export function withConflictRetry<T>(run: () => Promise<T>): () => Promise<T> {
+  return async () => {
+    for (let attempt = 1; ; attempt++) {
+      try {
+        return await run();
+      } catch (err) {
+        if (!(err instanceof ConcurrencyError) || attempt >= CONFLICT_ATTEMPTS) throw err;
+        const { getStateManager } = await import('./core/index.js');
+        if (!getStateManager().reloadIfChanged()) throw err;
+        debug(MODULE, `Another process wrote state; attempt ${attempt} of ${CONFLICT_ATTEMPTS} is run again`);
+      }
+    }
+  };
 }
 
 /** Print local repos in human-readable format (used by local-repos command). */
@@ -505,6 +540,8 @@ export const commands: CLICommandDef[] = [
               if (data.reposAtCap.length > 0) {
                 console.log(`Skipped repos at your open-PR cap: ${data.reposAtCap.join(', ')}.`);
               }
+              // The results are complete; what could not be saved is said once (#2200).
+              if (data.seenRecordError) console.warn(`Warning: ${data.seenRecordError}`);
               if (data.candidates.length === 0) {
                 if (data.rateLimitWarning) {
                   console.warn(`\n${data.rateLimitWarning}\n`);
@@ -1180,19 +1217,20 @@ export const commands: CLICommandDef[] = [
     register(program) {
       program
         .command('config [key] [value]')
-        .description('Show or update configuration')
+        .description('Show configuration, read one setting (key only) or update it (key and value)')
         .option('--json', 'Output as JSON')
         .option('--list-keys', 'List every known config key with descriptions')
         .action(async (key, value, options) => {
           const { ConfigCommandOutputSchema } = await import('./formatters/json.js');
           await executeAction(
             options,
-            async () =>
+            withConflictRetry(async () =>
               (await import('./commands/config.js')).runConfig({
                 key,
                 value,
                 listKeys: options.listKeys,
               }),
+            ),
             (data) => {
               if ('keys' in data) {
                 console.log('\nConfig keys\n');
@@ -1208,11 +1246,13 @@ export const commands: CLICommandDef[] = [
               } else if ('config' in data) {
                 console.log('\n\u{2699}\u{FE0F} Current Configuration:\n');
                 console.log(JSON.stringify(data.config, null, 2));
-              } else {
+              } else if ('success' in data) {
                 console.log(`Set ${data.key} to: ${data.value}`);
                 if (data.warnings) {
                   for (const w of data.warnings) console.warn(w);
                 }
+              } else {
+                console.log(`${data.key}: ${JSON.stringify(data.value)}`);
               }
             },
             ConfigCommandOutputSchema,
@@ -1227,7 +1267,7 @@ export const commands: CLICommandDef[] = [
     register(program) {
       program
         .command('init <username>')
-        .description('Initialize with your GitHub username and import open PRs')
+        .description('Save your GitHub username (open PRs are fetched fresh by `daily`, nothing is imported)')
         .option('--json', 'Output as JSON')
         .action(async (username, options) => {
           const { InitOutputSchema } = await import('./formatters/json.js');
@@ -1259,7 +1299,9 @@ export const commands: CLICommandDef[] = [
           const { SetupOutputSchema } = await import('./formatters/json.js');
           await executeAction(
             options,
-            async () => (await import('./commands/setup.js')).runSetup({ reset: options.reset, set: options.set }),
+            withConflictRetry(async () =>
+              (await import('./commands/setup.js')).runSetup({ reset: options.reset, set: options.set }),
+            ),
             (data) => {
               if ('success' in data) {
                 // --set mode
@@ -1615,7 +1657,7 @@ export const commands: CLICommandDef[] = [
           const { MoveOutputSchema } = await import('./formatters/json.js');
           await executeAction(
             options,
-            async () => (await import('./commands/move.js')).runMove({ prUrl, target }),
+            withConflictRetry(async () => (await import('./commands/move.js')).runMove({ prUrl, target })),
             (data) => {
               console.log(data.description);
             },
@@ -1641,7 +1683,9 @@ export const commands: CLICommandDef[] = [
         .action((url: string, options: { head?: string; json?: boolean }) =>
           executeAction(
             options,
-            async () => (await import('./commands/dismiss.js')).runDismiss({ url, head: options.head }),
+            withConflictRetry(async () =>
+              (await import('./commands/dismiss.js')).runDismiss({ url, head: options.head }),
+            ),
             (data) => {
               if (data.dismissed) {
                 console.log(`Dismissed: ${url}`);
@@ -1677,7 +1721,7 @@ export const commands: CLICommandDef[] = [
         .action((url, options) =>
           executeAction(
             options,
-            async () => (await import('./commands/dismiss.js')).runUndismiss({ url }),
+            withConflictRetry(async () => (await import('./commands/dismiss.js')).runUndismiss({ url })),
             (data) => {
               if (data.undismissed) {
                 console.log(`Undismissed: ${url}`);
@@ -1738,7 +1782,7 @@ export const commands: CLICommandDef[] = [
             const verbs = { claimed: 'Claimed', renewed: 'Renewed', 'took-over': 'Took over' } as const;
             await executeAction(
               options,
-              () =>
+              withConflictRetry(() =>
                 runWorkClaim({
                   url,
                   kind: options.kind as 'implementation' | 'pr',
@@ -1749,6 +1793,7 @@ export const commands: CLICommandDef[] = [
                   ttlHours: options.ttl,
                   takeover: options.takeover,
                 }),
+              ),
               (data) => {
                 console.log(
                   `${verbs[data.outcome]} ${data.claim.kind} on ${data.claim.url} for session ${data.claim.session} (expires ${data.claim.expiresAt})`,
@@ -1771,7 +1816,7 @@ export const commands: CLICommandDef[] = [
           const { runWorkFinish } = await import('./commands/work.js');
           await executeAction(
             options,
-            () => runWorkFinish({ url, session: options.session }),
+            withConflictRetry(() => runWorkFinish({ url, session: options.session })),
             (data) => {
               console.log(data.claim ? `Finished: ${url} (session ${data.claim.session})` : `No live claim on ${url}.`);
               if (data.gistSyncWarning) console.log(`Warning: ${data.gistSyncWarning}`);
@@ -1796,13 +1841,14 @@ export const commands: CLICommandDef[] = [
             const { runWorkRelease } = await import('./commands/work.js');
             await executeAction(
               options,
-              () =>
+              withConflictRetry(() =>
                 runWorkRelease({
                   url,
                   session: options.session,
                   kind: options.kind as 'implementation' | 'pr' | undefined,
                   pr: options.pr,
                 }),
+              ),
               (data) => {
                 if (data.recordedPR) console.log(`Recorded new PR ${data.recordedPR} for the pacing caps.`);
                 const lines = data.released.map((u) => '  ' + u).join('\n');
@@ -2563,7 +2609,9 @@ Load it with:
         .action(async (options) => {
           await executeAction(
             options,
-            async () => (await import('./commands/guidelines.js')).runMarkExtracted({ repo: options.repo }),
+            withConflictRetry(async () =>
+              (await import('./commands/guidelines.js')).runMarkExtracted({ repo: options.repo }),
+            ),
             (data) => {
               console.log(`Marked ${data.marked} PR(s) in ${data.repo} as extracted.`);
             },
@@ -2580,10 +2628,10 @@ Load it with:
         .action(async (options: { repo: string; json?: boolean }) => {
           await executeAction(
             options,
-            async () => {
+            withConflictRetry(async () => {
               const { runMarkProposed } = await import('./commands/guidelines.js');
               return runMarkProposed({ repo: options.repo });
-            },
+            }),
             (data) => {
               console.log(`Marked ${data.marked} PR(s) in ${data.repo} as proposed (${data.path}).`);
             },
@@ -2629,6 +2677,10 @@ Load it with:
               console.log(`Fetched ${data.prCount} PR comment bundle(s) for ${data.repo}.`);
               if (data.skipped > 0) {
                 console.log(`  Skipped ${data.skipped} PR(s) already processed (use --force to re-fetch).`);
+              }
+              // A truncated bundle, or stamps that could not be saved (#2200).
+              if (data.warnings) {
+                for (const warning of data.warnings) console.log(`  Warning: ${warning}`);
               }
             },
           );
@@ -2706,7 +2758,7 @@ Load it with:
           const { maxOpenAiPrs, ...rest } = options;
           await executeAction(
             options,
-            () => runPolicySet({ ...rest, maxOpenAiPRs: maxOpenAiPrs }),
+            withConflictRetry(() => runPolicySet({ ...rest, maxOpenAiPRs: maxOpenAiPrs })),
             (data) => {
               printPolicy(data);
               const change = { added: `  Added ${data.repo} to`, removed: `  Removed ${data.repo} from` };
@@ -2728,7 +2780,7 @@ Load it with:
           const { runPolicyReset } = await import('./commands/policy.js');
           await executeAction(
             options,
-            () => runPolicyReset({ repo: options.repo }),
+            withConflictRetry(() => runPolicyReset({ repo: options.repo })),
             (data) => {
               console.log(data.deleted ? `Deleted the policy for ${data.repo}.` : `No policy stored for ${data.repo}.`);
             },

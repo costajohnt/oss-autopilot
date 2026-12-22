@@ -42,6 +42,7 @@ import {
 } from './state-persistence.js';
 import * as repoScoring from './repo-score-manager.js';
 import type { Stats } from './repo-score-manager.js';
+import { renameRepo } from './repo-rename.js';
 import { debug, warn } from './logger.js';
 import {
   errorMessage,
@@ -50,14 +51,17 @@ import {
   NewerStateVersionError,
   StateLockTimeoutError,
   GistConcurrencyError,
+  GistOverwriteError,
+  GistPermissionError,
   isTransientNetworkError,
   GistDiscoveryError,
   GistFileSizeError,
   GIST_FILE_SIZE_REMEDY,
 } from './errors.js';
+import { queueGistPush } from './gist-push-lock.js';
 import { GistStateStore, type OctokitLike } from './gist-state-store.js';
 import { preserveRejected } from './stale-data.js';
-import { mergeLocalChoices } from './gist-adoption.js';
+import { entriesMissing, mergeLocalChoices } from './gist-adoption.js';
 import {
   combineCopies,
   createGistModeState,
@@ -81,6 +85,7 @@ export const OVERNIGHT_REPORT_DOCUMENT = 'overnight-report.md';
 import { renderGistWarning, renderUnknownModeWarning, type GistHealth, type GistWarningCause } from './gist-health.js';
 import { getStatePath, getStateCachePath, getGistIdPath } from './paths.js';
 import { parseGitHubUrl, issueRefKey, findRefKey } from './urls.js';
+import { setBotAccountSource } from './comment-utils.js';
 
 export { acquireLock, releaseLock, atomicWriteFileSync } from './state-persistence.js';
 export type { LoadRecoveryInfo } from './state-persistence.js';
@@ -192,21 +197,6 @@ export function maybeCheckpoint(
   return stateManager.queuePush(() => pushOrRecover(stateManager, callerModule, reapply));
 }
 
-/** `task` once `previous`, which never rejects, has settled. */
-async function runAfter<T>(previous: Promise<void>, task: () => Promise<T>): Promise<T> {
-  await previous;
-  return task();
-}
-
-/** `run` as the chain sees it: the chain goes on after a failure, which its caller gets from `run` itself. */
-async function settled(run: Promise<unknown>): Promise<void> {
-  try {
-    await run;
-  } catch (err) {
-    debug(MODULE, 'A queued push failed; its caller reports it', err);
-  }
-}
-
 /** The body of {@link maybeCheckpoint}, inside the push queue. */
 async function pushOrRecover(
   stateManager: StateManager,
@@ -223,18 +213,29 @@ async function pushOrRecover(
   } catch (err) {
     if (err instanceof GistConcurrencyError && reapply)
       return recoverConflict(stateManager, callerModule, reapply, err);
-    return notSynced(callerModule, err);
+    return notSynced(stateManager, callerModule, err);
   }
 }
 
 async function pushOrWarn(stateManager: StateManager, callerModule: string): Promise<string | null> {
   if (await stateManager.checkpointNow()) return null;
-  const msg =
-    'Gist checkpoint push failed after retry; the local mutation is saved but NOT synced yet. ' +
-    'A running MCP server or dashboard retries the push before its next Gist refresh; ' +
-    'a new CLI run carries over exclusions, bans, dismissals and shelves only, so re-run the command there for any other change';
+  const msg = `Gist checkpoint push failed after retry; ${unsyncedChange(stateManager)}`;
   warn(callerModule, msg);
   return msg;
+}
+
+/**
+ * What became of a change that did not reach the Gist (#2199). "Kept" only
+ * when it is in the unsynced file: the cache does not count, since the next
+ * process writes the Gist's copy over it.
+ */
+function unsyncedChange(stateManager: StateManager): string {
+  if (!stateManager.isChangeKept()) return 'the change was NOT saved or synced: run the command again';
+  return (
+    'the change is NOT synced yet; it is kept in state-unsynced.json. ' +
+    'A running MCP server or dashboard retries the push before its next Gist refresh; ' +
+    'a new CLI run carries over exclusions, bans, dismissals and shelves only, so run the command again for any other change'
+  );
 }
 
 /**
@@ -251,6 +252,7 @@ async function recoverConflict(
   reapply: () => void,
   conflict: unknown,
 ): Promise<string | null> {
+  const older = stateManager.hasOlderUnsyncedChange() ? stateManager.getState() : null;
   let isRefreshed: boolean;
   try {
     // Inside runMutation so the refresh counts as mutation-driven: a reapply
@@ -258,9 +260,9 @@ async function recoverConflict(
     // that refreshFromGist refuses while changes are un-pushed.
     isRefreshed = await stateManager.runMutation(() => stateManager.refreshFromGist({ force: true }));
   } catch (err) {
-    return notSynced(callerModule, err);
+    return notSynced(stateManager, callerModule, err);
   }
-  if (!isRefreshed) return notSynced(callerModule, conflict);
+  if (!isRefreshed) return notSynced(stateManager, callerModule, conflict);
   // From here the in-memory state is the Gist's copy: a reapply failure
   // means the mutation is gone, not "saved".
   try {
@@ -270,15 +272,34 @@ async function recoverConflict(
     warn(callerModule, msg);
     return msg;
   }
+  if (older) reportOlderChange(entriesMissing(stateManager.getState(), older));
   try {
     return await pushOrWarn(stateManager, callerModule);
   } catch (err) {
-    return notSynced(callerModule, err);
+    return notSynced(stateManager, callerModule, err);
   }
 }
 
-function notSynced(callerModule: string, err: unknown): string {
-  const msg = `Gist checkpoint failed; the local mutation is saved but NOT synced to the Gist, re-run the command to retry: ${errorMessage(err)}`;
+/**
+ * A conflict recovery re-applies only the last change. One that had failed to
+ * sync before it left the state here with the refresh, after its user was told
+ * that this process would push it later.
+ */
+function reportOlderChange(missing: string[]): void {
+  const what = missing.length > 0 ? ` These entries are not in the Gist: ${missing.join('; ')}.` : '';
+  recordStateNotice(
+    `A change that could not be synced earlier was not added when another machine changed the state Gist.${what} ` +
+      'It is kept in state-unsynced.json: the next start adds exclusions, bans, dismissals and shelves from there. ' +
+      'Make any other change again.',
+  );
+}
+
+function notSynced(stateManager: StateManager, callerModule: string, err: unknown): string {
+  // The one failure after which the Gist does hold the change; its message says what is wrong instead.
+  const msg =
+    err instanceof GistOverwriteError
+      ? err.message
+      : `Gist checkpoint failed (${errorMessage(err)}); ${unsyncedChange(stateManager)}`;
   warn(callerModule, msg);
   return msg;
 }
@@ -324,8 +345,6 @@ export class StateManager {
   private unpushed = false;
   /** Saves so far: a push resolves `unpushed` only when none was made while it ran. */
   private saveCount = 0;
-  /** The last queued push; it never rejects. */
-  private pushChain: Promise<void> = Promise.resolve();
   private refreshCount = 0;
   private loadRecovery: LoadRecoveryInfo | null = null;
   /**
@@ -632,18 +651,16 @@ export class StateManager {
   }
 
   /**
-   * Run `task` once every earlier push of this manager has settled, and
-   * before any later one. Two pushes in flight at once can report a change as
+   * Run `task` once every earlier push has settled, and before any later one.
+   * Two pushes of this manager in flight at once can report a change as
    * synced that was never sent: the first clears the store's dirty set when
-   * it lands, and the second then sends nothing. The chain holds no timer or
-   * handle, so it does not keep a process alive. A task must not call
-   * {@link checkpoint}, which would wait for the task itself; it calls
-   * {@link checkpointNow}.
+   * it lands, and the second then sends nothing. Other processes of this
+   * machine wait too ({@link queueGistPush}), so a conflict recovery is not
+   * overtaken by them. A task must not call {@link checkpoint}, which would
+   * wait for the task itself; it calls {@link checkpointNow}.
    */
   queuePush<T>(task: () => Promise<T>): Promise<T> {
-    const run = runAfter(this.pushChain, task);
-    this.pushChain = settled(run);
-    return run;
+    return queueGistPush(task, this.gistStore !== null && !this.inMemoryOnly);
   }
 
   /** Push current state to Gist (async). Call at well-defined moments (end of daily, after claim). */
@@ -665,7 +682,8 @@ export class StateManager {
     } catch (err) {
       // A file too large to sync fails every checkpoint until state shrinks,
       // so it is a degradation, not a one-off error.
-      if (err instanceof GistFileSizeError) this.gistDegraded = true;
+      // A refused token (#2150) fails them all until it is renewed.
+      if (err instanceof GistFileSizeError || err instanceof GistPermissionError) this.gistDegraded = true;
       if (wasArmed && this.needsGistBootstrap()) {
         this.markStale(errorMessage(err));
         this.holdForNewGist();
@@ -731,6 +749,16 @@ export class StateManager {
     }
     // Another object means that a different process's unsynced choices were merged in.
     this.isHoldLastChange = isFirst && this.state === before;
+  }
+
+  /** Whether the state held here, with its last change, is in the unsynced file. */
+  isChangeKept(): boolean {
+    return this.held !== null && this.held.isWhole && this.held.stamp === this.state.lastRunAt;
+  }
+
+  /** Whether the unsynced file holds something older than the change whose push failed last. */
+  hasOlderUnsyncedChange(): boolean {
+    return this.held !== null && !this.isHoldLastChange;
   }
 
   /** Write `state` to the unsynced file, taking in what another process left there. */
@@ -826,8 +854,30 @@ export class StateManager {
     return this.gistStore !== null && this.gistStore.getGistId() === null;
   }
 
-  /** The state held here can no longer be synced by this manager, for `reason`. */
-  private markStale(reason: string): void {
+  /**
+   * Go on with a renewed GitHub token (#2150). The state held here stays, with
+   * every change that has not reached the Gist, so the next push carries all
+   * of it; a new bootstrap would take over only the choices it merges.
+   */
+  async renewGistToken(token: string): Promise<void> {
+    if (this.gistStore === null) return;
+    const { getOctokit } = await import('./github.js');
+    this.gistStore.useClient(getOctokit(token) as unknown as OctokitLike);
+    // The next request says how the new token fares. Without a Gist ID only a new bootstrap helps.
+    this.gistDegraded = this.needsGistBootstrap();
+  }
+
+  /**
+   * The work claims in the Gist right now (#2197). The state held here is not
+   * replaced: a tool body running beside this one may have changed it.
+   */
+  async fetchSyncedWorkClaims(): Promise<WorkClaim[]> {
+    const remote = await this.gistStore?.readRemoteState();
+    return remote?.workClaims ?? [];
+  }
+
+  /** The state held here can no longer be synced by this manager, for `reason`: only a new bootstrap goes on. */
+  markStale(reason: string): void {
     this.gistDegraded = true;
     const now = new Date();
     this.staleness = {
@@ -1144,14 +1194,16 @@ export class StateManager {
     // time); a thrown conflict means nothing can re-apply them, so the pull
     // proceeds and the loss is surfaced below.
     if (!options.force && this.unpushed) {
+      let why = 'push failed';
       const isPushed = await this.checkpoint().catch((err: unknown) => {
-        warn(MODULE, `Push before Gist refresh failed: ${errorMessage(err)}`);
-        return null;
+        why = errorMessage(err);
+        warn(MODULE, `Push before Gist refresh failed: ${why}`);
+        return isLaterPushPossible(err) ? false : null;
       });
       if (isPushed === false) {
         this.staleness = {
           source: 'cache',
-          reason: 'Gist refresh skipped: local changes are not pushed yet (push failed); serving local state',
+          reason: `Gist refresh skipped: local changes are not pushed yet (${why}); serving local state`,
           lastSuccessfulRefresh: this.lastSuccessfulRefreshAt,
           detectedAt: new Date().toISOString(),
         };
@@ -1244,6 +1296,7 @@ export class StateManager {
         lastSuccessfulRefresh: this.lastSuccessfulRefreshAt,
         detectedAt: new Date().toISOString(),
       };
+      if (this.gistStore.lastRefreshError instanceof GistPermissionError) this.gistDegraded = true;
       if (this.needsGistBootstrap()) {
         this.gistDegraded = true;
         // This attempt found it gone (a later one has no Gist to try).
@@ -2185,9 +2238,16 @@ export class StateManager {
     return repoScoring.getStats(this.state);
   }
 
-  /** Move a transferred repo's stored PRs and score to its new name. See repoScoring.renameRepo. */
+  /** Rename a transferred repo everywhere in the state, and its guidelines file with it. See repo-rename.ts. */
   renameRepo(from: string, to: string): void {
-    repoScoring.renameRepo(this.state, from, to);
+    const guidelines = this.getGuidelines(from);
+    if (guidelines !== null && this.getGuidelines(to) === null) {
+      guidelinesStoreModule.setGuidelines(this.gistStore, to, guidelines);
+      guidelinesStoreModule.deleteGuidelines(this.gistStore, from);
+      // A review of a file that is gone; the one that moves along belongs to the file just moved.
+      delete this.state.guidelinesReviews?.[to];
+    }
+    renameRepo(this.state, from, to);
     this.autoSave();
   }
 
@@ -2202,6 +2262,12 @@ export class StateManager {
     const updated = repoScoring.reconcilePRCounts(this.state, merged, closed);
     if (updated) this.autoSave();
   }
+}
+
+/** Whether the same changes can still be pushed after `err`: not on a conflict, or a Gist that is gone or unusable. */
+function isLaterPushPossible(err: unknown): boolean {
+  if (err instanceof GistPermissionError) return true;
+  return !(err instanceof GistConcurrencyError || err instanceof ConfigurationError);
 }
 
 const NO_LOCAL_COPY =
@@ -2431,6 +2497,9 @@ function gistCopyFromCache(): GistCopy {
 // Singleton instance
 let stateManager: StateManager | null = null;
 let asyncManagerPromise: Promise<StateManager> | null = null;
+
+// Reads the singleton without creating it: before a command loads state there is no setting to apply.
+setBotAccountSource(() => stateManager?.getState().config.botAccounts ?? []);
 
 /**
  * Get the singleton StateManager instance, creating it on first call.

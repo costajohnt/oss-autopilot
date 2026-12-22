@@ -12,7 +12,7 @@ import {
   maybeCheckpoint,
   type StateManager,
 } from '../core/index.js';
-import { ValidationError } from '../core/errors.js';
+import { ValidationError, assertAttended } from '../core/errors.js';
 import {
   MACHINE_PATH_KEYS,
   getMachinePath,
@@ -47,7 +47,67 @@ export interface ConfigListKeysOutput {
   keys: readonly ConfigKeyDef[];
 }
 
-export type ConfigCommandOutput = ConfigOutput | ConfigSetOutput | ConfigListKeysOutput;
+/** `config <key>` with no value: one setting as this machine uses it (#2201). */
+export interface ConfigValueOutput {
+  key: string;
+  /**
+   * The stored value, as `config` shows it; null when the setting is unset and
+   * its default applies (`state` shows the persistence mode in effect).
+   */
+  value: unknown;
+}
+
+export type ConfigCommandOutput = ConfigOutput | ConfigSetOutput | ConfigListKeysOutput | ConfigValueOutput;
+
+/** Keys whose name differs from the config field they set (see setup.ts). */
+const KEY_FIELDS: Readonly<Record<string, string>> = {
+  username: 'githubUsername',
+  dormantDays: 'dormantThresholdDays',
+  approachingDays: 'approachingDormantDays',
+  complete: 'setupComplete',
+};
+
+/** The list each list mutator edits, so a read of the mutator can name what to read instead. */
+const MUTATOR_LISTS: Readonly<Record<string, string>> = {
+  'add-language': 'languages',
+  'add-label': 'labels',
+  'remove-label': 'labels',
+  'add-scope': 'scope',
+  'remove-scope': 'scope',
+  'exclude-repo': 'excludeRepos',
+  'exclude-org': 'excludeOrgs',
+  'remove-exclude-repo': 'excludeRepos',
+  'remove-exclude-org': 'excludeOrgs',
+  'add-avoid-repo': 'avoidRepos',
+  'remove-avoid-repo': 'avoidRepos',
+  'add-boost-issue-type': 'boostIssueTypes',
+  'remove-boost-issue-type': 'boostIssueTypes',
+};
+
+/** The lists the mutators edit: readable by name even while unset (`excludeOrgs` has no default). */
+const MUTATED_LISTS: ReadonlySet<string> = new Set(Object.values(MUTATOR_LISTS));
+
+/**
+ * The current value of `key` (#2201): a registry key, a list a mutator edits
+ * (`excludeRepos` has no key of its own), or any other stored config field by
+ * its name. A list mutator such as `add-label` is an action, not a setting:
+ * it says which to read.
+ * @throws {ValidationError} For an unknown key or a list mutator.
+ */
+function readConfigKey(stateManager: StateManager, key: string): ConfigValueOutput {
+  if (Object.hasOwn(MUTATOR_LISTS, key)) {
+    const list = MUTATOR_LISTS[key];
+    throw new ValidationError(
+      `"${key}" changes the ${list} list: pass a value, or read the list with \`config ${list}\`.`,
+    );
+  }
+  const shown = showConfig(stateManager.getState().config).config as Record<string, unknown>;
+  const field = Object.hasOwn(KEY_FIELDS, key) ? KEY_FIELDS[key] : key;
+  if (!getKeyDef(key) && !MUTATED_LISTS.has(key) && !Object.hasOwn(shown, field)) {
+    throw new ValidationError(formatUnknownKeyError(key, 'config'));
+  }
+  return { key, value: shown[field] ?? null };
+}
 
 function validateScope(value: string): IssueScope {
   if (!(ISSUE_SCOPES as readonly string[]).includes(value)) {
@@ -87,14 +147,15 @@ function showConfig(config: ConfigOutput['config']): ConfigOutput {
 /**
  * Read or write user configuration settings.
  * When called without a key, returns the full config.
+ * When called with a key only, returns that setting's current value (#2201).
  * When called with a key and value, updates the setting.
  * When called with --list-keys, returns the full registry of known keys.
  *
  * @param options - Config options
  * @param options.key - Setting key (e.g., 'username', 'add-language', 'exclude-repo')
- * @param options.value - Setting value (required when key is provided)
+ * @param options.value - Setting value; without it a setting is read, a list mutator is refused
  * @param options.listKeys - When true, return the registry of known keys
- * @returns Current config, success confirmation, or key registry
+ * @returns Current config, one setting's value, success confirmation, or key registry
  * @throws {Error} If the key is unknown or the value is invalid
  */
 export async function runConfig(options: ConfigOptions): Promise<ConfigCommandOutput> {
@@ -114,7 +175,11 @@ export async function runConfig(options: ConfigOptions): Promise<ConfigCommandOu
     return showConfig(stateManager.getState().config);
   }
 
-  if (!options.value) {
+  if (options.value === undefined) {
+    return readConfigKey(stateManager, options.key);
+  }
+  // An empty value never reached a setter before reads were added (#2201); keep it that way.
+  if (options.value === '') {
     throw new ValidationError('Value required');
   }
   const { key, value } = options;
@@ -246,6 +311,7 @@ function applyConfigKey(stateManager: StateManager, key: string, value: string, 
       break;
     }
     case 'remove-exclude-repo': {
+      assertAttended('remove an excluded repo');
       const valueLower = value.toLowerCase();
       if (!isReapply && !currentConfig.excludeRepos.some((r) => r.toLowerCase() === valueLower)) {
         throw new ValidationError(
@@ -258,6 +324,7 @@ function applyConfigKey(stateManager: StateManager, key: string, value: string, 
       break;
     }
     case 'remove-exclude-org': {
+      assertAttended('remove an excluded org');
       const currentOrgs = currentConfig.excludeOrgs ?? [];
       const valueLower = value.toLowerCase();
       if (!isReapply && !currentOrgs.some((o) => o.toLowerCase() === valueLower)) {

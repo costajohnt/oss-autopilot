@@ -28,8 +28,9 @@ import {
   getMachineId,
   type StoredMergedPR,
 } from '../core/index.js';
-import { ValidationError, assertAttended } from '../core/errors.js';
+import { ValidationError, assertAttended, errorMessage } from '../core/errors.js';
 import { fetchPRCommentBundlesBatch, type PRCommentBundle } from '../core/pr-comments-fetcher.js';
+import { isSaveFailure } from '../core/state-persistence.js';
 import { warn } from '../core/logger.js';
 import { assertSha256, getDraftsDir, MAX_DRAFT_AGE_MS } from './draft.js';
 import type { GuidelineProposalStatus } from '../formatters/json.js';
@@ -126,9 +127,11 @@ export interface FetchCorpusOutput {
   /** Set when the post-mutation Gist checkpoint failed; the local mutation succeeded (#1370). */
   gistSyncWarning?: string;
   /**
-   * Non-fatal data-quality warnings (#1456). Currently produced when a
-   * bundle's comment streams hit the pagination cap, meaning the newest
-   * comments on that PR are missing from the corpus. Omitted on clean runs.
+   * Non-fatal warnings. Produced when a bundle's comment streams hit the
+   * pagination cap, meaning the newest comments on that PR are missing from
+   * the corpus (#1456), and when the `commentsFetchedAt` stamps could not be
+   * saved, so the same PRs are fetched again next time (#2200). Omitted on
+   * clean runs.
    */
   warnings?: string[];
 }
@@ -499,21 +502,37 @@ export async function runFetchCorpus(options: FetchCorpusOptions): Promise<Fetch
       sm.markPRCommentsFetched(bundle.prUrl, now);
     }
   };
-  stamp();
-  // Push commentsFetchedAt stamps to Gist so other machines don't re-fetch
-  // the same PRs forever. autoSave only writes the local mirror in Gist
-  // mode (#1200).
-  let gistSyncWarning: string | null = null;
-  if (bundles.length > 0) {
-    gistSyncWarning = await maybeCheckpoint(sm, MODULE, stamp);
-  }
-
   // Surface pagination truncation per bundle (#1456): a truncated bundle is
   // missing its newest comments, so the host should know the corpus for that
   // PR is partial rather than assuming every reviewer voice is present.
   const warnings = bundles
     .filter((b) => b.truncated)
     .map((b) => `${b.prUrl}: comment streams hit the pagination cap; newest comments are missing from the corpus`);
+  let gistSyncWarning: string | null = null;
+  if (bundles.length > 0) {
+    let isStamped = false;
+    try {
+      // The fetch took a while: a `dismiss` run meanwhile has written state,
+      // and saving over the copy loaded before the fetch would fail (#2200).
+      sm.reloadIfChanged();
+      sm.batch(stamp);
+      isStamped = true;
+    } catch (error) {
+      // The bundles cost API quota, and a lost stamp is repaired by one more
+      // fetch. Only a failure of the save itself is kept quiet this way.
+      if (!isSaveFailure(error)) throw error;
+      const message =
+        `commentsFetchedAt was not saved for ${bundles.length} PR(s): mark-proposed and mark-extracted ` +
+        `find nothing to mark for them until fetch-corpus runs again, and daily keeps reporting their ` +
+        `learnings as pending. Run fetch-corpus again before marking. Cause: ${errorMessage(error)}`;
+      warn(MODULE, message);
+      warnings.push(message);
+    }
+    // Push commentsFetchedAt stamps to Gist so other machines don't re-fetch
+    // the same PRs forever. autoSave only writes the local mirror in Gist
+    // mode (#1200).
+    if (isStamped) gistSyncWarning = await maybeCheckpoint(sm, MODULE, stamp);
+  }
 
   return {
     repo: options.repo,

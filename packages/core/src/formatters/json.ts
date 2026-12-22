@@ -43,6 +43,8 @@ import type { IssueAvailabilityVerdict, IssueVerification, VerifiedLinkedPR } fr
 
 export type ErrorCode =
   | 'AUTH_REQUIRED'
+  /** GitHub refused the action although the login is valid (a 403), e.g. on a locked thread. */
+  | 'FORBIDDEN'
   | 'RATE_LIMITED'
   | 'VALIDATION'
   | 'CONFIGURATION'
@@ -505,7 +507,7 @@ export const StatusOutputSchema = z.object({
     mergeRate: z.string(),
     needsResponse: z.number().int().nonnegative(),
   }),
-  /** When `daily` last ran; absent when it never did (#2184). */
+  /** When `daily` (or a dashboard refresh) last saved a digest; absent before the first one (#2184). */
   lastRunAt: z.string().optional(),
   offline: z.boolean().optional(),
   /** With `offline`: same time as `lastRunAt`, absent under the same condition. */
@@ -872,6 +874,7 @@ export const RepoPolicySummarySchema = RepoPolicySchema.pick({
   prGate: true,
   commitRules: true,
   maxOpenAiPRs: true,
+  aiPolicyCaution: true,
   reviewedByUser: true,
 });
 
@@ -1049,7 +1052,11 @@ export const SearchOutputSchema = z.object({
   hiddenOwnPRCount: z.number().int().nonnegative(),
   reposAtCap: z.array(z.string()),
   policyBannedRepos: z.array(PolicyBanSchema).optional(),
+  // The seen-set did not reach the Gist (#1629), so the listed issues will come back.
+  gistSyncWarning: z.string().optional(),
   rateLimitWarning: z.string().optional(),
+  // The seen-set and rotation cursor could not be saved; the candidates are complete (#2200).
+  seenRecordError: z.string().optional(),
   // Scout's explanation when no phase found a candidate (#2139).
   noResultsMessage: z.string().optional(),
   // Skip file unreadable — search ran with an empty skip list (#1448).
@@ -1331,10 +1338,17 @@ const ConfigListKeysOutputSchema = z.object({
   keys: z.array(ConfigKeyDefSchema),
 });
 
+// `config <key>` with no value: one setting, null when unset (#2201).
+const ConfigValueOutputSchema = z.object({
+  key: z.string(),
+  value: z.unknown(),
+});
+
 export const ConfigCommandOutputSchema = z.union([
   ConfigGetOutputSchema,
   ConfigSetOutputSchema,
   ConfigListKeysOutputSchema,
+  ConfigValueOutputSchema,
 ]);
 
 export const MoveOutputSchema = z.object({
@@ -1520,6 +1534,7 @@ const FormatterNameSchema = z.enum([
   'gofmt',
   'clang-format',
   'rubocop',
+  'oxfmt',
 ]);
 
 const DetectedFormatterSchema = z.object({
@@ -1694,6 +1709,13 @@ export interface SearchOutput {
   gistSyncWarning?: string;
   /** Present when rate limits affected the search — either low pre-flight quota or mid-search rate limit hits (#100). */
   rateLimitWarning?: string;
+  /**
+   * Set when the surfaced issues and the rotation cursor could not be saved
+   * (another process wrote state at that moment, a held lock, a full disk;
+   * #2200). `candidates` is complete all the same; the next search may show
+   * these issues again. Absent when the save worked.
+   */
+  seenRecordError?: string;
   /**
    * Scout's explanation when no phase found a candidate (#2139), including any
    * phase that failed. `candidates` is then empty. When no phase completed

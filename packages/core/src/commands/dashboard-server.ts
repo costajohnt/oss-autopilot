@@ -28,9 +28,9 @@ import { warn } from '../core/logger.js';
 import { validateUrl, validateGitHubUrl, PR_URL_PATTERN, ISSUE_URL_PATTERN } from './validation.js';
 import type { ActionRequest } from './dashboard-data.js';
 import { openInBrowser } from './startup.js';
-import { dashboardUrl, writeDashboardServerInfo, removeOwnDashboardServerInfo } from './dashboard-process.js';
+import { claimDashboardServerInfo, dashboardUrl, removeOwnDashboardServerInfo } from './dashboard-process.js';
 import { RateLimiter } from './rate-limiter.js';
-import { GistSyncCoordinator } from './dashboard-gist-sync.js';
+import { GistSyncCoordinator, type DashboardAction } from './dashboard-gist-sync.js';
 import { DashboardRefresher, DashboardToken, describeRefreshRefusal } from './dashboard-refresh.js';
 import { DashboardCache, clearForeignVerdicts, getIssueListMtimeMs } from './dashboard-cache.js';
 
@@ -295,7 +295,9 @@ export async function startDashboardServer(options: DashboardServerOptions): Pro
 
   // ── Rate limiters ───────────────────────────────────────────────────────
   const dataLimiter = new RateLimiter({ maxRequests: 30, windowMs: 60_000 }); // 30/min
-  const actionLimiter = new RateLimiter({ maxRequests: 10, windowMs: 60_000 }); // 10/min
+  // 60/min: sorting a long list moves more than 10 PRs in a minute, and the
+  // route already checks Host, Origin and the CSRF token (#2172).
+  const actionLimiter = new RateLimiter({ maxRequests: 60, windowMs: 60_000 });
   const refreshLimiter = new RateLimiter({ maxRequests: 6, windowMs: 60_000 }); // 6/min
 
   // ── Request handler ──────────────────────────────────────────────────────
@@ -498,11 +500,8 @@ export async function startDashboardServer(options: DashboardServerOptions): Pro
   function applyStalenessHeaders(res: http.ServerResponse): void {
     const staleness = gistSync.stateManager.getStateStaleness();
     if (staleness !== null) {
-      const restartHint = gistSync.needsRestartForToken()
-        ? '. Gist sync still uses the old GitHub token; restart the dashboard to give it the new one'
-        : '';
       res.setHeader('X-Dashboard-Stale', '1');
-      res.setHeader('X-Dashboard-Stale-Reason', sanitizeHeaderValue(`state-stale: ${staleness.reason}${restartHint}`));
+      res.setHeader('X-Dashboard-Stale-Reason', sanitizeHeaderValue(`state-stale: ${staleness.reason}`));
     }
     if (cache.lastRefreshError !== null) {
       res.setHeader('X-Dashboard-Stale', '1');
@@ -553,7 +552,7 @@ export async function startDashboardServer(options: DashboardServerOptions): Pro
     // wholesale-reverted by the next successful refreshFromGist — so a failed
     // push must reach the SPA, not vanish into a discarded return value.
     let gistSyncWarning: string | null = null;
-    let applyMutation: () => Promise<void> | void;
+    let mutation: DashboardAction;
     if (body.action === 'move') {
       const { VALID_TARGETS, runMove } = await import('./move.js');
       if (!body.target || !VALID_TARGETS.includes(body.target)) {
@@ -561,18 +560,27 @@ export async function startDashboardServer(options: DashboardServerOptions): Pro
         return;
       }
       const target = body.target;
-      applyMutation = async () => {
-        const output = await runMove({ prUrl: body.url, target });
-        gistSyncWarning = output.gistSyncWarning ?? null;
+      mutation = {
+        label: `move ${body.url} to ${target}`,
+        run: async () => {
+          const output = await runMove({ prUrl: body.url, target });
+          return output.gistSyncWarning ?? null;
+        },
       };
     } else {
       // dismiss_issue_response: same command the CLI and MCP surfaces run.
       const { runDismiss } = await import('./dismiss.js');
-      applyMutation = async () => {
-        const output = await runDismiss({ url: body.url });
-        gistSyncWarning = output.gistSyncWarning ?? null;
+      mutation = {
+        label: `dismiss ${body.url}`,
+        run: async () => {
+          const output = await runDismiss({ url: body.url });
+          return output.gistSyncWarning ?? null;
+        },
       };
     }
+    const applyMutation = async (): Promise<void> => {
+      gistSyncWarning = await mutation.run();
+    };
 
     // Reload state before mutating to avoid overwriting external CLI changes.
     // Runs AFTER body parsing/validation (which only inspects the request,
@@ -621,7 +629,7 @@ export async function startDashboardServer(options: DashboardServerOptions): Pro
     // SPA already renders (#1417). Tracked in pendingGistSyncWarnings — NOT
     // cachedPartialFailures — because gist warnings clear on a successful
     // PUSH, while fetch failures clear on a successful pull/refresh.
-    gistSync.recordGistSyncOutcome(gistSyncWarning);
+    gistSync.recordGistSyncOutcome(gistSyncWarning, mutation);
 
     // Count mutations acknowledged while degraded (#1433): a later recovery
     // bootstraps from the existing Gist and reverts them, and the loss
@@ -798,13 +806,23 @@ export async function startDashboardServer(options: DashboardServerOptions): Pro
     }
   }
 
-  // Write PID file so other processes can detect this running server
-  writeDashboardServerInfo({
+  // Write PID file so other processes can detect this running server. One
+  // server per machine: when another one got there first, this one stops
+  // before it fetches anything, and the launcher that started it reuses that
+  // one (#2201).
+  const other = await claimDashboardServerInfo({
     pid: process.pid,
     port: actualPort,
     startedAt: new Date().toISOString(),
     version: getCLIVersion(),
   });
+  if (other) {
+    warn(MODULE, `Another dashboard server is already running at ${other.url}; this one stops.`);
+    console.log(`Dashboard already running at ${other.url}`);
+    if (open) openInBrowser(other.url);
+    server.close();
+    return;
+  }
 
   const serverUrl = dashboardUrl(actualPort);
   warn(MODULE, `Dashboard server running at ${serverUrl}`);

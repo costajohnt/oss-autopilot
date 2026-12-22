@@ -45,6 +45,15 @@ describe('config tool (#1913)', () => {
     }
   });
 
+  it('reads one setting when only key is given, as the schema says (#2201)', async () => {
+    await client.callTool({ name: 'config', arguments: { key: 'minStars', value: '42' } });
+
+    const result = await client.callTool({ name: 'config', arguments: { key: 'minStars' } });
+
+    expect(result.isError).toBeFalsy();
+    expect(JSON.parse(text(result))).toMatchObject({ key: 'minStars', value: 42 });
+  });
+
   it('persists preferredOrgs set as a,b', async () => {
     const set = await client.callTool({ name: 'config', arguments: { key: 'preferredOrgs', value: 'a,b' } });
     expect(set.isError).toBeFalsy();

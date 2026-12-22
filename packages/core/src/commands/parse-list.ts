@@ -8,7 +8,19 @@ import * as path from 'node:path';
 import type { ParseIssueListOutput, ParsedIssueItem } from '../formatters/json.js';
 import { errorMessage } from '../core/errors.js';
 import { parseGitHubUrl } from '../core/urls.js';
-import { directNotes, ENTRY_URL_RE, entryBlockEnd, fencedLines, indentWidth, isStruck } from './curated-list.js';
+import {
+  closedFenceLines,
+  copyUrl,
+  directNotes,
+  ENTRY_URL_RE,
+  entryBlockEnd,
+  fencedLines,
+  indentWidth,
+  isStruck,
+  listsOtherIssue,
+  opensWithUrl,
+  ownUrl,
+} from './curated-list.js';
 
 interface ParseListOptions {
   filePath: string;
@@ -56,7 +68,7 @@ const LINK = '\u{E000}';
  * and `todo–done` are words of a title).
  */
 const DONE_TAG_RE =
-  /(?:(?<=^(?:\u{E000}\s*)?)|\s(?:--?|[—–])(?=\s))[\s*]*(?:[✓\p{Extended_Pictographic}]\u{FE0F}?[\s*]*)?(?:status:[\s*]*)?done/giu;
+  /(?:(?<=^\u{E000}?)|\s(?:--?|[—–])(?=\s))[\s*]*(?:[✓\p{Extended_Pictographic}]\u{FE0F}?[\s*]*)?(?:status:[\s*]*)?done/giu;
 
 /**
  * What may follow the tag, up to the end of the line: punctuation, "merged", a
@@ -101,6 +113,17 @@ function withoutDoneTag(line: string): string | null {
   return FIXED_DONE_RE.test(text) ? restore(text.replace(FIXED_DONE_RE, '')) : null;
 }
 
+const TITLE_EDGE_RE = /[\s\-\u2013\u2014:]/;
+
+/** Remove leading and trailing spaces, dashes and colons. A `[...]+$` regex takes quadratic time on a long run. */
+function trimTitle(text: string): string {
+  let start = 0;
+  let end = text.length;
+  while (start < end && TITLE_EDGE_RE.test(text[start])) start++;
+  while (end > start && TITLE_EDGE_RE.test(text[end - 1])) end--;
+  return text.slice(start, end);
+}
+
 /** Extract issue title from a markdown line (text after URL or checkbox) */
 function extractTitle(line: string): string {
   // Remove the "Done" marker, if the entry has one
@@ -115,9 +138,7 @@ function extractTitle(line: string): string {
   cleaned = cleaned.replace(/^(?:~~)?\[[ x]\]\s*/i, '');
   // Remove strikethrough markers
   cleaned = cleaned.replaceAll('~~', '');
-  // Remove leading/trailing punctuation and whitespace
-  cleaned = cleaned.replace(/^[\s\-\u2013\u2014:]+/, '').replace(/[\s\-\u2013\u2014:]+$/, '');
-  return cleaned.trim();
+  return trimTitle(cleaned);
 }
 
 /** Determine if a line represents a completed item */
@@ -147,7 +168,8 @@ function pruneScore(note: string, minScore: number): number | undefined {
   const score = Math.max(
     ...[...note.matchAll(/(?<![\d.])(\d+(?:\.\d+)?)\/10\b/g)].map((match) => parseFloat(match[1])),
   );
-  const isPinned = /(?<!\p{L}\s+)\bScore\s+[\d.]+\/10|^\*\*[^*]*\([\d.]+\/10\)/iu.test(note);
+  // The lookbehind follows the word: in front of it, Node 22 rescans every run of spaces (quadratic).
+  const isPinned = /\bScore(?<!\p{L}\s+Score)\s+[\d.]+\/10|^\*\*[^*]*\([\d.]+\/10\)/iu.test(note);
   return isPinned || score >= minScore ? score : undefined;
 }
 
@@ -293,12 +315,17 @@ export function parseIssueList(content: string): ParseIssueListOutput {
     to.push(lastItem!);
     lastBucket = to;
   };
-  // Indentation of the line that created lastItem — a line is a sub-bullet
-  // only when indented deeper than its parent (handles wholly-indented lists
-  // whose sibling items share the same indent).
-  let lastItemIndent = 0;
+  // Indentation of the last entry line, or null when there is no entry above —
+  // a line is a sub-bullet only when indented deeper than its parent (handles
+  // wholly-indented lists whose sibling items share the same indent). A PR
+  // entry has an indent but no lastItem: its notes are read, and credited to
+  // no issue (#2191).
+  let entryIndent: number | null = null;
+  const fenced = closedFenceLines(lines);
 
-  for (const line of lines) {
+  for (const [i, line] of lines.entries()) {
+    if (fenced[i]) continue;
+
     // Check for section headings (# or ##)
     const headingMatch = line.match(/^(#{1,3})\s+(.+)/);
     if (headingMatch) {
@@ -313,6 +340,7 @@ export function parseIssueList(content: string): ParseIssueListOutput {
         sectionBlocked = isBlockedSection(text);
       }
       lastItem = null;
+      entryIndent = null;
       continue;
     }
 
@@ -331,7 +359,10 @@ export function parseIssueList(content: string): ParseIssueListOutput {
     // Tabs count by column so `\t- ...` sub-bullets nest correctly.
     const indent = indentWidth(line);
     const ghUrl = extractGitHubUrl(line);
-    if (lastItem && indent >= 2 && (ghUrl ? indent > lastItemIndent : true)) {
+    // `**Merged** — <pr>` and `Competing PR <pr>` are notes, not PR entries
+    const isEntry = ghUrl !== null || opensWithUrl(line);
+    if (entryIndent !== null && indent >= 2 && (isEntry ? indent > entryIndent : true)) {
+      if (!lastItem) continue;
       const score = extractScore(line);
       if (score !== undefined) {
         lastItem.score = score;
@@ -345,8 +376,12 @@ export function parseIssueList(content: string): ParseIssueListOutput {
       continue;
     }
 
-    // Skip top-level lines without a GitHub URL
+    // A line without an issue URL is not an item, but the notes below it are
+    // its own, not those of the item above. Issues under a bullet without any
+    // URL (`- owner/repo`) are items.
     if (!ghUrl) {
+      lastItem = null;
+      entryIndent = ENTRY_URL_RE.test(line) ? indent : null;
       continue;
     }
 
@@ -363,7 +398,7 @@ export function parseIssueList(content: string): ParseIssueListOutput {
     lastBucket = isCompleted(line) ? completed : sectionBlocked ? blocked : available;
     lastBucket.push(item);
     lastItem = item;
-    lastItemIndent = indent;
+    entryIndent = indent;
   }
 
   // Dedupe by URL across both buckets (#1179). Curated lists routinely
@@ -417,11 +452,25 @@ function frontmatterLength(lines: string[]): number {
 
 const HEADING_RE = /^(#{1,3})\s+/;
 
+/** An entry with its notes, or a single line outside the entries. */
+interface ListBlock {
+  start: number;
+  /** Exclusive end index. */
+  end: number;
+  /** The URL it shares with its other copies, if that is clear. */
+  url?: string;
+  isFinished?: boolean;
+  /** Another issue is listed below it, so it does not go with a finished copy. */
+  hasNestedIssue?: boolean;
+  hasLowScore?: boolean;
+}
+
 /**
  * Prune a markdown issue list: remove completed, skipped, and low-score items.
  * Rewrites the file in place, removing:
  * - Items with strikethrough, [x], Done, Skip, or Dropped status
  * - Items with score < minScore
+ * - Other copies of a finished item
  * - Empty section headings left after removal
  * - Sub-bullets belonging to removed items
  *
@@ -430,8 +479,16 @@ const HEADING_RE = /^(#{1,3})\s+/;
  * not already a note of such an item, so issues nested under a repo bullet can
  * be pruned while a ticked `- [x] reproduced` note never is, whether or not
  * its parent has a URL. A live issue nested under a finished entry goes with
- * it. A leading frontmatter block (#2138), fenced code and text outside the
- * entries (rules, quotes, paragraphs) are copied through untouched.
+ * it.
+ *
+ * Once one copy of an issue is finished, by its line or by a status note, every
+ * entry that is clearly about that URL goes (`copyUrl`): `parseIssueList`
+ * counts the issue as finished, and a copy left behind would make it available
+ * again (#2191). A copy with another issue nested below it stays. A low score rates one copy and removes only that one, as the
+ * issue is still available through the others.
+ *
+ * A leading frontmatter block (#2138), fenced code and text outside the entries
+ * (rules, quotes, paragraphs) are copied through untouched.
  *
  * @returns Count of items removed
  */
@@ -440,17 +497,7 @@ export function pruneIssueList(content: string, minScore: number = 6): { pruned:
   const bodyStart = frontmatterLength(allLines);
   const lines = allLines.slice(bodyStart);
   const fenced = fencedLines(lines);
-  const output: { text: string; isFenced: boolean }[] = [];
-  const keep = (start: number, end: number): void => {
-    for (let k = start; k < end; k++) output.push({ text: lines[k], isFenced: fenced[k] });
-  };
-  const hasPrunableNote = (start: number): boolean => {
-    const notes = directNotes(lines, start, fenced).map((k) => textAboutParent(lines[k]));
-    // A later score replaces an earlier one
-    const score = notes.flatMap((note) => pruneScore(note, minScore) ?? []).at(-1);
-    return notes.some((note) => DELETABLE_NOTE_RE.test(note)) || (score !== undefined && score < minScore);
-  };
-  let removedCount = 0;
+  const blocks: ListBlock[] = [];
 
   let end: number;
   for (let i = 0; i < lines.length; i = end) {
@@ -463,22 +510,41 @@ export function pruneIssueList(content: string, minScore: number = 6): { pruned:
 
     // Headings stay for now (empty ones go in a second pass)
     if (fenced[i] || HEADING_RE.test(line) || (!isEntry && indentWidth(line) > 0)) {
-      keep(i, end);
+      blocks.push({ start: i, end });
       continue;
     }
 
     // A completed list item goes even without a GitHub URL
     const isDone = /^\s*[-*+]\s/.test(line) && isCompleted(line);
-    if (isDone || isEntry) {
-      end = entryBlockEnd(lines, i);
-      if (isDone || hasPrunableNote(i)) {
-        removedCount++;
-        continue;
-      }
+    if (!isDone && !isEntry) {
+      blocks.push({ start: i, end });
+      continue;
     }
-
-    keep(i, end);
+    end = entryBlockEnd(lines, i);
+    const notes = directNotes(lines, i, fenced).map((k) => textAboutParent(lines[k]));
+    // A later score replaces an earlier one
+    const score = notes.flatMap((note) => pruneScore(note, minScore) ?? []).at(-1);
+    blocks.push({
+      start: i,
+      end,
+      url: copyUrl(line),
+      hasNestedIssue: lines
+        .slice(i + 1, end)
+        .some((note, k) => !fenced[i + 1 + k] && listsOtherIssue(note, ownUrl(line))),
+      isFinished: isDone || notes.some((note) => DELETABLE_NOTE_RE.test(note)),
+      hasLowScore: score !== undefined && score < minScore,
+    });
   }
+
+  const finishedUrls = new Set(blocks.filter((block) => block.isFinished).map((block) => block.url));
+  const kept = blocks.filter(
+    ({ url, isFinished, hasLowScore, hasNestedIssue }) =>
+      !isFinished && !hasLowScore && (hasNestedIssue || url === undefined || !finishedUrls.has(url)),
+  );
+  const removedCount = blocks.length - kept.length;
+  const output = kept.flatMap(({ start, end: blockEnd }) =>
+    lines.slice(start, blockEnd).map((text, k) => ({ text, isFenced: fenced[start + k] })),
+  );
 
   // Second pass: remove empty section headings (nothing but deeper headings up
   // to the next heading of the same or a higher level, or the end of the file).

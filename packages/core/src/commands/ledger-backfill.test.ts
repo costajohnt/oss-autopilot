@@ -2,6 +2,7 @@ import { describe, it, expect, vi, beforeEach } from 'vitest';
 import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
+import { MAINTAINER_RESPONSE_RULE } from '../core/review-analysis.js';
 import { StateManager } from '../core/state.js';
 
 const mocks = vi.hoisted(() => ({
@@ -116,7 +117,13 @@ describe('runLedgerBackfill (#1824)', () => {
   it('re-fetches entries backfilled before firstMaintainerResponseAt, once', async () => {
     sm.addMergedPRs([{ url: MERGED, title: 'm', mergedAt: '2026-01-02T00:00:00Z', backfilledAt: 'x' }]);
     sm.addClosedPRs([
-      { url: CLOSED, title: 'c', closedAt: '2026-01-03T00:00:00Z', backfilledAt: 'x', responseRule: 2 },
+      {
+        url: CLOSED,
+        title: 'c',
+        closedAt: '2026-01-03T00:00:00Z',
+        backfilledAt: 'x',
+        responseRule: MAINTAINER_RESPONSE_RULE,
+      },
     ]);
     mocks.graphql.mockResolvedValue({
       p0: node({
@@ -167,14 +174,20 @@ describe('runLedgerBackfill (#1824)', () => {
     mocks.graphql.mockResolvedValue({ p0: node(), p1: node() });
     await runLedgerBackfill();
     expect(sm.getMergedPRs()[0].firstMaintainerResponseAt).toBeUndefined();
-    expect(sm.getMergedPRs()[0].responseRule).toBe(2);
+    expect(sm.getMergedPRs()[0].responseRule).toBe(MAINTAINER_RESPONSE_RULE);
     const rerun = await runLedgerBackfill();
     expect(rerun.queried).toBe(0);
   });
 
   it('re-fetches self-closed entries recorded before selfCloseReason, once', async () => {
     sm.addMergedPRs([
-      { url: MERGED, title: 'm', mergedAt: '2026-01-02T00:00:00Z', backfilledAt: 'x', responseRule: 2 },
+      {
+        url: MERGED,
+        title: 'm',
+        mergedAt: '2026-01-02T00:00:00Z',
+        backfilledAt: 'x',
+        responseRule: MAINTAINER_RESPONSE_RULE,
+      },
     ]);
     sm.addClosedPRs([
       { url: CLOSED, title: 'c', closedAt: '2026-01-03T00:00:00Z', backfilledAt: 'x', closeReason: 'self-closed' },
@@ -503,7 +516,7 @@ describe('runLedgerBackfill first-response lookup', () => {
       const result = await runLedgerBackfill();
       expect(sm.getMergedPRs()[0]).toMatchObject({
         firstMaintainerResponseAt: '2026-01-05T00:00:00Z',
-        responseRule: 2,
+        responseRule: MAINTAINER_RESPONSE_RULE,
       });
       expect(result.filled.firstMaintainerResponseAt).toBe(1);
       const [pageCall] = pageCalls();
@@ -516,7 +529,7 @@ describe('runLedgerBackfill first-response lookup', () => {
       await runLedgerBackfill();
       expect(pageCalls()).toHaveLength(4); // 5 pages in all
       expect(sm.getMergedPRs()[0].firstMaintainerResponseAt).toBeUndefined();
-      expect(sm.getMergedPRs()[0].responseRule).toBe(2);
+      expect(sm.getMergedPRs()[0].responseRule).toBe(MAINTAINER_RESPONSE_RULE);
       const rerun = await runLedgerBackfill();
       expect(rerun.queried).toBe(0);
     });
@@ -532,7 +545,7 @@ describe('runLedgerBackfill first-response lookup', () => {
       expect(calls).toBe(2);
       expect(result.warnings.some((w) => w.includes('response lookup for'))).toBe(true);
       expect(sm.getMergedPRs()[0].responseRule).toBeUndefined();
-      expect(sm.getClosedPRs()[0].responseRule).toBe(2);
+      expect(sm.getClosedPRs()[0].responseRule).toBe(MAINTAINER_RESPONSE_RULE);
     });
   });
 
@@ -547,7 +560,13 @@ describe('runLedgerBackfill first-response lookup', () => {
       },
     ]);
     sm.addClosedPRs([
-      { url: CLOSED, title: 'c', closedAt: '2026-01-03T00:00:00Z', backfilledAt: 'x', responseRule: 2 },
+      {
+        url: CLOSED,
+        title: 'c',
+        closedAt: '2026-01-03T00:00:00Z',
+        backfilledAt: 'x',
+        responseRule: MAINTAINER_RESPONSE_RULE,
+      },
     ]);
     mocks.graphql.mockResolvedValue({
       p0: node({
@@ -569,7 +588,10 @@ describe('runLedgerBackfill first-response lookup', () => {
     });
     const first = await runLedgerBackfill();
     expect(first.queried).toBe(1);
-    expect(sm.getMergedPRs()[0]).toMatchObject({ firstMaintainerResponseAt: '2026-01-06T00:00:00Z', responseRule: 2 });
+    expect(sm.getMergedPRs()[0]).toMatchObject({
+      firstMaintainerResponseAt: '2026-01-06T00:00:00Z',
+      responseRule: MAINTAINER_RESPONSE_RULE,
+    });
     const rerun = await runLedgerBackfill();
     expect(rerun.queried).toBe(0);
     expect(sm.getMergedPRs()[0].firstMaintainerResponseAt).toBe('2026-01-06T00:00:00Z');

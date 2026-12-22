@@ -12,6 +12,7 @@ import {
   isConcurrencyConflict,
   ConcurrencyError,
   GistConcurrencyError,
+  GistOverwriteError,
   StateLockTimeoutError,
 } from './errors.js';
 
@@ -300,9 +301,15 @@ describe('resolveErrorCode', () => {
     expect(resolveErrorCode(err)).toBe('RATE_LIMITED');
   });
 
-  it('returns AUTH_REQUIRED for 403 without rate limit message', () => {
-    const err = Object.assign(new Error('Resource not accessible'), { status: 403 });
-    expect(resolveErrorCode(err)).toBe('AUTH_REQUIRED');
+  it('returns FORBIDDEN for a 403 with a valid login, e.g. a locked thread (#2199)', () => {
+    const err = Object.assign(new Error('Unable to create comment because issue is locked.'), { status: 403 });
+    expect(resolveErrorCode(err)).toBe('FORBIDDEN');
+  });
+
+  it('returns CONCURRENCY when a replaced Gist version could not be put back (#2197)', () => {
+    expect(resolveErrorCode(new GistOverwriteError('abc'))).toBe('CONCURRENCY');
+    // Reloading and trying again cannot bring it back.
+    expect(isConcurrencyConflict(new GistOverwriteError('abc'))).toBe(false);
   });
 
   it('returns NOT_FOUND for 404 status', () => {

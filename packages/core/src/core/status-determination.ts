@@ -86,19 +86,20 @@ function isChangesAddressedByCommit(commitDate: string | undefined, changesReque
 
 /**
  * Whether approval settles every unanswered maintainer comment, so the PR is
- * just waiting to be merged (#1507): it is approved, CI is passing or unknown,
- * and each comment's author has a standing approval submitted at or after that
- * comment (the approving review's own note, or feedback its author then
+ * just waiting on the maintainers (#1507): the review decision is not changes
+ * requested, CI is passing or unknown, and each comment's author has a
+ * standing approval submitted at or after that comment (the approving review's own note, or feedback its author then
  * approved). Someone else's approval never settles a comment, and neither does
  * the commenter's own earlier approval: both leave a question nobody answered
- * (#1920).
+ * (#1920). The decision may still be `review_required`: an approval from
+ * someone without write access settles their own note, not the PR (#2192).
  *
  * Fails closed (returns `false`) when the comments are not listed or a date is
  * missing or unparseable: the safe direction is to surface the comment.
  */
 function isCommentSettledByApproval(input: DetermineStatusInput): boolean {
   const { reviewDecision, ciStatus, unansweredComments = [] } = input;
-  if (reviewDecision !== 'approved' || (ciStatus !== 'passing' && ciStatus !== 'unknown')) return false;
+  if (reviewDecision === 'changes_requested' || (ciStatus !== 'passing' && ciStatus !== 'unknown')) return false;
   return (
     unansweredComments.length > 0 &&
     unansweredComments.every((c) => normalizeToEpochMs(c.createdAt) <= normalizeToEpochMs(c.authorApprovalDate))
@@ -207,7 +208,8 @@ function determinePrimaryStatus(input: DetermineStatusInput): DetermineStatusRes
     // before the addressed-by-commit branch: once the commenter has approved
     // the commit that answered them, the PR awaits merge, not re-review (#2044).
     if (isCommentSettledByApproval(input)) {
-      return { status: 'waiting_on_maintainer', waitReason: 'pending_merge', stalenessTier };
+      const waitReason = reviewDecision === 'approved' ? 'pending_merge' : 'pending_review';
+      return { waitReason, stalenessTier, status: 'waiting_on_maintainer' };
     }
     if (isCommentAddressedByCommit(input)) {
       if (ciStatus === 'failing' && hasActionableCIFailure)
@@ -233,8 +235,9 @@ function determinePrimaryStatus(input: DetermineStatusInput): DetermineStatusRes
 
   if (ciStatus === 'failing') {
     if (hasActionableCIFailure) {
-      // Demote stale CI failures: if failing for 5+ days with no activity, likely pre-existing (#675)
-      if (daysSinceActivity >= STALE_CI_DEMOTION_DAYS) {
+      // Demote stale CI failures: if failing for 5+ days with no activity, likely pre-existing (#675).
+      // A missing sign-off is the contributor's own, however old (#2193).
+      if (daysSinceActivity >= STALE_CI_DEMOTION_DAYS && !input.hasSignoffFailure) {
         return { status: 'waiting_on_maintainer', waitReason: 'stale_ci_failure', stalenessTier };
       }
       return { status: 'needs_addressing', actionReason: 'failing_ci', stalenessTier };

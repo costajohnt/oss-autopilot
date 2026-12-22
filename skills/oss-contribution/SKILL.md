@@ -64,7 +64,7 @@ Before writing any test, name the concrete regression it catches. Can't name one
 
 ### Work-First Approach
 
-Do NOT comment to "claim" the issue before you have working code. The workflow is:
+Do NOT comment to "claim" the issue before you have working code, with one exception: a repo whose stored policy says `prGate: claim-first` (`policy get --repo owner/repo`) wants you to comment and get assigned before opening a PR, and `pr-preflight` warns (`repo-policy:claim-first`) when you are not assigned. Everywhere else the workflow is:
 
 1. Fork/clone the repo
 2. Implement the fix

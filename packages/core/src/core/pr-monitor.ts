@@ -52,9 +52,10 @@ import {
   fetchReviewedPRActivity as fetchReviewedPRActivityImpl,
 } from './reviewed-prs-fetch.js';
 import type { BranchCommit } from './commit-date.js';
-import { assembleFetchedPR, type BranchHistory } from './pr-assembly.js';
+import { assembleFetchedPR, type AssemblyReview, type BranchHistory } from './pr-assembly.js';
 import {
   batchFetchPRDetails,
+  fetchReviewPushAccess,
   MERGEABLE_RETRY_DELAY_MS,
   PR_FETCH_LOG,
   type PRRef,
@@ -498,7 +499,7 @@ export class PRMonitor {
     }
 
     const ghPR = prResponse.data;
-    const reviews = reviewsResult.items;
+    const reviews = await this.withPushAccess({ owner, repo, number }, reviewsResult.items, warnings);
 
     // GitHub computes mergeability lazily: the first `pulls.get` starts the job
     // and can answer null. Ask once more after a short delay (#1915).
@@ -544,6 +545,32 @@ export class PRMonitor {
       (commentSha) =>
         this.fetchBranchHistory({ owner, repo, ...branch, headSha: ghPR.head.sha }, [changesRequestedSha, commentSha]),
     );
+  }
+
+  /**
+   * REST reviews with `author_can_push` filled in from GraphQL (#2192), asked
+   * only when a review holds a verdict. When GraphQL cannot answer (this path
+   * also serves its outages and rate limits) the field stays unset, every
+   * verdict counts, and the run's warnings say so.
+   */
+  private async withPushAccess(
+    pr: { owner: string; repo: string; number: number },
+    reviews: AssemblyReview[],
+    warnings?: string[],
+  ): Promise<AssemblyReview[]> {
+    const hasVerdict = reviews.some((r) => r.state === 'APPROVED' || r.state === 'CHANGES_REQUESTED');
+    if (!hasVerdict || typeof this.octokit.graphql !== 'function') return reviews;
+    try {
+      const access = await fetchReviewPushAccess(this.octokit, pr);
+      return reviews.map((r) => ({ ...r, author_can_push: r.id === undefined ? undefined : access.get(r.id) }));
+    } catch (err) {
+      const message =
+        `Could not read which reviewers of ${pr.owner}/${pr.repo}#${pr.number} have write access; ` +
+        `its review decision counts all of them: ${errorMessage(err)}`;
+      warnings?.push(message);
+      warn(MODULE, message);
+      return reviews;
+    }
   }
 
   /**

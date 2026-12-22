@@ -239,13 +239,26 @@ export function makeStateManagerMock(
 // Schema validation (contract tests)
 // ---------------------------------------------------------------------------
 
+/** The paths of `before` that `after` does not have. An undefined value is no key: JSON leaves it out. */
+function droppedKeys(before: unknown, after: unknown, path = ''): string[] {
+  if (before === undefined) return [];
+  if (after === undefined) return [path];
+  if (typeof before !== 'object' || before === null) return [];
+  const kept = new Map<string, unknown>(Object.entries(after ?? {}));
+  return Object.entries(before).flatMap(([key, value]) =>
+    droppedKeys(value, kept.get(key), path === '' ? key : `${path}.${key}`),
+  );
+}
+
 /**
- * Returns the Zod issues from validating `value` against `schema` — empty
- * when it parses. Contract tests assert this equals `[]` so a golden that
- * drifts from its exported output schema fails loudly with the exact paths,
- * instead of passing on golden equality alone (#1418).
+ * What `formatJson` would do wrong with `value`: the Zod issues, or, when it
+ * parses, a line per key the schema would silently drop from the output
+ * (#2171). Contract tests assert this equals `[]` so a golden that drifts
+ * from its exported output schema fails loudly with the exact paths, instead
+ * of passing on golden equality alone (#1418).
  */
-export function schemaIssues(schema: z.ZodTypeAny, value: unknown): z.ZodIssue[] {
+export function schemaIssues(schema: z.ZodTypeAny, value: unknown): Array<z.ZodIssue | string> {
   const result = schema.safeParse(value);
-  return result.success ? [] : result.error.issues;
+  if (!result.success) return result.error.issues;
+  return droppedKeys(value, result.data).map((key) => `dropped by the schema: ${key}`);
 }

@@ -119,6 +119,29 @@ describe('runVet: PR template and README-linked docs (#2013)', () => {
     expect(getContent.mock.calls.map(([arg]) => (arg as { path: string }).path)).toEqual(['docs/ai-policy.md']);
   });
 
+  it.each([
+    ['CONTRIBUTING links to it', 'See our [AI rules](docs/AI_USAGE.md).', 'docs/AI_USAGE.md'],
+    ['nothing links to it', 'Thanks for contributing.', 'AI_POLICY.md'],
+  ])('reads a ban from the AI policy when %s (#2216)', async (_name, rawContent, policyPath) => {
+    getContent.mockImplementation(({ path }: { path: string }) =>
+      path === policyPath ? Promise.resolve(fileResponse('No AI-generated code.')) : Promise.reject(notFound),
+    );
+    const getReadme = vi
+      .fn()
+      .mockResolvedValue(fileResponse('[a](docs/contributing-guide.md) [b](docs/guidelines.md)'));
+    mockOctokit.value = { repos: { getContent, getReadme } };
+    mockVetIssue.mockResolvedValue(policyCandidate(rawContent));
+
+    const result = await runVet({ issueUrl: TEST_ISSUE_URL });
+
+    expect(result.policy).toMatchObject({ aiPolicy: 'banned', reviewedByUser: false });
+    // Still two docs at most beside the README and the templates.
+    expect(getContent.mock.calls.map(([arg]) => (arg as { path: string }).path)).toEqual([
+      policyPath,
+      'docs/contributing-guide.md',
+    ]);
+  });
+
   it('still vets, from scout alone, when those reads fail', async () => {
     mockFetchPRTemplate.mockRejectedValue(new Error('rate limited'));
     mockVetIssue.mockResolvedValue(policyCandidate('Comment on the issue and get assigned before opening a PR.'));
@@ -282,6 +305,30 @@ describe('runVet: repo contribution policy (#1953)', () => {
         '--ai-policy allowed` if this is a misreading)',
     ]);
     expect(result.reasonsToSkip.filter((r) => r.includes('does not accept'))).toHaveLength(0);
+  });
+
+  it('records a scout keyword match as a caution to review, never as a ban (#2131)', async () => {
+    mockGetState.mockReturnValue({ config: {} });
+    mockVetIssue.mockResolvedValue({
+      ...policyCandidate('AI-assisted code is welcome. Do not use AI to write replies to maintainers.'),
+      recommendation: 'needs_review' as const,
+      reasonsToSkip: ['AI contribution policy in CONTRIBUTING.md'],
+      antiLLMPolicy: { matched: true, matchedKeywords: ['do not use ai to'], sourceFile: 'CONTRIBUTING.md' },
+    });
+
+    const result = await runVet({ issueUrl: TEST_ISSUE_URL });
+
+    const caution = { aiPolicy: 'unknown', aiPolicyCaution: true, reviewedByUser: false };
+    expect(mockSetRepoPolicy).toHaveBeenCalledWith(
+      'owner/repo',
+      expect.objectContaining({
+        ...caution,
+        source: [{ file: 'CONTRIBUTING.md', quotedLine: 'do not use ai to' }],
+      }),
+    );
+    expect(result.policy).toMatchObject(caution);
+    expect(result.recommendation).not.toBe('skip');
+    expect(result.reasonsToSkip.join(' ')).toContain('read it in context, then record the policy');
   });
 
   it('records nothing when scout returned no anti-LLM scan result', async () => {

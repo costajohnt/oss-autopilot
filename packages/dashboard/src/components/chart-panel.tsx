@@ -56,15 +56,19 @@ function getChartColors(theme: Theme) {
   };
 }
 
-/** Get the last 12 months of YYYY-MM keys, sorted ascending. */
-function getLast12Months(records: Record<string, number>[]): string[] {
-  const allKeys = new Set<string>();
-  for (const rec of records) {
-    for (const key of Object.keys(rec)) {
-      allKeys.add(key);
-    }
+/**
+ * The 12 calendar months ending in the current one, as YYYY-MM keys in UTC,
+ * which is how the server keys its monthly counts. Every month is listed,
+ * with or without data: picking the last 12 keys that had data drew a
+ * 17-month gap as one step on the axis (#2152).
+ */
+export function lastTwelveMonthKeys(now: Date = new Date()): string[] {
+  const keys: string[] = [];
+  for (let back = 11; back >= 0; back--) {
+    const month = new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth() - back, 1));
+    keys.push(`${month.getUTCFullYear()}-${String(month.getUTCMonth() + 1).padStart(2, '0')}`);
   }
-  return [...allKeys].sort().slice(-12);
+  return keys;
 }
 
 export function ChartPanel({ monthlyMerged, monthlyOpened, monthlyClosed, topRepos, theme }: ChartPanelProps) {
@@ -84,7 +88,7 @@ export function ChartPanel({ monthlyMerged, monthlyOpened, monthlyClosed, topRep
     const colors = getChartColors(theme);
     const scaleOpts = { ticks: { color: colors.textColor }, grid: { color: colors.gridColor } };
     const legendOpts = { labels: { color: colors.textColor, boxWidth: 12 } };
-    const months = getLast12Months([monthlyMerged, monthlyOpened ?? {}, monthlyClosed ?? {}]);
+    const months = lastTwelveMonthKeys();
 
     const datasets = [];
 

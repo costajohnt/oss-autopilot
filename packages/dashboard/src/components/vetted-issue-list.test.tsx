@@ -101,10 +101,41 @@ describe('VettedIssueList', () => {
   it('renders table headers with scope="col"', () => {
     const items = [makeItem()];
     const { container } = render(<VettedIssueList vettedIssues={makeOutput(items)} onBack={() => {}} />);
+    // Counted first: a table with no headers used to pass this test (#2187).
     const headers = container.querySelectorAll('th');
-    headers.forEach((th) => {
-      expect(th.getAttribute('scope')).toBe('col');
-    });
+    expect(headers).toHaveLength(4);
+    expect([...headers].map((th) => th.getAttribute('scope'))).toEqual(['col', 'col', 'col', 'col']);
+  });
+
+  it('search matches owner/repo#N and the issue URL, as the row shows them (#2172)', () => {
+    const items = [
+      makeItem({
+        repo: 'facebook/react',
+        number: 1,
+        title: 'Fix hooks',
+        url: 'https://github.com/facebook/react/issues/1',
+      }),
+      makeItem({
+        repo: 'vercel/next.js',
+        number: 2,
+        title: 'Improve ISR',
+        url: 'https://github.com/vercel/next.js/issues/2',
+      }),
+    ];
+    render(<VettedIssueList vettedIssues={makeOutput(items)} onBack={() => {}} />);
+    const input = screen.getByPlaceholderText('Search issues...');
+
+    fireEvent.input(input, { target: { value: 'vercel/next.js#2' } });
+    expect(screen.queryByText('facebook/react#1')).toBeNull();
+    expect(screen.getByText('vercel/next.js#2')).toBeTruthy();
+
+    fireEvent.input(input, { target: { value: '#1' } });
+    expect(screen.getByText('facebook/react#1')).toBeTruthy();
+    expect(screen.queryByText('vercel/next.js#2')).toBeNull();
+
+    fireEvent.input(input, { target: { value: 'https://github.com/vercel/next.js/issues/2' } });
+    expect(screen.queryByText('facebook/react#1')).toBeNull();
+    expect(screen.getByText('vercel/next.js#2')).toBeTruthy();
   });
 
   it('sorts by score descending', () => {

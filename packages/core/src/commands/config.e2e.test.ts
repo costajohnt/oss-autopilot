@@ -156,14 +156,12 @@ describe.skipIf(!BUNDLE_EXISTS)('config --json E2E', () => {
     expect(typeof config.githubUsername).toBe('string');
   });
 
-  it('should return an error when key is provided without value', async () => {
-    // config command uses positional args: config [key] [value]
-    // Passing a key but no value should produce a JSON error envelope
-    const { json } = await runConfig(['username'], { GITHUB_TOKEN: '' });
-    expect(json, 'CLI should return parseable JSON output').not.toBeNull();
-    expect(json).toHaveProperty('success', false);
-    expect(json).toHaveProperty('error');
-    expect(typeof json.error).toBe('string');
+  it('reads one setting when only a key is given, and still refuses an empty value', async () => {
+    const read = await runConfig(['username'], { GITHUB_TOKEN: '' });
+    expect(read.json).toMatchObject({ success: true, data: { key: 'username' } });
+
+    const { json } = await runConfig(['username', ''], { GITHUB_TOKEN: '' });
+    expect(json).toMatchObject({ success: false, error: 'Value required' });
   });
 
   it('should complete within 5 seconds', async () => {

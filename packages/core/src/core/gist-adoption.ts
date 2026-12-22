@@ -68,6 +68,20 @@ function mergeShelves(config: AgentState['config'], local: AgentState['config'])
   return missing;
 }
 
+/** What `other` holds and `state` lacks, one line per kind, for a notice about a copy that was replaced (#2197). */
+export function entriesMissing(state: AgentState, other: AgentState): string[] {
+  const { added } = mergeLocalChoices(state, other);
+  const claims = other.workClaims
+    .filter((claim) => state.workClaims.every((own) => own.url !== claim.url || own.session !== claim.session))
+    .map((claim) => `${claim.url} (session ${claim.session})`);
+  if (claims.length > 0) added.push(`work claims: ${claims.join(', ')}`);
+  const overrides = Object.entries(other.config.statusOverrides ?? {})
+    .filter(([url, { setAt }]) => state.config.statusOverrides?.[url]?.setAt !== setAt)
+    .map(([url, { status }]) => `${url} (${status})`);
+  if (overrides.length > 0) added.push(`status overrides: ${overrides.join(', ')}`);
+  return added;
+}
+
 /**
  * Add this machine's exclusions, blocklist, `keepForks`, dismissals and
  * shelves to the Gist's state. Only adds: nothing the Gist holds is removed,

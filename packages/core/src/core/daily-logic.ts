@@ -19,6 +19,7 @@ import { getStateManager } from './state.js';
 import { parseGitHubUrl, issueRefKey } from './urls.js';
 import { MAINTAINER_RESPONSE_RULE } from './review-analysis.js';
 import { FetchedPRStatusSchema, isKnownValue } from './state-schema.js';
+import { computeDisplayLabel } from './display-utils.js';
 import type { AttentionSummary } from './pr-attention.js';
 import type {
   FetchedPR,
@@ -195,10 +196,19 @@ export function applyStatusOverrides(prs: FetchedPR[], state: Readonly<AgentStat
         if (override.status === pr.status) return pr;
 
         // Clear the contradictory reason field and set an appropriate default
-        if (override.status === 'waiting_on_maintainer') {
-          return { ...pr, status: override.status, actionReason: undefined, waitReason: 'pending_review' as const };
-        }
-        return { ...pr, status: override.status, waitReason: undefined, actionReason: 'needs_response' as const };
+        const moved: FetchedPR =
+          override.status === 'waiting_on_maintainer'
+            ? { ...pr, status: override.status, actionReason: undefined, waitReason: 'pending_review' as const }
+            : { ...pr, status: override.status, waitReason: undefined, actionReason: 'needs_response' as const };
+        // The label and description describe the status, so they move with
+        // it: a PR moved to waiting kept its red "Needs Response" pill (#2172).
+        // The description says who moved it rather than claiming a review state.
+        return {
+          ...moved,
+          displayLabel: computeDisplayLabel(moved).displayLabel,
+          displayDescription:
+            moved.status === 'waiting_on_maintainer' ? 'Moved to waiting by you' : 'Moved to need attention by you',
+        };
       } catch (err) {
         const message = `Failed to apply status override for ${pr.url}: ${errorMessage(err)}`;
         warn('daily-logic', message);

@@ -232,13 +232,38 @@ export async function launchDashboardServer(options?: {
     await sleep(POLL_INTERVAL_MS);
 
     // Bail early if spawn failed or child crashed before writing PID file
-    if (spawnFailed || childExited) {
-      return null;
+    if (spawnFailed) return null;
+    if (childExited) {
+      // The server stops by itself when another one claimed the PID file
+      // first (two launches at once, #2201): that one is the dashboard now.
+      const probe = await probeDashboardServer();
+      if (probe.status !== 'running') {
+        console.error(
+          `[STARTUP] Dashboard server exited and no running server is recorded (PID file: ${probe.status})`,
+        );
+        return null;
+      }
+      return {
+        url: probe.url,
+        port: probe.port,
+        alreadyRunning: true,
+        lastBrowserOpenedAt: probe.info.lastBrowserOpenedAt,
+      };
     }
 
     const info = readDashboardServerInfo();
     // PID file appeared — verify the server is responding
     if (info && (await isDashboardServerRunning(info.port, info.pid))) {
+      // Another launch's server can be the one recorded (#2201): then this
+      // launch did not start it, and startup must not open a second tab.
+      if (info.pid !== child.pid) {
+        return {
+          url: dashboardUrl(info.port),
+          port: info.port,
+          alreadyRunning: true,
+          lastBrowserOpenedAt: info.lastBrowserOpenedAt,
+        };
+      }
       return { url: dashboardUrl(info.port), port: info.port, alreadyRunning: false };
     }
   }

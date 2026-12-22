@@ -27,7 +27,7 @@ Local-only commands (no GitHub token needed): `checkSetup`, `cleanup`, `config`,
 # Daily check (syncs and checks all PRs)
 <prefix> daily --json
 
-# Status overview (local-only)
+# Status overview (local-only). lastRunAt is when daily, or a dashboard refresh, last saved a digest; absent before the first one.
 <prefix> status --json
 
 # On-demand contribution strategy snapshot (#1243). Always runs against local
@@ -67,7 +67,7 @@ Local-only commands (no GitHub token needed): `checkSetup`, `cleanup`, `config`,
 # Deep-vet a specific issue
 <prefix> vet <issue-url> --json
 
-# Re-vet every available issue in the curated list (--prune drops completed, terminal-status (Done/Skip/Dropped/Merged/Closed), and low-score (<6) items)
+# Re-vet every available issue in the curated list (--prune drops completed, terminal-status (Done/Skip/Dropped/Merged/Closed), and low-score (<6) items, and every other copy of a completed or terminal-status item)
 <prefix> vet-list --json [--prune]
 
 # Fill missing outcome-ledger fields (opened date, closing issue, close reason, list vet score); safe to re-run
@@ -248,7 +248,8 @@ The draft protocol, "Before drafting a comment" and "Approval to post" live in [
 
 # Per-repo contribution policy (#1953): aiPolicy (allowed | disclosure-required | banned | unknown),
 # cla (none | required | unknown), commitRules, prGate (none | claim-first | maintainer-label |
-# collaborators-only | unknown), maxOpenAiPRs. vet records what it reads from CONTRIBUTING unreviewed;
+# collaborators-only | unknown), maxOpenAiPRs, aiPolicyCaution (true: the docs have a phrase that may
+# restrict AI work, or a ban beside a permission, read it in context; set clears it). vet records what it reads from CONTRIBUTING unreviewed;
 # set records what the user confirmed (refused unattended; vet never overwrites it). A repo in
 # aiPolicyBlocklist reads as banned whatever is stored; set --ai-policy banned adds the repo to that list and
 # any other --ai-policy takes it off (reset leaves it). disclosureText and sources come back fenced.
@@ -279,7 +280,7 @@ The draft protocol, "Before drafting a comment" and "Approval to post" live in [
 ### Configuration
 
 ```bash
-# View/set config (local-only)
+# View/set config (local-only): no key shows everything, a key alone reads that setting, key and value set it
 <prefix> config [key] [value] --json
 
 # List every known config key with descriptions (local-only)
@@ -303,8 +304,9 @@ The draft protocol, "Before drafting a comment" and "Approval to post" live in [
 The canonical list of config keys lives in
 `config-registry.ts` in the oss-autopilot repository source (core package; not shipped with the plugin). Run `config --list-keys` to see
 the live list: `config <key> <value>` sets every key except the `(auto)` ones,
-and keys tagged `[setup]` or `[both]` also work with `setup --set`. Unknown keys are
-rejected with a did-you-mean suggestion.
+and keys tagged `[setup]` or `[both]` also work with `setup --set`. `config <key>` alone
+reads a setting, by its key or, for the lists the mutators edit, by the list's name
+(`config excludeRepos`); a list mutator such as `add-label` needs a value. Unknown keys are rejected with a did-you-mean suggestion.
 
 ### Utilities
 
@@ -348,7 +350,7 @@ rejected with a did-you-mean suggestion.
 | `--reset` | `setup` | Re-run the setup wizard even if already complete. |
 | `--set key=value` | `setup` | Apply settings non-interactively. Repeatable. Unknown keys are rejected with a did-you-mean suggestion. |
 | `--list-keys` | `config` | Dump every known config key with descriptions (alternative to `--json`). |
-| `--prune` | `vet-list` | Remove completed, terminal-status (Done/Skip/Dropped/Merged/Closed), and low-score (<6) items from the curated list file after re-vetting. |
+| `--prune` | `vet-list` | Remove completed, terminal-status (Done/Skip/Dropped/Merged/Closed), and low-score (<6) items from the curated list file after re-vetting. An issue that is listed twice goes entirely once one copy is completed or has a terminal status; a low score removes only its own copy. |
 | `--path <file>` | `skip-add` | Override the configured `skippedIssuesPath` for a single invocation. |
 | `--list-path <file>` | `list-move-tier`, `list-mark-done` | Override the configured `issueListPath` for a single invocation. Workflows leave it out so a stored path never reaches shell text. |
 

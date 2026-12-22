@@ -10,7 +10,9 @@ import {
   isUnreadable,
   isUserReviewed,
   linkedPolicyDocs,
+  policyDocsToRead,
   quote,
+  readingToKeep,
   storedBans,
   storedPolicy,
   type RepoPolicy,
@@ -76,6 +78,37 @@ describe('derivePolicy: aiPolicy from fixture CONTRIBUTING files', () => {
     ]);
     expect(policy.aiPolicy).toBe('banned');
     expect(policy.source[0].file).toBe('.github/pull_request_template.md');
+  });
+
+  describe('a ban beside a permission (#2216)', () => {
+    const both = {
+      file: 'AI_POLICY.md',
+      content: 'Please disclose AI use. You may use AI to write code. AI-generated pull requests will be closed.',
+    };
+
+    it('is a caution with the ban quoted first, and keeps the disclosure rule', () => {
+      const policy = derivePolicy([both]);
+      expect(policy).toMatchObject({ aiPolicy: 'disclosure-required', aiPolicyCaution: true });
+      expect(policy.source[0].file).toBe('AI_POLICY.md');
+      expect(policy.source[0].quotedLine).toContain('AI-generated pull requests will be closed');
+      expect(policy.source).toHaveLength(2);
+    });
+
+    it.each([true, false])('gives way to a plain ban in another doc (read last: %s)', (isLast) => {
+      const ban = { file: 'CONTRIBUTING.md', content: read('banned') };
+      const policy = derivePolicy(isLast ? [both, ban] : [ban, both]);
+      expect(policy.aiPolicy).toBe('banned');
+      expect(policy).not.toHaveProperty('aiPolicyCaution');
+      expect(policy.source[0].file).toBe('CONTRIBUTING.md');
+    });
+
+    it('is not cleared by a later reading that misses it', () => {
+      const stored = derivePolicy([both]);
+      expect(readingToKeep(stored, fromFixture('silent'))).toMatchObject({
+        aiPolicyCaution: true,
+        source: [stored.source[0]],
+      });
+    });
   });
 
   it('records a human-attestation ask with its source line (#2101)', () => {
@@ -263,6 +296,33 @@ describe('linkedPolicyDocs', () => {
   });
 });
 
+describe('policyDocsToRead (#2216)', () => {
+  it.each([
+    ['[AI](AI_POLICY.md)', 'AI_POLICY.md'],
+    ['See our [policy][ai].\n\n[ai]: ./docs/AI-USAGE.md', 'docs/AI-USAGE.md'],
+    ['[AI](AI_USAGE_POLICY.md#scope)', 'AI_USAGE_POLICY.md'],
+    ['[AI](GENAI_GUIDELINES.md)', 'GENAI_GUIDELINES.md'],
+  ])('puts the AI policy CONTRIBUTING links to first: %s', (contributing, path) => {
+    const readme = '[a](docs/contributing-guide.md) [b](docs/guidelines.md)';
+    expect(policyDocsToRead(readme, contributing, 'owner/repo')).toEqual([path, 'docs/contributing-guide.md']);
+  });
+
+  it('does not take product docs about LLMs for a policy', () => {
+    const product = '[s](docs/llm-setup.md) [p](docs/llm-providers.md)';
+    expect(policyDocsToRead(`[c](docs/contributing-guide.md) ${product}`, '', 'owner/repo')).toEqual([
+      'AI_POLICY.md',
+      'docs/contributing-guide.md',
+    ]);
+    expect(policyDocsToRead(`${product} [a](docs/AI_POLICY.md)`, '', 'owner/repo')[0]).toBe('docs/AI_POLICY.md');
+  });
+
+  it('tries AI_POLICY.md when nothing links to an AI policy, and never reads more than two', () => {
+    expect(policyDocsToRead('', '[style](docs/guidelines.md)', 'owner/repo')).toEqual(['AI_POLICY.md']);
+    const readme = '[a](docs/contributing-guide.md) [b](docs/guidelines.md)';
+    expect(policyDocsToRead(readme, '', 'owner/repo')).toEqual(['AI_POLICY.md', 'docs/contributing-guide.md']);
+  });
+});
+
 describe('quote', () => {
   it('collapses whitespace, strips control characters and caps the length', () => {
     const [bell, esc] = [String.fromCodePoint(7), String.fromCodePoint(27)];
@@ -324,6 +384,39 @@ describe('effectivePolicy and the aiPolicyBlocklist', () => {
   it('a stored unreviewed ban survives a fresh reading that finds none', () => {
     const s = state({ policies: { 'up/proj': { ...REVIEWED, aiPolicy: 'banned', reviewedByUser: false } } });
     expect(effectivePolicy(s, 'up/proj', fromFixture('silent'))?.aiPolicy).toBe('banned');
+  });
+});
+
+describe('readingToKeep (#2131)', () => {
+  const keyword = { file: 'README.md', quotedLine: 'do not use ai to' };
+  const unreviewed: RepoPolicy = { ...REVIEWED, aiPolicy: 'unknown', reviewedByUser: false };
+  const cautioned: RepoPolicy = { ...unreviewed, aiPolicyCaution: true, source: [keyword] };
+  const ban: RepoPolicy = { ...unreviewed, aiPolicy: 'banned', source: [{ file: 'a.md', quotedLine: 'No AI.' }] };
+
+  it.each([true, false])('keeps a caution a later reading misses (fill only: %s)', (isFillOnly) => {
+    const kept = readingToKeep(cautioned, { ...unreviewed, prGate: 'claim-first' }, isFillOnly);
+    expect(kept).toMatchObject({ aiPolicyCaution: true, source: [keyword] });
+    expect(kept.prGate).toBe(isFillOnly ? 'none' : 'claim-first');
+  });
+
+  it('adds a new caution to a stored record, also from a reading of fewer docs', () => {
+    const stored: RepoPolicy = { ...unreviewed, cla: 'required' };
+    expect(readingToKeep(stored, cautioned, true)).toMatchObject({ cla: 'required', aiPolicyCaution: true });
+  });
+
+  it('turns a ban an older release stored for the same keyword match into a caution', () => {
+    const older: RepoPolicy = { ...unreviewed, aiPolicy: 'banned', source: [keyword] };
+    for (const isFillOnly of [true, false]) {
+      const kept = readingToKeep(older, cautioned, isFillOnly);
+      expect(kept).toMatchObject({ aiPolicy: 'unknown', aiPolicyCaution: true, source: [keyword] });
+    }
+  });
+
+  it('keeps a ban read from a sentence, and the record the user set', () => {
+    expect(readingToKeep(ban, cautioned)).toBe(ban);
+    expect(readingToKeep(REVIEWED, ban)).toBe(REVIEWED);
+    expect(readingToKeep(cautioned, ban, true)).toBe(ban);
+    expect(readingToKeep(null, ban)).toBe(ban);
   });
 });
 

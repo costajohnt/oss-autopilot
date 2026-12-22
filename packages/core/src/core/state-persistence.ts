@@ -13,7 +13,13 @@ import { serializeState } from './state-prune.js';
 import { getStatePath, getBackupDir } from './paths.js';
 import { preserveRejected } from './stale-data.js';
 import { recordStateNotice } from './state-notices.js';
-import { errorMessage, ConcurrencyError, NewerStateVersionError, StateLockTimeoutError } from './errors.js';
+import {
+  errorMessage,
+  ConcurrencyError,
+  NewerStateVersionError,
+  OssAutopilotError,
+  StateLockTimeoutError,
+} from './errors.js';
 import { debug, warn } from './logger.js';
 
 const MODULE = 'state';
@@ -37,6 +43,19 @@ function sleepSync(ms: number): void {
 
 function errnoCode(err: unknown): string | undefined {
   return (err as NodeJS.ErrnoException | null)?.code;
+}
+
+/**
+ * True for a failure of {@link saveState} that is about the file, not the
+ * data (#2200): another writer (a {@link ConcurrencyError}, the lock timeout
+ * included) or the file system (an errno error such as ENOSPC). A command
+ * that spent GitHub quota before saving may keep its results with a warning
+ * on these. Anything else propagates: a state file from a newer release, a
+ * machine with no local copy, or a programming error in the mutation.
+ */
+export function isSaveFailure(error: unknown): boolean {
+  if (error instanceof ConcurrencyError) return true;
+  return !(error instanceof OssAutopilotError) && typeof errnoCode(error) === 'string';
 }
 
 /**
@@ -146,15 +165,35 @@ function removeStaleLock(lockPath: string, staleContent: string): void {
   fs.rmSync(claimed, { force: true });
 }
 
-/** Exclusive-create the lock file. False when one already exists; any other failure is rethrown. */
+/**
+ * Exclusive-create the lock file. False when one already exists; any other
+ * failure is rethrown. When the file was created but the content could not be
+ * written (a full disk), the file is removed first: left empty, it would read
+ * as a lock held by nobody until it expired, and every later writer would
+ * report a lock instead of the disk (#2201).
+ */
 function didCreateLock(lockPath: string, lockData: string): boolean {
+  let fd: number;
   try {
-    fs.writeFileSync(lockPath, lockData, { flag: 'wx' }); // Fails if file exists
-    return true;
+    fd = fs.openSync(lockPath, 'wx'); // Fails if file exists
   } catch (err) {
     if (errnoCode(err) !== 'EEXIST') throw err;
     return false;
   }
+  try {
+    fs.writeFileSync(fd, lockData);
+  } catch (err) {
+    try {
+      fs.closeSync(fd);
+      fs.rmSync(lockPath, { force: true });
+    } catch (cleanupErr) {
+      // The write error is the one to report; the lock then expires on its own.
+      warn(MODULE, `Could not remove the lock file after a failed write: ${errorMessage(cleanupErr)}`);
+    }
+    throw err;
+  }
+  fs.closeSync(fd);
+  return true;
 }
 
 /**
@@ -172,6 +211,19 @@ function didTakeLock(lockPath: string, lockData: string): boolean {
   }
 }
 
+function makeLockData(): string {
+  return JSON.stringify({ pid: process.pid, timestamp: Date.now(), token: randomUUID() });
+}
+
+/** One attempt at a lock, taking over a stale one: the content written, or null while another process holds it. */
+export function tryAcquireLock(lockPath: string, lockData = makeLockData()): string | null {
+  if (didTakeLock(lockPath, lockData)) return lockData;
+  const staleContent = readStaleLock(lockPath);
+  if (staleContent === null) return null;
+  removeStaleLock(lockPath, staleContent);
+  return didTakeLock(lockPath, lockData) ? lockData : null;
+}
+
 /**
  * Acquire an advisory file lock using exclusive-create (`wx` flag).
  * A held lock is retried for about a second; a stale one (see
@@ -183,15 +235,11 @@ function didTakeLock(lockPath: string, lockData: string): boolean {
  */
 export function acquireLock(lockPath: string): string {
   const startedAt = Date.now();
-  const lockData = JSON.stringify({ pid: process.pid, timestamp: startedAt, token: randomUUID() });
+  const lockData = makeLockData();
   for (let attempt = 0; attempt <= LOCK_RETRY_ATTEMPTS; attempt++) {
     if (attempt > 0) sleepSync(LOCK_RETRY_INTERVAL_MS);
-    if (didTakeLock(lockPath, lockData)) return lockData;
-    const staleContent = readStaleLock(lockPath);
-    if (staleContent !== null) {
-      removeStaleLock(lockPath, staleContent);
-      if (didTakeLock(lockPath, lockData)) return lockData;
-    }
+    const held = tryAcquireLock(lockPath, lockData);
+    if (held !== null) return held;
   }
   throw new StateLockTimeoutError(lockPath, Date.now() - startedAt);
 }

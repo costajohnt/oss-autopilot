@@ -326,15 +326,20 @@ async function probeGist(token: string, gistId: string): Promise<Omit<DoctorChec
     if (status === 404) {
       return {
         status: 'warning',
-        message: `The saved state Gist ${gistId} no longer exists`,
+        message: 'The saved state Gist no longer exists',
         remediation: "The next command that syncs creates a new one from this machine's local copy",
       };
     }
-    return { status: 'warning', message: `Could not reach the state Gist: ${errorMessage(err)}` };
+    const reason = gistId ? errorMessage(err).replaceAll(gistId, '<gist id>') : errorMessage(err);
+    return { status: 'warning', message: `Could not reach the state Gist: ${reason}` };
   }
 }
 
-/** Gist sync health (#2159): the mode, the Gist ID, the offline copy and the token's gist access. */
+/**
+ * Gist sync health (#2159): the mode, the offline copy and the token's gist
+ * access. Never names the Gist: its ID opens a secret Gist to anyone, and
+ * doctor output is pasted into bug reports.
+ */
 export async function checkGistSync(token: string | null): Promise<DoctorCheck> {
   const name = GIST_SYNC;
   const gistId = fs.existsSync(getGistIdPath()) ? fs.readFileSync(getGistIdPath(), 'utf8').trim() : '';
@@ -344,7 +349,7 @@ export async function checkGistSync(token: string | null): Promise<DoctorCheck> 
     return {
       name,
       status: 'warning',
-      message: `State is local-only, but this machine is still linked to the state Gist ${gistId}`,
+      message: 'State is local-only, but this machine is still linked to a state Gist (`state --show` names it)',
       remediation:
         'To sync again run `setup --set persistence=gist`; to stay local run `state --unlink`, which removes the link',
     };
@@ -372,7 +377,7 @@ export async function checkGistSync(token: string | null): Promise<DoctorCheck> 
   return {
     name,
     status: 'ok',
-    message: gistId ? `On, using Gist ${gistId}` : 'On; the Gist is linked on the next sync',
+    message: gistId ? 'On (`state --show` names the Gist)' : 'On; the Gist is linked on the next sync',
   };
 }
 

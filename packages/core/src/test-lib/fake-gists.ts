@@ -23,6 +23,12 @@ export class FakeGists {
   failOnly: string[] | null = null;
   /** Runs once right before the next `get`: what another machine does in the meantime. */
   beforeNextGet: (() => void) | null = null;
+  /** Runs once right before the next `update` is stored: another machine's write between our read and our write. */
+  beforeNextUpdate: (() => void) | null = null;
+  /** Store the next `update`, then lose its reply. `afterwards` runs once it is stored. */
+  loseNextReply: { afterwards?: () => void } | null = null;
+  /** Every version of a Gist, oldest first. */
+  private readonly versions = new Map<string, Array<{ version: string; files: Record<string, string> }>>();
 
   readonly octokit = {
     gists: {
@@ -51,15 +57,29 @@ export class FakeGists {
         }),
       update: ({ files, gist_id: id }: { files: Files; gist_id: string }) =>
         this.answer('update', () => {
+          const hook = this.beforeNextUpdate;
+          this.beforeNextUpdate = null;
+          hook?.();
           this.write(id, files);
-          return this.response(id);
+          const reply = this.response(id);
+          if (this.loseNextReply === null) return reply;
+          const { afterwards } = this.loseNextReply;
+          this.loseNextReply = null;
+          afterwards?.();
+          throw Object.assign(new Error('Bad Gateway'), { status: 502 });
+        }),
+      getRevision: ({ sha, gist_id: id }: { gist_id: string; sha: string }) =>
+        this.answer('getRevision', () => {
+          const found = this.versions.get(id)?.find((entry) => entry.version === sha);
+          if (!found) throw Object.assign(new Error('Not Found'), { status: 404 });
+          return this.response(id, found.files);
         }),
     },
   };
 
   /** Put `state` in Gist `id`, as another machine's push would. */
   setState(id: string, state: AgentState): void {
-    this.gists.set(id, { ...this.gists.get(id), [STATE_FILE_NAME]: JSON.stringify(state) });
+    this.write(id, { [STATE_FILE_NAME]: { content: JSON.stringify(state) } });
   }
 
   state(id: string): AgentState {
@@ -69,14 +89,20 @@ export class FakeGists {
   private write(id: string, files: Files): void {
     const current = { ...this.gists.get(id) };
     for (const [name, { content }] of Object.entries(files)) current[name] = content;
+    const versions = this.versions.get(id) ?? [];
+    // GitHub makes no new version when nothing changed.
+    if (JSON.stringify(versions.at(-1)?.files) !== JSON.stringify(current)) {
+      versions.push({ version: `${id}-v${versions.length + 1}`, files: current });
+    }
+    this.versions.set(id, versions);
     this.gists.set(id, current);
   }
 
-  private response(id: string) {
-    const files = this.gists.get(id);
+  private response(id: string, files = this.gists.get(id)) {
     if (!files) throw Object.assign(new Error('Not Found'), { status: 404 });
     const entries = Object.entries(files).map(([filename, content]) => [filename, { filename, content }]);
-    return { data: { id, description: GIST_DESCRIPTION, files: Object.fromEntries(entries) } };
+    const history = (this.versions.get(id) ?? []).map(({ version }) => ({ version })).toReversed();
+    return { data: { id, history, description: GIST_DESCRIPTION, files: Object.fromEntries(entries) } };
   }
 
   private async answer<T>(method: string, respond: () => T): Promise<T> {

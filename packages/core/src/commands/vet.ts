@@ -12,9 +12,10 @@ import {
   banNote,
   derivePolicy,
   effectivePolicy,
-  linkedPolicyDocs,
+  policyDocsToRead,
   policyField,
   quote,
+  readingToKeep,
   storedPolicy,
   type PolicyDoc,
   type RepoPolicy,
@@ -161,6 +162,9 @@ function verificationFields(
 const BANNED_REASON = 'repo policy: the project does not accept AI-assisted contributions';
 const HUMAN_ATTESTATION_REASON =
   'repo policy: contributors must personally test, review or explain their change (human in the loop); take it only if you will do that yourself';
+/** What to do about a phrase scout's keyword scan matched (#2131), or a ban beside a permission. */
+const cautionReason = (repo: string): string =>
+  `repo policy: the docs have a phrase that may restrict AI-assisted work; read it in context, then record the policy with \`oss-autopilot policy set --repo ${repo} --ai-policy <value>\``;
 /** Linked docs are cut to this many characters before the parsers read them. */
 const LINKED_DOC_MAX_CHARS = 100_000;
 
@@ -185,6 +189,10 @@ export function publicVettingResult(result: ScoutCandidate['vettingResult']): Sc
  * CONTRIBUTING text and `extraDocs` through the policy parsers, plus scout's own
  * anti-LLM scan (which also reads README and CODE_OF_CONDUCT). Null when vet
  * read nothing or the scan result is missing.
+ *
+ * Scout's scan looks for bare phrases ("do not use ai to"), so a match is
+ * recorded as a caution to review and never as a ban (#2131): only a sentence
+ * the policy parsers read as one is.
  */
 export function vetPolicy(candidate: ScoutCandidate, extraDocs: readonly PolicyDoc[] = []): RepoPolicy | null {
   const guidelines = candidate.vettingResult.contributionGuidelines;
@@ -198,7 +206,7 @@ export function vetPolicy(candidate: ScoutCandidate, extraDocs: readonly PolicyD
   if (guidelines?.claRequired) policy.cla = 'required';
   if (!scan.matched || policy.aiPolicy === 'banned') return policy;
   const line = { file: scan.sourceFile ?? 'repo docs', quotedLine: quote(scan.matchedKeywords.join(', ')) };
-  return { ...policy, aiPolicy: 'banned', source: [line, ...policy.source].slice(0, 10) };
+  return { ...policy, aiPolicyCaution: true, source: [line, ...policy.source].slice(0, 10) };
 }
 
 type Octokit = ReturnType<typeof getOctokit>;
@@ -242,11 +250,12 @@ interface ExtraDocs {
 }
 
 /**
- * The PR templates and the README-linked docs. A failed read leaves its doc out
+ * The PR templates, the AI policy (`contributing` is the text of CONTRIBUTING,
+ * which may link to it) and the README-linked docs. A failed read leaves its doc out
  * and marks the set incomplete. Only the template read throws, and only on a
  * rate-limit or auth error (`fetchPRTemplate`).
  */
-export async function readExtraDocs(repoSlug: string): Promise<ExtraDocs> {
+export async function readExtraDocs(repoSlug: string, contributing = ''): Promise<ExtraDocs> {
   const { owner, repo } = splitRepo(repoSlug);
   const octokit = getOctokit(requireGitHubToken());
   const [template, readme] = await Promise.all([
@@ -254,7 +263,7 @@ export async function readExtraDocs(repoSlug: string): Promise<ExtraDocs> {
     readmeText(octokit, owner, repo),
   ]);
   const linked = await Promise.all(
-    linkedPolicyDocs(readme ?? '', repoSlug).map(async (file) => ({
+    policyDocsToRead(readme ?? '', contributing, repoSlug).map(async (file) => ({
       file,
       content: await docText(octokit, owner, repo, file),
     })),
@@ -268,14 +277,14 @@ export async function readExtraDocs(repoSlug: string): Promise<ExtraDocs> {
 }
 
 /**
- * Docs beyond scout's CONTRIBUTING: the PR template and up to two
- * contribution-guide docs the README links to in the same repo. At most 4 reads
- * (README, the templates, 2 linked docs). Best effort: a failed
+ * Docs beyond scout's CONTRIBUTING: the PR template and up to two of the AI
+ * policy and the contribution guides in the same repo. At most 4 reads
+ * (README, the templates, 2 docs). Best effort: a failed
  * read leaves docs out and never fails the vet.
  */
-async function extraPolicyDocs(repoSlug: string): Promise<ExtraDocs> {
+async function extraPolicyDocs(repoSlug: string, contributing: string | undefined): Promise<ExtraDocs> {
   try {
-    return await readExtraDocs(repoSlug);
+    return await readExtraDocs(repoSlug, contributing);
   } catch (error) {
     warn('vet', `Could not read the PR template and linked docs of ${repoSlug}: ${errorMessage(error)}`);
     return { docs: [], complete: false };
@@ -288,12 +297,12 @@ async function extraPolicyDocs(repoSlug: string): Promise<ExtraDocs> {
  */
 async function recordedPolicyFields(candidate: ScoutCandidate): Promise<Partial<VetOutput>> {
   const repo = candidate.issue.repo;
-  const extra = await extraPolicyDocs(repo);
+  const extra = await extraPolicyDocs(repo, candidate.vettingResult.contributionGuidelines?.rawContent);
   const derived = vetPolicy(candidate, extra.docs);
   if (derived) await recordVetPolicies([{ repo, policy: derived }], { fillOnly: !extra.complete });
-  // Show what was kept: a partial reading does not override a stored record unless it is a ban.
-  const isKept = extra.complete || derived?.aiPolicy === 'banned' || !storedPolicy(getStateManager().getState(), repo);
-  return policyFields(candidate, isKept ? derived : null);
+  // Show what was kept: a partial reading adds only a ban or a caution to a stored record.
+  const stored = storedPolicy(getStateManager().getState(), repo);
+  return policyFields(candidate, derived && readingToKeep(stored, derived, !extra.complete));
 }
 
 /** The policy that applies to the candidate's repo, with `derived` as the fresh reading; a ban makes the issue a skip. */
@@ -301,8 +310,12 @@ export function policyFields(candidate: ScoutCandidate, derived: RepoPolicy | nu
   const repo = candidate.issue.repo;
   const policy = effectivePolicy(getStateManager().getState(), repo, derived ?? undefined);
   if (policy?.aiPolicy !== 'banned') {
-    if (!policy?.humanAttestation) return policyField(policy);
-    return { ...policyField(policy), reasonsToSkip: [...candidate.reasonsToSkip, HUMAN_ATTESTATION_REASON] };
+    const reasons = [
+      ...(policy?.aiPolicyCaution ? [cautionReason(repo)] : []),
+      ...(policy?.humanAttestation ? [HUMAN_ATTESTATION_REASON] : []),
+    ];
+    if (reasons.length === 0) return policyField(policy);
+    return { ...policyField(policy), reasonsToSkip: [...candidate.reasonsToSkip, ...reasons] };
   }
   // One ban reason: scout's when its scan matched (then ours only adds how to lift it), else ours.
   const note = banNote(policy, repo);

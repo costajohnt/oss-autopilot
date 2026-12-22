@@ -31,7 +31,13 @@
  */
 
 import { commitDateOf } from './commit-date.js';
-import { isBotAuthor, isQuoteReplyTo, isReactionOnlyComment, proseWithoutCode } from './comment-utils.js';
+import {
+  isBotAuthor,
+  isQuoteReplyTo,
+  isReactionOnlyComment,
+  mentionPattern,
+  proseWithoutCode,
+} from './comment-utils.js';
 import { debug } from './logger.js';
 
 const MODULE = 'reviewed-prs';
@@ -244,12 +250,6 @@ function byTime<T extends { createdAt: string }>(a: T, b: T): number {
 
 function isUserLogin(login: string | undefined, usernameLower: string): boolean {
   return login?.toLowerCase() === usernameLower;
-}
-
-/** `@login` as a whole token: not inside an email, a handle like `@login-bot`, or a path. */
-function mentionPattern(username: string): RegExp {
-  const escaped = username.replaceAll(/[.*+?^${}()|[\]\\]/g, String.raw`\$&`);
-  return new RegExp(String.raw`(?<![\w-])@${escaped}(?![\w-])`, 'i');
 }
 
 /** The comment-shaped activity (issue comments, reviews, inline comments) as one stream. */

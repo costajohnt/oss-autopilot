@@ -328,6 +328,18 @@ function runBody<T>(fn: () => Promise<T>): Promise<T> {
   return getStateManager().runMutation(fn);
 }
 
+/**
+ * What every tool body gets, for a prompt (#2200): Gist init, the reload of
+ * state other processes wrote, and the body as an in-flight mutation. A prompt
+ * that only called {@link ensureGistInit} kept the state loaded at startup, so
+ * its first save after any CLI write in a terminal failed as a conflict. No
+ * conflict retry here: the prompts' commands keep their results themselves.
+ */
+export async function withFreshState<T>(fn: () => Promise<T>): Promise<T> {
+  await reloadAndInit(await initGist(false), false);
+  return runBody(fn);
+}
+
 interface GistInitOutcome {
   degradedCause: GistDegradedCause | null;
   /** Set when init failed hard and a repair tool runs through it. */
@@ -940,7 +952,7 @@ export function registerTools(server: McpServer): void {
   server.registerTool(
     'config',
     {
-      description: `Get or set OSS Autopilot configuration values. With no args, shows all config. With key and value, sets the value. ${MCP_REFUSED_SETTINGS} cannot be set here: the user sets them in a terminal.`,
+      description: `Get or set OSS Autopilot configuration values. With no args, shows all config. With a key alone, reads that setting. With key and value, sets the value. ${MCP_REFUSED_SETTINGS} cannot be set here: the user sets them in a terminal.`,
       inputSchema: z.strictObject({
         key: configKeySchema
           .optional()
@@ -957,7 +969,8 @@ export function registerTools(server: McpServer): void {
         // next call rather than trusting a memoized local-mode resolution.
         // finally: the memo must reset even on failure — a partially applied
         // call can still have flipped persistence-affecting config (#1431).
-        if (args.key) assertMcpSettable(args.key, args.value);
+        // A key alone reads the setting (#2201); only a write is gated.
+        if (args.key && args.value !== undefined) assertMcpSettable(args.key, args.value);
         try {
           return await runConfig(args);
         } finally {

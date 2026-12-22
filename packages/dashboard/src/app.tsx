@@ -16,7 +16,7 @@ import { VettedIssueList } from './components/vetted-issue-list';
 import { SkeletonLoader } from './components/skeleton-loader';
 import { ThemeToggle } from './components/theme-toggle';
 import { CelebrationToast } from './components/celebration-toast';
-import { attentionBucketOf, formatRelativeTime, refreshLabel } from './utils';
+import { attentionBucketOf, formatRelativeTime, refreshLabel, searchText } from './utils';
 import type { DashboardStats, FetchedPR } from './types';
 
 interface DashboardHeaderProps {
@@ -166,10 +166,12 @@ function AppContent() {
 
   // Global Shift+C fires a celebration (#940). Ignored when the user is
   // typing into an input/textarea/contenteditable so the shortcut doesn't
-  // steal keystrokes during search or note-taking.
+  // steal keystrokes during search or note-taking, and when another modifier
+  // is held: Cmd/Ctrl+Shift+C is the browser's inspect-element shortcut (#2172).
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
-      if (!e.shiftKey || e.key !== 'C') return;
+      const hasOtherModifier = e.metaKey || e.ctrlKey || e.altKey;
+      if (hasOtherModifier || !e.shiftKey || e.key !== 'C') return;
       const target = e.target as HTMLElement | null;
       if (target) {
         const tag = target.tagName;
@@ -193,17 +195,25 @@ function AppContent() {
   // unrelated state changes (#1058 M37).
   const activePRList = data?.activePRs ?? EMPTY_ACTIVE_PRS;
   const repos = useMemo(() => [...new Set(activePRList.map((pr) => pr.repo))].sort(), [activePRList]);
-  const statuses = useMemo(() => [...new Set(activePRList.map((pr) => pr.status))].sort(), [activePRList]);
+  const statuses = useMemo(() => [...new Set(activePRList.map((pr): string => pr.status))].sort(), [activePRList]);
+
+  // The option lists follow the current PRs, so a selected value can vanish:
+  // move the last "Needs Addressing" PR to waiting and the select went blank
+  // over "No PRs to display" (#2172). Fall back to "all" when that happens.
+  // An empty list is left alone: a degraded refresh can hand back no PRs at
+  // all, and the filter should still be there when they come back.
+  useEffect(() => {
+    if (activePRList.length === 0) return;
+    const status = filters.status === 'all' || statuses.includes(filters.status) ? filters.status : 'all';
+    const repo = filters.repo === 'all' || repos.includes(filters.repo) ? filters.repo : 'all';
+    if (status !== filters.status || repo !== filters.repo) setFilters((f) => ({ ...f, status, repo }));
+  }, [activePRList.length, filters.status, filters.repo, statuses, repos]);
 
   const filteredPRs = useMemo(() => {
     return activePRList.filter((pr) => {
       if (filters.status !== 'all' && pr.status !== filters.status) return false;
       if (filters.repo !== 'all' && pr.repo !== filters.repo) return false;
-      if (filters.search) {
-        const term = filters.search.toLowerCase();
-        const searchable = `${pr.title} ${pr.repo} ${pr.number}`.toLowerCase();
-        if (!searchable.includes(term)) return false;
-      }
+      if (filters.search && !searchText(pr).includes(filters.search.toLowerCase())) return false;
       return true;
     });
   }, [activePRList, filters.status, filters.repo, filters.search]);

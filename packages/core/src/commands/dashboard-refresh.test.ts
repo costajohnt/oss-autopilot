@@ -407,28 +407,28 @@ describe('the Gist push after a refresh', () => {
   });
 });
 
-describe('a Gist client left on the old token', () => {
+describe('a Gist client built with the old token', () => {
   it.each([
-    { label: 'asks for a restart once the token was renewed', token: 'old', asks: true },
-    { label: 'does not when the token never changed', token: 'new', asks: false },
-  ])('$label', async ({ token, asks }) => {
+    { label: 'gets the new one before the second fetch', token: 'old', renewed: ['new'] },
+    { label: 'is left alone when the token never changed', token: 'new', renewed: [] },
+  ])('$label', async ({ token, renewed }) => {
     rejectOldToken();
     logInAgain();
     const manager = useGist();
-    vi.spyOn(manager, 'getStateStaleness').mockReturnValue({
-      source: 'cache',
-      reason: 'Bad credentials',
-      lastSuccessfulRefresh: null,
-      detectedAt: CACHED_AT,
+    const order: string[] = [];
+    const renew = vi.spyOn(manager, 'renewGistToken').mockImplementation(async (value) => {
+      order.push(`renew ${value}`);
+    });
+    const fetchData = mocks.fetchDashboardData.getMockImplementation() as (value: string) => Promise<unknown>;
+    mocks.fetchDashboardData.mockImplementation((value: string) => {
+      order.push(`fetch ${value}`);
+      return fetchData(value);
     });
     await start(token);
     await vi.waitFor(async () => expect(await shownAge()).toBe(FETCHED_AT));
 
-    const { headers } = await getData();
-
-    const reason = String(headers['x-dashboard-stale-reason']);
-    expect(reason).toContain('state-stale: Bad credentials');
-    expect(reason.includes('restart the dashboard')).toBe(asks);
+    expect(renew.mock.calls.flat()).toEqual(renewed);
+    expect(order).toEqual(token === 'old' ? ['fetch old', 'renew new', 'fetch new'] : ['fetch new']);
   });
 });
 

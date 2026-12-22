@@ -9,7 +9,6 @@ import * as os from 'node:os';
 import { GistStateStore, GIST_DESCRIPTION, STATE_FILE_NAME, type OctokitLike } from './gist-state-store.js';
 import { AgentStateSchema } from './state-schema.js';
 import {
-  GistConcurrencyError,
   GistCorruptError,
   GistDiscoveryError,
   GistFileSizeError,
@@ -955,7 +954,7 @@ describe('GistStateStore', () => {
       const store = new GistStateStore(octokit);
       await store.bootstrap();
 
-      store.markDirty(STATE_FILE_NAME);
+      store.setState(makeStateJson({ lastRunAt: '2025-08-01T00:00:00.000Z' }));
       const result = await store.push();
 
       expect(result).toBe(true);
@@ -976,7 +975,7 @@ describe('GistStateStore', () => {
       const store = new GistStateStore(octokit);
       await store.bootstrap();
 
-      store.markDirty(STATE_FILE_NAME);
+      store.setState(makeStateJson({ lastRunAt: '2025-08-01T00:00:00.000Z' }));
       const result = await store.push();
 
       expect(result).toBe(false);
@@ -1232,7 +1231,7 @@ describe('GistStateStore', () => {
       expect(request).not.toHaveBeenCalled();
     });
 
-    it('reports a transient raw_url failure during the pre-write re-read as a retryable conflict', async () => {
+    it('passes a transient raw_url failure during the pre-write re-read through, and can push again', async () => {
       const gistId = 'trunc-econnreset';
       const stateJson = makeStateJson();
       fs.writeFileSync(path.join(tmpDir, 'gist-id'), gistId);
@@ -1244,7 +1243,7 @@ describe('GistStateStore', () => {
 
       store.setState(makeStateJson({ lastRunAt: '2025-08-01T00:00:00.000Z' }));
       octokit.gists.get.mockResolvedValue(makeTruncatedResponse(gistId, stateJson));
-      await expect(store.push()).rejects.toBeInstanceOf(GistConcurrencyError);
+      await expect(store.push()).rejects.toThrow('socket hang up');
       expect(octokit.gists.update).not.toHaveBeenCalled();
 
       // The raw host answers on the retry and the push lands.
@@ -1809,21 +1808,20 @@ describe('GistStateStore', () => {
       expect(store.cachedFiles.get(STATE_FILE_NAME)).toBe(initialStateJson);
     });
 
-    it('throws GistConcurrencyError when the pre-write re-read fails', async () => {
+    it('passes a server error in the pre-write re-read through, not as a conflict (#2199)', async () => {
       const gistId = 'reread-network-fail';
       const stateJson = makeStateJson();
       fs.writeFileSync(path.join(tmpDir, 'gist-id'), gistId);
 
       octokit.gists.get
         .mockResolvedValueOnce({ ...makeGistResponse(gistId, stateJson), headers: { etag: 'W/"v1"' } })
-        .mockRejectedValueOnce(new Error('Network error'));
+        .mockRejectedValueOnce(Object.assign(new Error('Server Error'), { status: 500 }));
 
       const store = new GistStateStore(octokit);
       await store.bootstrap();
       store.markDirty(STATE_FILE_NAME);
 
-      const { GistConcurrencyError } = await import('./errors.js');
-      await expect(store.push()).rejects.toThrow(GistConcurrencyError);
+      await expect(store.push()).rejects.toMatchObject({ status: 500, message: 'Server Error' });
       // No write attempted when the conflict check could not complete.
       expect(octokit.gists.update).not.toHaveBeenCalled();
     });

@@ -98,6 +98,7 @@ export {
   StateLockTimeoutError,
   NewerStateVersionError,
   GistConcurrencyError,
+  GistOverwriteError,
   GistDiscoveryError,
   GistFileSizeError,
   GIST_FILE_SIZE_REMEDY,

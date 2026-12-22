@@ -185,7 +185,7 @@ const WAITING_PR_URL = 'https://github.com/other/project/pull/2';
  */
 const LIMITED_ROUTES = [
   { name: 'GET /api/data', method: 'GET', urlPath: '/api/data', budget: 30, inBudgetStatus: 200 },
-  { name: 'POST /api/action', method: 'POST', urlPath: '/api/action', budget: 10, inBudgetStatus: 403 },
+  { name: 'POST /api/action', method: 'POST', urlPath: '/api/action', budget: 60, inBudgetStatus: 403 },
   { name: 'POST /api/refresh', method: 'POST', urlPath: '/api/refresh', budget: 6, inBudgetStatus: 403 },
 ];
 

@@ -183,6 +183,52 @@ describe('useDashboard', () => {
     expect(result.current.data?.stats.activePRs).toBe(4);
   });
 
+  it('says how long to wait when an action is rate-limited (#2172)', async () => {
+    const data = makeDashboardData();
+    mockFetchOk(data);
+
+    const { result } = renderHook(() => useDashboard());
+
+    await vi.waitFor(() => {
+      expect(result.current.loading).toBe(false);
+    });
+
+    mockFetch.mockResolvedValueOnce({
+      ok: false,
+      status: 429,
+      headers: new Headers({ 'Retry-After': '42' }),
+      json: () => Promise.resolve({ error: 'Too many requests' }),
+    });
+    // Post-failure re-sync GET /api/data
+    mockFetchOk(data);
+
+    await expect(
+      act(async () => {
+        await result.current.performAction({ action: 'move', url: 'https://github.com/x/y/pull/1', target: 'shelved' });
+      }),
+    ).rejects.toThrow('Too many requests. Try again in 42 seconds.');
+  });
+
+  it('passes a rate-limit error through unchanged when Retry-After is missing', async () => {
+    const data = makeDashboardData();
+    mockFetchOk(data);
+
+    const { result } = renderHook(() => useDashboard());
+
+    await vi.waitFor(() => {
+      expect(result.current.loading).toBe(false);
+    });
+
+    mockFetchError(429, { error: 'Too many requests' });
+    mockFetchOk(data);
+
+    await expect(
+      act(async () => {
+        await result.current.performAction({ action: 'move', url: 'https://github.com/x/y/pull/1', target: 'shelved' });
+      }),
+    ).rejects.toThrow(/^Too many requests$/);
+  });
+
   it('clearError resets error to null', async () => {
     mockFetchError(500, { error: 'Something went wrong' });
 

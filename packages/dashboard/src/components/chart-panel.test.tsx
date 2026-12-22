@@ -42,13 +42,53 @@ vi.mock('chart.js', () => ({
   Legend: {},
 }));
 
-import { ChartPanel } from './chart-panel';
+import { ChartPanel, lastTwelveMonthKeys } from './chart-panel';
 
 const topRepos = [{ repo: 'a/b', active: 1, merged: 2, closed: 0 }];
+
+describe('lastTwelveMonthKeys', () => {
+  it('lists the 12 calendar months ending in the current UTC month', () => {
+    expect(lastTwelveMonthKeys(new Date('2026-08-15T12:00:00Z'))).toEqual([
+      '2025-09',
+      '2025-10',
+      '2025-11',
+      '2025-12',
+      '2026-01',
+      '2026-02',
+      '2026-03',
+      '2026-04',
+      '2026-05',
+      '2026-06',
+      '2026-07',
+      '2026-08',
+    ]);
+  });
+
+  it('keys by the UTC month, as the server does', () => {
+    // 23:30 on 31 Jan in UTC-5 is already 1 Feb in UTC.
+    expect(lastTwelveMonthKeys(new Date('2026-02-01T04:30:00Z')).at(-1)).toBe('2026-02');
+  });
+});
 
 describe('ChartPanel', () => {
   beforeEach(() => {
     chartMock.instances.length = 0;
+  });
+
+  it('draws every month of the last year, with zeros for months without data (#2152)', () => {
+    vi.useFakeTimers({ toFake: ['Date'] });
+    vi.setSystemTime(new Date('2026-08-15T12:00:00Z'));
+    try {
+      render(
+        <ChartPanel monthlyMerged={{ '2025-02': 4, '2025-03': 1, '2026-08': 2 }} topRepos={topRepos} theme="dark" />,
+      );
+      const line = chartMock.instances.find((c) => c.type === 'line')!;
+      // Twelve consecutive labels: the 17-month gap is not collapsed into one step.
+      expect(line.data.labels).toEqual(lastTwelveMonthKeys(new Date('2026-08-15T12:00:00Z')));
+      expect(line.data.datasets[0]!.data).toEqual([0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 2]);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it('renders canvas elements with aria-label and role="img"', () => {
@@ -82,14 +122,16 @@ describe('ChartPanel', () => {
   });
 
   it('updates charts in place on a data refresh instead of destroy-and-recreate (#1459)', () => {
-    const { rerender } = render(<ChartPanel monthlyMerged={{ '2026-01': 3 }} topRepos={topRepos} theme="dark" />);
+    // The axis is always the last 12 months (#2152), so key the data by the current one.
+    const thisMonth = lastTwelveMonthKeys().at(-1)!;
+    const { rerender } = render(<ChartPanel monthlyMerged={{ [thisMonth]: 3 }} topRepos={topRepos} theme="dark" />);
     expect(chartMock.instances).toHaveLength(2);
     const [line, bar] = chartMock.instances;
 
     // Every /api response produces fresh object identities — simulate one.
     rerender(
       <ChartPanel
-        monthlyMerged={{ '2026-01': 5 }}
+        monthlyMerged={{ [thisMonth]: 5 }}
         topRepos={[{ repo: 'a/b', active: 2, merged: 3, closed: 1 }]}
         theme="dark"
       />,
@@ -101,7 +143,7 @@ describe('ChartPanel', () => {
     expect(bar!.destroy).not.toHaveBeenCalled();
     expect(line!.update).toHaveBeenCalledWith('none');
     expect(bar!.update).toHaveBeenCalledWith('none');
-    expect(line!.data.datasets[0]!.data).toEqual([5]);
+    expect(line!.data.datasets[0]!.data.at(-1)).toBe(5);
     expect(bar!.data.datasets[0]!.data).toEqual([2]);
   });
 

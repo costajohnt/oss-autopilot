@@ -222,6 +222,13 @@ describe('settings an agent may not write through MCP (#1934)', () => {
     expect(() => assertMcpSettablePairs(['constructor=custom', '__proto__=custom'])).not.toThrow();
     expect(() => assertMcpSettable('diffToolCustomCommand', '')).toThrow(/cannot be set through the MCP server/);
   });
+
+  it('refuses to bring back an excluded repo or org, and names the command that can', () => {
+    for (const key of ['remove-exclude-repo', 'remove-exclude-org']) {
+      expect(() => assertMcpSettable(key, 'x')).toThrow(`oss-autopilot config ${key} <value>`);
+    }
+    expect(() => assertMcpSettable('exclude-repo', 'o/r')).not.toThrow();
+  });
 });
 
 /** The path settings as this machine uses them. */
@@ -271,6 +278,8 @@ describe('paths and the AI-policy ban list are terminal-only (#2035, #2036)', ()
     'maxNewForksPerDay',
     'aiPolicyBlocklist',
     'keepForks',
+    'remove-exclude-repo',
+    'remove-exclude-org',
     'issueListPath',
     'skippedIssuesPath',
     'localRepoScanPaths',
@@ -297,6 +306,7 @@ describe('paths and the AI-policy ban list are terminal-only (#2035, #2036)', ()
       'issueListPath',
       'skippedIssuesPath',
       'localRepoScanPaths',
+      'remove-exclude-repo',
     ]) {
       expect(keys).not.toContain(key);
     }

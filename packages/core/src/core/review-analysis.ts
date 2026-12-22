@@ -5,7 +5,7 @@
  */
 
 import { FetchedPR, ReviewDecision } from './types.js';
-import { isBotAuthor, isAcknowledgmentComment } from './comment-utils.js';
+import { isBotAuthor, isAcknowledgmentComment, isHarmlessBotCommandComment } from './comment-utils.js';
 
 /** Inline review comment shape used for self-reply detection and body extraction (#199). */
 export interface ReviewComment {
@@ -28,7 +28,26 @@ type VerdictReview = {
   state?: string | null;
   submitted_at?: string | null;
   user?: { login?: string; type?: string | null } | null;
+  author_association?: string | null;
+  author_can_push?: boolean | null;
 };
+
+/**
+ * True when a verdict does not count towards the review decision (#2192):
+ * GitHub says its author cannot push to the repository, so it neither approves
+ * nor blocks the PR. An unknown answer is not a no, and `author_association`
+ * cannot stand in for it, since an outside token sees many maintainers as
+ * CONTRIBUTOR. One exception: a CHANGES_REQUESTED from an OWNER, MEMBER or
+ * COLLABORATOR still holds the PR. A project member without push rights on
+ * this repository is still someone whose request the contributor must answer,
+ * and hiding it would read the PR as unblocked once the contributor replies.
+ * An approval needs the push right itself: it is what lets the PR merge.
+ */
+function isUncountedVerdict(review: VerdictReview): boolean {
+  if (review.author_can_push !== false) return false;
+  if (review.state !== 'CHANGES_REQUESTED') return true;
+  return !MAINTAINER_ASSOCIATIONS.has(review.author_association ?? '');
+}
 
 /**
  * Each human reviewer's standing verdict: their latest APPROVED or
@@ -59,16 +78,18 @@ function standingVerdicts(reviews: VerdictReview[]): VerdictReview[] {
 /**
  * Determine review decision from reviews list: changes requested when any
  * reviewer's standing verdict ({@link standingVerdicts}) is CHANGES_REQUESTED,
- * otherwise approved when any is APPROVED.
+ * otherwise approved when any is APPROVED. Verdicts from reviewers known to
+ * have no write access do not count ({@link isUncountedVerdict}).
  */
 export function determineReviewDecision(reviews: VerdictReview[]): ReviewDecision {
-  const states = standingVerdicts(reviews).map((review) => review.state);
+  const verdicts = standingVerdicts(reviews).filter((review) => !isUncountedVerdict(review));
+  const states = new Set(verdicts.map((review) => review.state));
 
-  if (states.includes('CHANGES_REQUESTED')) {
+  if (states.has('CHANGES_REQUESTED')) {
     return 'changes_requested';
   }
 
-  if (states.includes('APPROVED')) {
+  if (states.has('APPROVED')) {
     return 'approved';
   }
 
@@ -80,6 +101,7 @@ export function determineReviewDecision(reviews: VerdictReview[]): ReviewDecisio
  * submitted, or undefined when that account has no standing APPROVED verdict.
  * Logins compare case-insensitively. Lets the status logic tell whether the
  * author of an unanswered comment approved at or after writing it (#1920).
+ * Write access does not matter here: whoever wrote the comment settles it.
  */
 export function getStandingApprovalDate(reviews: VerdictReview[], login: string | undefined): string | undefined {
   const wanted = login?.toLowerCase();
@@ -91,21 +113,16 @@ export function getStandingApprovalDate(reviews: VerdictReview[], login: string 
 }
 
 /**
- * Get the date of the latest CHANGES_REQUESTED review (from any human reviewer).
+ * Get the date of the latest CHANGES_REQUESTED review from a human reviewer,
+ * leaving out those {@link determineReviewDecision} does not count.
  * Used to detect needs_changes status when review feedback is in inline comments.
  * Bot reviews are skipped (#1840): a bot re-reviewing every push would otherwise
  * move the date past the author's fix commit.
  */
-export function getLatestChangesRequestedDate(
-  reviews: Array<{
-    state?: string | null;
-    submitted_at?: string | null;
-    user?: { login?: string; type?: string | null } | null;
-  }>,
-): string | undefined {
+export function getLatestChangesRequestedDate(reviews: VerdictReview[]): string | undefined {
   let latestAt: string | undefined;
   for (const review of reviews) {
-    if (review.state !== 'CHANGES_REQUESTED' || isBotReview(review)) continue;
+    if (review.state !== 'CHANGES_REQUESTED' || isBotReview(review) || isUncountedVerdict(review)) continue;
     if (review.submitted_at && (!latestAt || review.submitted_at > latestAt)) latestAt = review.submitted_at;
   }
   return latestAt;
@@ -257,7 +274,10 @@ export function checkUnrespondedComments(
   username: string,
 ): {
   hasUnrespondedComment: boolean;
+  /** For display: the body is cut to 200 characters. */
   lastMaintainerComment?: FetchedPR['lastMaintainerComment'];
+  /** The whole body of `lastMaintainerComment`, for reading what it asks (#2171). */
+  lastMaintainerCommentBody?: string;
   /** Every unanswered maintainer item, oldest first; the last one is `lastMaintainerComment`. */
   unrespondedComments: Array<{ author: string; createdAt: string }>;
 } {
@@ -335,6 +355,7 @@ export function checkUnrespondedComments(
 
   // Find maintainer comments after the user's last comment
   let lastMaintainerComment: FetchedPR['lastMaintainerComment'] | undefined;
+  let lastMaintainerCommentBody: string | undefined;
   const unrespondedComments: Array<{ author: string; createdAt: string }> = [];
 
   for (const item of timeline) {
@@ -342,12 +363,13 @@ export function checkUnrespondedComments(
     if (item.author === 'unknown') continue; // Skip deleted/null accounts
     if (isBotAuthor(item.author, item.userType)) continue; // Skip bots
     if (item.isPasserBy) continue; // Skip accounts with no tie to the repository or the PR (#1921)
-    // Skip pure acknowledgments here, not after the loop, so a later "thanks"
+    // Skip pure acknowledgments and harmless bot commands here, not after the loop, so a later "thanks"
     // does not clear an earlier unanswered request (#1916). A review with
     // inline comments is never skipped: those carry feedback beyond the
     // summary body that likely needs a response (#829).
     const hasInlineComments = item.reviewId != null && reviewHasInlineComments(item.reviewId, reviewComments);
-    if (isAcknowledgmentComment(item.body) && !hasInlineComments) continue;
+    const isNoRequest = isAcknowledgmentComment(item.body) || isHarmlessBotCommandComment(item.body);
+    if (isNoRequest && !hasInlineComments) continue;
 
     const itemTime = new Date(item.createdAt);
     if (!lastUserCommentTime || itemTime > lastUserCommentTime) {
@@ -357,12 +379,14 @@ export function checkUnrespondedComments(
         body: item.body.slice(0, 200) + (item.body.length > 200 ? '...' : ''),
         createdAt: item.createdAt,
       };
+      lastMaintainerCommentBody = item.body;
     }
   }
 
   return {
     hasUnrespondedComment: !!lastMaintainerComment,
     lastMaintainerComment,
+    lastMaintainerCommentBody,
     unrespondedComments,
   };
 }
@@ -413,9 +437,10 @@ type ActorFields = {
 /**
  * Version of {@link isMaintainerEngagement}. Bump it when the rule changes so
  * ledger-backfill recomputes stored `firstMaintainerResponseAt` values. Rule 1
- * (implicit, unstamped) counted any non-author non-bot issue comment.
+ * (implicit, unstamped) counted any non-author non-bot issue comment. Rule 2
+ * counted automation accounts {@link isBotAuthor} did not know (#2192).
  */
-export const MAINTAINER_RESPONSE_RULE = 2;
+export const MAINTAINER_RESPONSE_RULE = 3;
 
 /**
  * Whether a comment or review counts as maintainer engagement. Shared by the

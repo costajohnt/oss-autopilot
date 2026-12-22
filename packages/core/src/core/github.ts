@@ -68,8 +68,6 @@ const IDEMPOTENT_METHODS = new Set(['GET', 'HEAD', 'PUT', 'DELETE']);
 /** Whether sending the request again, after a first one GitHub carried out, changes nothing more. */
 function isSafeToRepeat({ method, url, query }: RequestShape): boolean {
   if (IDEMPOTENT_METHODS.has(method)) return true;
-  // State sync: sets whole file contents. Not safe if another machine writes between the two sends.
-  if (method === 'PATCH' && url === '/gists/{gist_id}') return true;
   // GraphQL reads are POSTs too.
   return url.endsWith('/graphql') && typeof query === 'string' && !/\bmutation\b/.test(query);
 }
@@ -150,7 +148,7 @@ export function getRateLimitCallbacks() {
  * {@link MAX_RATE_LIMIT_WAIT_SECONDS}; a longer one fails at once with an
  * error that names the reset time. It separately retries transient
  * 5xx/network errors (up to 3 retries) via `@octokit/plugin-retry`,
- * except for writes a repeat would duplicate (POST, most PATCH): a caller
+ * except for writes a repeat would duplicate or put over a later write (POST, PATCH): a caller
  * whose write fails that way must look for the result before sending it again.
  *
  * @param token - GitHub personal access token

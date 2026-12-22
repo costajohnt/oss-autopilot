@@ -95,6 +95,9 @@ vi.mock('@oss-autopilot/core/commands', () => ({
   MAX_FEATURES_RESULTS: 100,
 }));
 
+// The state reload every prompt makes before its command (#2200).
+const { mockReloadIfChanged } = vi.hoisted(() => ({ mockReloadIfChanged: vi.fn(() => false) }));
+
 vi.mock('@oss-autopilot/core', async (importOriginal) => ({
   // Real fence implementations (#1455): the title-fencing assertions below
   // must exercise the actual escape-proof wrappers, not passthroughs.
@@ -105,6 +108,11 @@ vi.mock('@oss-autopilot/core', async (importOriginal) => ({
     getState: vi.fn().mockReturnValue({
       lastDigest: { openPRs: [], shelvedPRs: [] },
     }),
+    isGistMode: () => false,
+    isGistDegraded: () => false,
+    needsGistBootstrap: () => false,
+    reloadIfChanged: mockReloadIfChanged,
+    runMutation: (fn: () => Promise<unknown>) => fn(),
   }),
   getGitHubTokenAsync: vi.fn().mockResolvedValue(null),
   ensureGistPersistence: vi.fn().mockResolvedValue(undefined),
@@ -276,6 +284,44 @@ describe('MCP prompt registrations', () => {
       expect(text).not.toContain('#100: Add dark mode');
     });
 
+    it('find-issues notes a seen-set the search could not save (#2200)', async () => {
+      vi.mocked(runSearch).mockResolvedValueOnce({
+        candidates: [
+          {
+            issue: { repo: 'o/r', number: 1, title: 't', url: 'https://github.com/o/r/issues/1', labels: [] },
+            recommendation: 'approve',
+            reasonsToApprove: [],
+            reasonsToSkip: [],
+            viabilityScore: 50,
+          },
+        ],
+        excludedRepos: [],
+        aiPolicyBlocklist: [],
+        hiddenOwnPRCount: 0,
+        reposAtCap: [],
+        seenRecordError: 'Could not save the surfaced issues: locked',
+      } as never);
+      const result = await client.getPrompt({ name: 'find-issues', arguments: {} });
+      const text = (result.messages[0].content as { type: 'text'; text: string }).text;
+      expect(text).toContain('Note: Could not save the surfaced issues: locked');
+    });
+
+    it('find-issues notes the unsaved seen-set when the search found nothing too (#2200)', async () => {
+      vi.mocked(runSearch).mockResolvedValueOnce({
+        candidates: [],
+        excludedRepos: [],
+        aiPolicyBlocklist: [],
+        hiddenOwnPRCount: 0,
+        reposAtCap: [],
+        noResultsMessage: 'No issue candidates found across all search phases.',
+        seenRecordError: 'Could not save the rotation cursor: locked',
+      });
+      const result = await client.getPrompt({ name: 'find-issues', arguments: {} });
+      const text = (result.messages[0].content as { type: 'text'; text: string }).text;
+      expect(text).toContain('No issue candidates found across all search phases.');
+      expect(text).toContain('Note: Could not save the rotation cursor: locked');
+    });
+
     it("gives scout's message when the search found nothing (#2139)", async () => {
       vi.mocked(runSearch).mockResolvedValueOnce({
         candidates: [],
@@ -289,6 +335,26 @@ describe('MCP prompt registrations', () => {
       const text = (result.messages[0].content as { type: 'text'; text: string }).text;
       expect(text).toContain('No issue candidates found across all search phases.');
       expect(text).not.toContain('pick the best one');
+    });
+  });
+
+  describe('state reload before the command (#2200)', () => {
+    // A prompt used to run on the state loaded at startup, so after any CLI
+    // write in a terminal its first save failed as a concurrent write.
+    it.each([
+      ['find-issues', {}, runSearch],
+      ['triage', {}, runDaily],
+      ['respond-to-pr', { prUrl: 'https://github.com/octocat/hello-world/pull/42' }, runComments],
+    ] as const)('%s reloads state right before its command runs', async (name, args, command) => {
+      mockReloadIfChanged.mockClear();
+      vi.mocked(command).mockClear();
+
+      await client.getPrompt({ name, arguments: args });
+
+      expect(mockReloadIfChanged).toHaveBeenCalledTimes(1);
+      expect(mockReloadIfChanged.mock.invocationCallOrder[0]).toBeLessThan(
+        vi.mocked(command).mock.invocationCallOrder[0],
+      );
     });
   });
 

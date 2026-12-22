@@ -1,6 +1,6 @@
-import { describe, it, expect, vi } from 'vitest';
-import { render, fireEvent } from '@testing-library/preact';
-import { PRDetail } from './pr-detail';
+import { describe, it, expect, vi, afterEach } from 'vitest';
+import { render, fireEvent, waitFor } from '@testing-library/preact';
+import { PRDetail, STACKED_LAYOUT_QUERY } from './pr-detail';
 import { makePR } from '../test-helpers';
 import type { FetchedPR, ActionRequest } from '../types';
 
@@ -19,6 +19,71 @@ function renderPRDetail(options: PRDetailOptions = {}) {
     ...render(<PRDetail pr={pr} isShelved={isShelved} onAction={onAction} onClose={onClose} />),
   };
 }
+
+/** Make `matchMedia` report the stacked (narrow) layout, or the side-by-side one. */
+function stubViewport(isStacked: boolean) {
+  vi.stubGlobal('matchMedia', (query: string) => ({
+    matches: isStacked && query === STACKED_LAYOUT_QUERY,
+    media: query,
+    onchange: null,
+    addListener: () => {},
+    removeListener: () => {},
+    addEventListener: () => {},
+    removeEventListener: () => {},
+    dispatchEvent: () => false,
+  }));
+}
+
+describe('PRDetail in the stacked layout (#2172)', () => {
+  const originalScrollIntoView = Element.prototype.scrollIntoView;
+
+  afterEach(() => {
+    vi.unstubAllGlobals();
+    Element.prototype.scrollIntoView = originalScrollIntoView;
+  });
+
+  it('scrolls the panel into view and focuses its heading for each selected PR', async () => {
+    stubViewport(true);
+    const scrollIntoView = vi.fn();
+    Element.prototype.scrollIntoView = scrollIntoView;
+
+    const { container, rerender } = render(
+      <PRDetail
+        pr={makePR({ url: 'https://github.com/o/r/pull/1' })}
+        isShelved={false}
+        onAction={vi.fn()}
+        onClose={vi.fn()}
+      />,
+    );
+
+    await waitFor(() => expect(scrollIntoView).toHaveBeenCalledTimes(1));
+    expect(scrollIntoView.mock.instances[0]).toBe(container.querySelector('.pr-detail'));
+    expect(document.activeElement).toBe(container.querySelector('.pr-detail-title'));
+
+    rerender(
+      <PRDetail
+        pr={makePR({ url: 'https://github.com/o/r/pull/2' })}
+        isShelved={false}
+        onAction={vi.fn()}
+        onClose={vi.fn()}
+      />,
+    );
+    await waitFor(() => expect(scrollIntoView).toHaveBeenCalledTimes(2));
+  });
+
+  it('leaves scroll and focus alone when the panel sits beside the list', async () => {
+    stubViewport(false);
+    const scrollIntoView = vi.fn();
+    Element.prototype.scrollIntoView = scrollIntoView;
+
+    const { container } = render(<PRDetail pr={makePR()} isShelved={false} onAction={vi.fn()} onClose={vi.fn()} />);
+
+    // Effects run after paint; give them the same chance the stacked test gets.
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    expect(scrollIntoView).not.toHaveBeenCalled();
+    expect(document.activeElement).not.toBe(container.querySelector('.pr-detail-title'));
+  });
+});
 
 describe('PRDetail', () => {
   it('renders PR title and repo#number link', () => {

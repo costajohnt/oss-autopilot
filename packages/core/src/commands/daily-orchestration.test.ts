@@ -806,6 +806,24 @@ describe('executeDailyCheck() — repo score updates', () => {
     expect(mockRenameRepo.mock.invocationCallOrder[0]).toBeLessThan(mockUpdateRepoScore.mock.invocationCallOrder[0]);
   });
 
+  it('does not score a moved repo under the old name the cached counts still have (#2198)', async () => {
+    const PR = { title: 'fix: thing', mergedAt: '2026-01-01T00:00:00Z' };
+    mockGetMergedPRs.mockReturnValue([{ ...PR, url: 'https://github.com/new-org/tool/pull/7' }]);
+    mockFetchUserMergedPRCounts.mockResolvedValue({
+      ...makeMergedResult(new Map([['old-owner/tool', { count: 1, lastMergedAt: PR.mergedAt }]])),
+      searchedPRs: [{ url: 'https://github.com/old-owner/tool/pull/7', title: 'fix: thing' }],
+    });
+    mockFetchUserClosedPRCounts.mockResolvedValue(makeClosedResult(new Map([['old-owner/tool', 2]])));
+    mockGetRepo.mockResolvedValue({ data: { full_name: 'new-org/tool' } });
+
+    await executeDailyCheck('test-token');
+
+    const scored = mockUpdateRepoScore.mock.calls.map(([repo]) => repo as string);
+    expect(scored).not.toContain('old-owner/tool');
+    expect(mockUpdateRepoScore).toHaveBeenCalledWith('new-org/tool', { mergedPRCount: 1, lastMergedAt: PR.mergedAt });
+    expect(mockUpdateRepoScore).toHaveBeenCalledWith('new-org/tool', { closedWithoutMergeCount: 2 });
+  });
+
   it('evicts reopened PRs from the closed ledger before the closed counts are written (#1923)', async () => {
     const reopened = makePR({ repo: 'owner/repo', number: 4, status: 'waiting_on_maintainer' });
     mockFetchUserOpenPRs.mockResolvedValue({ prs: [reopened], failures: [] });

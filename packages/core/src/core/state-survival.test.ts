@@ -155,10 +155,12 @@ describe('two tool bodies of one server pushing at once', () => {
     await ensureGistPersistence('token');
     const server = getStateManager();
     const real = t.gists.octokit.gists.update;
+    const firstSent = gate();
     const secondSaved = gate();
     t.gists.octokit.gists.update = async (params) => {
       if (params.files['state.json'].content.includes('mine/failed')) throw httpError(409);
       // The first push is in flight while the second change is saved.
+      firstSent.open();
       await secondSaved.wait();
       return real(params);
     };
@@ -169,7 +171,7 @@ describe('two tool bodies of one server pushing at once', () => {
       return maybeCheckpoint(server, 'test', first);
     });
     const pushSecond = server.runMutation(async () => {
-      await Promise.resolve();
+      await firstSent.wait();
       second();
       secondSaved.open();
       return maybeCheckpoint(server, 'test', second);

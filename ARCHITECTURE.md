@@ -95,16 +95,21 @@ Key design:
 
 ### JSON Contract
 
-Every command outputs a `JsonOutput<T>` envelope to stdout:
+Every command with a `--json` flag outputs a `JsonOutput<T>` envelope to stdout (`dashboard serve` has no `--json`; `stats --badge` prints shields.io endpoint JSON instead):
 
 ```typescript
 interface JsonOutput<T> {
   success: boolean;
-  data?: T;          // Command-specific payload
-  error?: string;    // Human-readable error message
-  timestamp: string; // ISO 8601
+  data?: T;              // Command-specific payload
+  error?: string;        // Human-readable error message
+  errorCode?: ErrorCode; // With success: false, see below
+  timestamp: string;     // ISO 8601
+  gistInitWarning?: string; // Gist sync configured but this process ran local-only (#1433)
+  stateNotices?: string[];  // What happened to the state since the last result, until startup has shown it (#2183)
 }
 ```
+
+`errorCode` (mostly from `resolveErrorCode` in `core/errors.ts`; a missing token and bad arguments set theirs directly) is one of `AUTH_REQUIRED` (no token, or HTTP 401), `FORBIDDEN` (HTTP 403 with a valid login, such as a locked thread: signing in again does not help), `RATE_LIMITED`, `VALIDATION`, `CONFIGURATION`, `NETWORK`, `NOT_FOUND`, `STATE_CORRUPTED`, `CONCURRENCY` or `UNKNOWN`.
 
 Debug and warning output goes to stderr via the logger, so it never contaminates the JSON contract on stdout.
 
@@ -121,7 +126,7 @@ Debug and warning output goes to stderr via the logger, so it never contaminates
 | `track` | `track.ts` | Inspect a PR: read-only metadata lookup (despite the name, nothing is tracked or persisted; `untrack` removed in v4 / #1133) |
 | `status` | `status.ts` | Show contribution stats from local state |
 | `config` | `config.ts` | Read/write user configuration |
-| `init` | `init.ts` | Initialize with GitHub username and import open PRs |
+| `init` | `init.ts` | Save the GitHub username; nothing is imported, `daily` fetches open PRs fresh |
 | `setup` / `checkSetup` | `setup.ts` | First-run setup and setup verification |
 | `vet` | `vet.ts` | Vet a single issue for claimability |
 | `verify-issue` | `verify-issue.ts` | Deterministic issue state + linked-PR claim verification via GraphQL (#1353, #1354) |

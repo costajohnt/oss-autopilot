@@ -79,8 +79,9 @@ describe('runAttestationPRs', () => {
     // The user's own repo is never read.
     expect(mockProbePath).not.toHaveBeenCalledWith(expect.anything(), 'octo', 'mine', expect.anything());
     // A rule in CONTRIBUTING saves the template and README reads.
-    expect(mockExtraDocs).not.toHaveBeenCalledWith('acme/ui');
-    expect(mockExtraDocs).toHaveBeenCalledWith('acme/silent');
+    expect(mockExtraDocs).toHaveBeenCalledTimes(1);
+    // The CONTRIBUTING text goes along: it may link to the AI policy.
+    expect(mockExtraDocs).toHaveBeenCalledWith('acme/silent', SILENT);
   });
 
   it('leaves out repos of untracked orgs, like daily does', async () => {
@@ -106,7 +107,7 @@ describe('runAttestationPRs', () => {
 
     const paths = mockProbePath.mock.calls.map((call) => call[3] as string);
     expect(paths).toEqual(['CONTRIBUTING.md', '.github/CONTRIBUTING.md', 'docs/CONTRIBUTING.md']);
-    expect(mockExtraDocs).toHaveBeenCalledWith('acme/ui');
+    expect(mockExtraDocs).toHaveBeenCalledWith('acme/ui', undefined);
     expect(result.repos[0].source).toContain('.github/pull_request_template.md: ');
   });
 
