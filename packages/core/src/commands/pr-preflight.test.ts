@@ -891,6 +891,40 @@ function commitWithMessage(message: string): void {
   git(ctx.clone, [...IDENTITY, 'commit', '-q', '-m', message]);
 }
 
+describe('runPrPreflight: issues a commit message closes (#2226)', () => {
+  const competing = (data: Awaited<ReturnType<typeof runPrPreflight>>) =>
+    data.checks.find((c) => c.id === 'competing-work');
+
+  it('warns for a new PR when only a commit names the issue', async () => {
+    const bodyFile = stageBody('The parser now returns an empty list for blank input.');
+    commitWithMessage('fix: handle empty input\n\nFixes #34');
+
+    const data = await runPrPreflight({ bodyFile, dir: ctx.clone, fetch: false, local: true });
+
+    expect(competing(data)).toMatchObject({
+      status: 'warn',
+      details: { uncheckedIssues: ['https://github.com/up/proj/issues/34'], states: ['other-issues'] },
+    });
+    fs.rmSync(path.join(os.homedir(), '.oss-autopilot'), { recursive: true, force: true });
+  });
+
+  it('lists a commit issue beside the checked one, and the checked one never', async () => {
+    commitWithMessage('fix: handle empty input\n\nFixes #7, fixes #34');
+
+    const data = await runPrPreflight({ issue: '7', dir: ctx.clone, fetch: false, local: true });
+
+    expect(competing(data)?.details?.uncheckedIssues).toEqual(['https://github.com/up/proj/issues/34']);
+  });
+
+  it('says nothing when the run is not about a new PR', async () => {
+    commitWithMessage('fix: handle empty input\n\nFixes #34');
+
+    const data = await runPrPreflight({ dir: ctx.clone, fetch: false, local: true });
+
+    expect(competing(data)?.status).toBe('skipped');
+  });
+});
+
 describe('runPrPreflight: commit rules (#2013)', () => {
   it('warns on an unreviewed rule and quotes the offending subject inside the fence, in --local mode', async () => {
     withRules(['conventional-commits', 'no-closing-keyword-in-commit'], false);

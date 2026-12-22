@@ -388,9 +388,8 @@ function repoRoot(dir: string): string {
   return root;
 }
 
-/** URLs of the issues the staged body closes, once each; a bare `#N` is in `repo`, the PR's target. */
-function closedIssueUrls(body: string | null, repo: string | null): string[] {
-  const refs = findClosingRefs(body ?? '', { markdown: true });
+/** URLs of the issues these closing references name, once each; a bare `#N` is in `repo`, the PR's target. */
+function closedIssueUrls(refs: ReturnType<typeof findClosingRefs>, repo: string | null): string[] {
   const byKey = new Map<string, string>();
   for (const ref of refs) {
     const url = `https://github.com/${ref.repo ?? repo ?? ''}/issues/${ref.number}`;
@@ -409,7 +408,7 @@ function resolveTarget(remotes: GitRemote[], issue: string | undefined, staged: 
   const remote = pickRemote(remotes, fromIssue);
   const remoteRepo = repoName(remote);
   const repo = fromIssue ?? remoteRepo;
-  const closed = closedIssueUrls(staged.prBody, repo);
+  const closed = closedIssueUrls(findClosingRefs(staged.prBody ?? '', { markdown: true }), repo);
   const inRepo = `https://github.com/${repo ?? ''}/`.toLowerCase();
   const fromBody = issue === undefined ? closed.find((url) => url.toLowerCase().startsWith(inRepo)) : undefined;
   const issueUrl = fromBody ?? issueUrlFor(issue, repo);
@@ -423,6 +422,18 @@ function resolveTarget(remotes: GitRemote[], issue: string | undefined, staged: 
     uncheckedIssues: closed.filter((url) => issueRefKey(url) !== checkedKey),
     isNewPr: issue !== undefined || staged.prTitle !== null || staged.prBody !== null,
   };
+}
+
+/**
+ * `target.uncheckedIssues` plus the issues only a commit message closes: GitHub closes those too once the commit
+ * reaches the default branch (#2226). Only for a new PR: on an update they are what the open PR is about.
+ */
+function withCommitIssues(target: TargetFacts, branchCommits: string[] | null): string[] {
+  if (!target.isNewPr || branchCommits === null) return target.uncheckedIssues;
+  const known = new Set([target.issueUrl, ...target.uncheckedIssues].map((url) => url && issueRefKey(url)));
+  const refs = branchCommits.flatMap((message) => findClosingRefs(message));
+  const fromCommits = closedIssueUrls(refs, target.repo).filter((url) => !known.has(issueRefKey(url)));
+  return [...target.uncheckedIssues, ...fromCommits];
 }
 
 type HeadFacts = Pick<PreflightFacts, 'branch' | 'dirtyCount' | 'login' | 'pushRemote'>;
@@ -513,11 +524,13 @@ export async function runPreflightOnText(options: PreflightRunOptions, staged: S
   assertPlainBranch(network.github?.defaultBranch, `The default branch of ${target.repo ?? 'the repository'}`);
   assertPlainBranch(localDefault, 'The default branch the clone records');
   const base = options.base ?? network.github?.defaultBranch ?? localDefault;
+  const drift = gatherDriftFacts(dir, target.remote, base, options.fetch ? 'fetch' : 'no-fetch');
   const facts: PreflightFacts = {
     ...target,
     ...network,
     ...gatherHeadFacts(dir, remotes, login),
-    ...gatherDriftFacts(dir, target.remote, base, options.fetch ? 'fetch' : 'no-fetch'),
+    ...drift,
+    uncheckedIssues: withCommitIssues(target, drift.branchCommits),
     base,
     localDefault,
     ...policy,
