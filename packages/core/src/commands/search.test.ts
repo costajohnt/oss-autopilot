@@ -1052,6 +1052,7 @@ describe('parseSearchStrategies (#1244 selector)', () => {
 
   it('throws with a helpful message on an unknown strategy', () => {
     expect(() => parseSearchStrategies('bogus')).toThrow(/Unknown search strategy "bogus"/);
+    expect(() => parseSearchStrategies('bogus')).toThrow(expect.objectContaining({ name: 'ValidationError' }));
     expect(() => parseSearchStrategies('broad,nope')).toThrow(
       /Valid strategies: merged, orgs, starred, broad, maintained, all/,
     );
