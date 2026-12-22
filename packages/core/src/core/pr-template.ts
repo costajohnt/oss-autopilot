@@ -13,8 +13,7 @@
 
 import type { Octokit } from '@octokit/rest';
 import { debug, warn } from './logger.js';
-import { errorMessage, getHttpStatusCode, isRateLimitOrAuthError } from './errors.js';
-import { isGraphqlRateLimited } from './pr-graphql.js';
+import { errorMessage, getHttpStatusCode, isGraphqlRateLimited, isRateLimitOrAuthError } from './errors.js';
 
 const MODULE = 'pr-template';
 

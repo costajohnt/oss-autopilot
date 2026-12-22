@@ -31,10 +31,10 @@
  */
 
 import type { Octokit } from '@octokit/rest';
-import { describeError, getHttpStatusCode, isRateLimitOrAuthError } from './errors.js';
+import { describeError, getHttpStatusCode, isGraphqlRateLimited, isRateLimitOrAuthError } from './errors.js';
 import { isGraphqlNotFound } from './issue-verification.js';
 import { warn } from './logger.js';
-import { chunk, isGraphqlRateLimited } from './pr-graphql.js';
+import { chunk } from './pr-graphql.js';
 
 const MODULE = 'fork-prune';
 

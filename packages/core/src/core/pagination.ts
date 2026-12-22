@@ -1,4 +1,4 @@
-import { isRateLimitOrAuthError } from './errors.js';
+import { describeError, isRateLimitOrAuthError } from './errors.js';
 
 /** Maximum pages to fetch to prevent runaway pagination */
 const MAX_PAGES = 10;
@@ -76,7 +76,11 @@ export interface SearchPagesResult<T> {
   totalCount: number;
   /** Pages read successfully. */
   pagesRead: number;
-  /** GitHub flagged a page `incomplete_results` (the search timed out server-side and returned what it had). */
+  /**
+   * GitHub returned part of a page: it flagged `incomplete_results` (the
+   * search timed out server-side), or sent an empty page where the total says
+   * there are results (#2137).
+   */
   incomplete: boolean;
   /** The page after the first whose request failed, with the error; the pages before it were kept. */
   failure?: { page: number; error: unknown };
@@ -122,16 +126,17 @@ async function readSearchPage<T>(
  * @param fetchPage Function that fetches a single page given a page number
  * @param maxPages Maximum pages to fetch (default {@link SEARCH_MAX_PAGES})
  * @param perPage Items per page (default 100)
+ * @param maxResults Stop after the first page when the query matches more than this (default: no limit)
  * @throws Any error from page 1, and a rate-limit or auth error from any page, unchanged
  */
 export async function searchAllPages<T extends { html_url: string }>(
   fetchPage: (page: number) => Promise<{ data: SearchPage<T> }>,
   maxPages = SEARCH_MAX_PAGES,
   perPage = 100,
+  maxResults = Infinity,
 ): Promise<SearchPagesResult<T>> {
   const seen = new Set<string>();
   const result: SearchPagesResult<T> = { items: [], totalCount: 0, pagesRead: 0, incomplete: false, truncated: false };
-  let fetched = 0;
   for (let page = 1, hasMore = true; hasMore && page <= maxPages; page++) {
     const outcome = await readSearchPage(fetchPage, page);
     if ('error' in outcome) {
@@ -141,15 +146,23 @@ export async function searchAllPages<T extends { html_url: string }>(
     const { data } = outcome;
     result.pagesRead = page;
     result.totalCount = data.total_count;
-    if (data.incomplete_results) result.incomplete = true;
+    const isUnexpectedlyEmpty = data.items.length === 0 && (page - 1) * perPage < data.total_count;
+    if (data.incomplete_results || isUnexpectedlyEmpty) result.incomplete = true;
     for (const item of data.items) {
       if (seen.has(item.html_url)) continue;
       seen.add(item.html_url);
       result.items.push(item);
     }
-    fetched += data.items.length;
-    hasMore = data.items.length >= perPage && fetched < result.totalCount;
+    // Counted in pages, not items: a page can come back short while later pages still hold results.
+    hasMore = data.items.length > 0 && page * perPage < result.totalCount && result.totalCount <= maxResults;
   }
   result.truncated = result.failure !== undefined || result.incomplete || result.items.length < result.totalCount;
   return result;
+}
+
+/** Why a truncated {@link searchAllPages} result is not the whole result, as a clause for a warning. */
+export function describePartialSearch(search: SearchPagesResult<unknown>): string {
+  if (search.failure) return `page ${search.failure.page} failed (${describeError(search.failure.error)})`;
+  if (search.incomplete) return 'GitHub returned incomplete results';
+  return `read ${search.items.length} of ${search.totalCount} result(s)`;
 }

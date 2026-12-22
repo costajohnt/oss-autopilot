@@ -226,6 +226,19 @@ describe('runRepoVet history score (#1465)', () => {
   });
 });
 
+const times = <T>(n: number, make: () => T): T[] => Array.from({ length: n }, make);
+
+/** Vet a repo whose PR list, newest first, is `prs`; served 100 per page like GitHub. */
+async function vetWithPRs(prs: unknown[]) {
+  const octokit = buildOctokit(vi.fn().mockRejectedValue(NOT_FOUND));
+  const list = vi.mocked(octokit.pulls.list);
+  list.mockImplementation((async ({ page = 1 }: { page?: number }) => ({
+    data: prs.slice((page - 1) * 100, page * 100),
+  })) as never);
+  mockGetOctokit.mockReturnValue(octokit);
+  return { result: RepoVetOutputSchema.parse(await runRepoVet({ repo: 'owner/repo' })), list };
+}
+
 // The shared stub returns empty PR and commit lists, so every number above is
 // the empty-input value. This feeds lists that straddle the 30/90-day windows.
 describe('runRepoVet health numbers from non-empty history', () => {
@@ -244,6 +257,59 @@ describe('runRepoVet health numbers from non-empty history', () => {
     vi.useRealTimers();
   });
 
+  const PERSON = { login: 'dev', type: 'User' };
+  const openPR = (age: number) => ({ created_at: daysAgo(age), merged_at: null, state: 'open', user: PERSON });
+  const closedPR = (age: number) => ({ ...openPR(age), state: 'closed' });
+  const mergedPR = (age: number, days: number, user = PERSON) => ({
+    ...closedPR(age),
+    merged_at: daysAgo(age - days),
+    user,
+  });
+
+  it('counts the PRs still waiting: 9 merged, 1 closed and 200 open is about 4% (#2168)', async () => {
+    const { result, list } = await vetWithPRs([
+      ...times(200, () => openPR(20)),
+      ...times(9, () => mergedPR(40, 1)),
+      closedPR(41),
+      ...times(50, () => mergedPR(100, 1)),
+    ]);
+
+    expect(result.mergeRate).toMatchObject({ merged: 9, opened: 210, incomplete: false });
+    expect(result.mergeRate.percent).toBeCloseTo(4.29, 1);
+    expect(result.prMergeTime.sampleSize).toBe(9);
+    expect(list).toHaveBeenCalledTimes(3);
+    expect(list.mock.calls[0][0]).toMatchObject({ state: 'all', sort: 'created', direction: 'desc' });
+  });
+
+  it('gives a repo that ignores every PR a merge rate of 0, not an unknown one (#2168)', async () => {
+    const { result } = await vetWithPRs(times(5, () => openPR(45)));
+    expect(result.mergeRate).toMatchObject({ merged: 0, opened: 5, percent: 0 });
+    expect(result.rubricVerdict).toBe('avoid');
+  });
+
+  it("leaves out bots' PRs, by account type or by name (#2168)", async () => {
+    const bot = { login: 'renovate-runner', type: 'Bot' };
+    const { result } = await vetWithPRs([
+      ...times(40, () => mergedPR(10, 0, bot)),
+      ...times(10, () => mergedPR(10, 0, { login: 'dependabot[bot]', type: 'User' })),
+      mergedPR(10, 6),
+      openPR(10),
+    ]);
+    expect(result.mergeRate).toMatchObject({ merged: 1, opened: 2, percent: 50 });
+    expect(result.prMergeTime).toMatchObject({ sampleSize: 1, avgDays: 6 });
+  });
+
+  it('says so when a busy repo has more PRs than it reads (#2168)', async () => {
+    const { result, list } = await vetWithPRs([
+      ...times(999, () => mergedPR(3, 1)),
+      openPR(4),
+      ...times(500, () => mergedPR(5, 1)),
+    ]);
+    expect(list).toHaveBeenCalledTimes(10);
+    expect(result.mergeRate).toMatchObject({ merged: 999, opened: 1000, incomplete: true, coveredSince: daysAgo(4) });
+    expect(mockWarn).toHaveBeenCalledWith('repo-vet', expect.stringMatching(/cut short at 1000 PRs/));
+  });
+
   it('counts merges, opens, commits, and contributors inside their windows only', async () => {
     const octokit = buildOctokit(vi.fn().mockRejectedValue(NOT_FOUND)) as unknown as {
       pulls: { list: ReturnType<typeof vi.fn> };
@@ -251,15 +317,14 @@ describe('runRepoVet health numbers from non-empty history', () => {
     };
     octokit.pulls.list.mockResolvedValue({
       data: [
-        // Opened and merged inside the 90-day window: 2 and 4 days to merge.
-        { created_at: daysAgo(10), merged_at: daysAgo(8), updated_at: daysAgo(8) },
-        { created_at: daysAgo(30), merged_at: daysAgo(26), updated_at: daysAgo(26) },
-        // Opened before the window, merged inside it: counts as merged only.
-        { created_at: daysAgo(120), merged_at: daysAgo(60), updated_at: daysAgo(60) },
-        // Opened and merged before the window: ignored.
-        { created_at: daysAgo(200), merged_at: daysAgo(100), updated_at: daysAgo(100) },
         // Opened inside the window, closed unmerged.
-        { created_at: daysAgo(5), merged_at: null, updated_at: daysAgo(4) },
+        closedPR(5),
+        // Opened and merged inside the 90-day window: 2 and 4 days to merge.
+        mergedPR(10, 2),
+        mergedPR(30, 4),
+        // Opened before the window: ignored, whenever they merged.
+        mergedPR(120, 60),
+        mergedPR(200, 100),
       ],
     });
     octokit.repos.listCommits.mockResolvedValue({
@@ -268,6 +333,7 @@ describe('runRepoVet health numbers from non-empty history', () => {
         { commit: { author: { date: daysAgo(20) } }, author: { login: 'bob' } },
         { commit: { author: { date: daysAgo(10) } }, author: null },
         { commit: { author: { date: daysAgo(45) } }, author: { login: 'alice' } },
+        { commit: { author: { date: daysAgo(12) } }, author: { login: 'release-app', type: 'Bot' } },
         { commit: { author: { date: daysAgo(100) } }, author: { login: 'carol' } },
         { commit: { author: null }, author: { login: 'dave' } },
       ],
@@ -276,16 +342,17 @@ describe('runRepoVet health numbers from non-empty history', () => {
 
     const result = await runRepoVet({ repo: 'owner/repo' });
 
-    expect(result.mergeRate).toMatchObject({ merged: 3, opened: 3, percent: 100 });
-    expect(result.prMergeTime).toMatchObject({ sampleSize: 3, medianDays: 4, avgDays: 22 });
+    expect(result.mergeRate).toMatchObject({ merged: 2, opened: 3 });
+    expect(result.prMergeTime).toMatchObject({ sampleSize: 2, medianDays: 3, avgDays: 3 });
     expect(result.maintainerActivity.contributorsLast90d).toBe(2);
     expect(result.maintainerActivity.lastCommitISO).toBe(daysAgo(1));
     // commitsLast30Days only reaches the output through the rubric score.
-    // 3 commits in 30 days (1, 10, 20 days old) gives activity 3/30; with
-    // merge rate 1.0, PR speed 0 (22-day average), no guidelines, and half
-    // stability (no release): (0.1*0.25 + 0.2 + 0.5*0.05) / 0.85 = 2.9.
-    // 2 or 4 commits would give 2.8 or 3.0.
-    expect(result.rubricScore).toBe(2.9);
+    // 4 commits in 30 days (1, 10, 12, 20 days old; a bot's counts as
+    // activity) gives 4/30; with merge rate 2/3, PR speed 11/14 (3-day
+    // average), no guidelines, and half stability (no release):
+    // (0.1333*0.25 + 0.7857*0.25 + 0.6667*0.2 + 0.5*0.05) / 0.85 = 4.6.
+    // 3 or 5 commits would give 4.5 or 4.7.
+    expect(result.rubricScore).toBe(4.6);
   });
 });
 

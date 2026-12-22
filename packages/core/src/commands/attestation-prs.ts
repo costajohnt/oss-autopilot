@@ -18,8 +18,8 @@
 import { getOctokit, getStateManager, requireGitHubToken, splitRepo, errorMessage, warn } from '../core/index.js';
 import { findHumanAttestationPolicy } from '../core/anti-llm-policy.js';
 import { DEFAULT_CONCURRENCY, runWorkerPool } from '../core/concurrency.js';
-import { ConfigurationError, describeError, isRateLimitOrAuthError } from '../core/errors.js';
-import { searchAllPages } from '../core/pagination.js';
+import { ConfigurationError, isRateLimitOrAuthError } from '../core/errors.js';
+import { describePartialSearch, searchAllPages } from '../core/pagination.js';
 import { quote, type PolicyDoc } from '../core/repo-policy.js';
 import { wrapUntrustedContent } from '../core/untrusted-content.js';
 import { isOwnRepo, isUntrackedOrg, parseGitHubUrl } from '../core/urls.js';
@@ -94,10 +94,7 @@ async function openPRsByRepo(octokit: Octokit, username: string, untrackedOrgs?:
     byRepo.set(repo, [...prs, { title, number: parsed.number, url: item.html_url }]);
   }
   if (!search.truncated) return { repoNames, byRepo };
-  let cause = `read ${search.items.length} of ${search.totalCount} result(s)`;
-  if (search.incomplete) cause = 'GitHub flagged the results incomplete';
-  if (search.failure) cause = `page ${search.failure.page} failed (${describeError(search.failure.error)})`;
-  const warning = `Search for your open PRs is partial: ${cause}. Some open PRs may be missing.`;
+  const warning = `Search for your open PRs is partial: ${describePartialSearch(search)}. Some open PRs may be missing.`;
   return { repoNames, byRepo, warning };
 }
 

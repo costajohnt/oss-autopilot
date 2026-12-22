@@ -15,7 +15,8 @@ import { getOctokit, requireGitHubToken } from '../core/index.js';
 import { ValidationError, errorMessage, isRateLimitOrAuthError } from '../core/errors.js';
 import { warn } from '../core/logger.js';
 import { validateUrl, PR_URL_PATTERN, validateGitHubUrl } from './validation.js';
-import { parseGitHubUrl } from '../core/urls.js';
+import { isBotAuthor } from '../core/comment-utils.js';
+import { findClosingRefs, parseGitHubUrl, prBodyText } from '../core/urls.js';
 import {
   computeComplianceScore,
   type RepoContext,
@@ -52,10 +53,52 @@ async function detectTestInfrastructure(
   }
 }
 
+/** How many of the repo's latest closed PRs to read titles from. */
+const TITLE_SAMPLE_SIZE = 50;
+
 /**
- * Parse every issue/PR reference out of the PR body into a flat list of
- * `{ owner, repo, number }` triples (#1246 Improvement B). Handles the
- * three forms that PR bodies use in practice:
+ * Titles of the repo's recently merged PRs, without bots and the PR under
+ * review: the style its title is scored against (#2195). Undefined when they
+ * could not be read; the conventional-title rule then applies as before.
+ */
+async function fetchRecentTitles(
+  octokit: ReturnType<typeof getOctokit>,
+  owner: string,
+  repo: string,
+  prNumber: number,
+): Promise<string[] | undefined> {
+  try {
+    const { data } = await octokit.pulls.list({
+      owner,
+      repo,
+      state: 'closed',
+      sort: 'updated',
+      direction: 'desc',
+      per_page: TITLE_SAMPLE_SIZE,
+    });
+    return data
+      .filter((pr) => pr.merged_at && pr.number !== prNumber && !isBotAuthor(pr.user?.login ?? '', pr.user?.type))
+      .map((pr) => pr.title);
+  } catch (err) {
+    if (isRateLimitOrAuthError(err)) throw err;
+    warn(MODULE, `recent-title sample for ${owner}/${repo} failed: ${errorMessage(err)}`);
+    return undefined;
+  }
+}
+
+/** One reference in a PR body; `mentionOnly` when no closing keyword claims it. */
+interface BodyReference {
+  owner: string;
+  repo: string;
+  number: number;
+  mentionOnly: boolean;
+}
+
+/**
+ * Parse every issue/PR reference out of the PR body into a flat list
+ * (#1246 Improvement B). Reads only the text GitHub acts on, so an example in
+ * a template comment is not a reference (#2167). Handles the three forms that
+ * PR bodies use in practice:
  *   - Bare same-repo: `#42` (with closing keyword or referencing keyword)
  *   - Cross-repo shorthand: `owner/repo#42`
  *   - Direct URL: `https://github.com/owner/repo/issues/42`
@@ -63,31 +106,35 @@ async function detectTestInfrastructure(
  * Deduplicates by `(owner, repo, number)` so a body that mentions the
  * same issue twice (`Closes #42 — see #42`) results in one API call.
  */
-function parseLinkedIssueReferences(
-  body: string,
-  defaultOwner: string,
-  defaultRepo: string,
-): Array<{ owner: string; repo: string; number: number }> {
-  const out = new Map<string, { owner: string; repo: string; number: number }>();
-  const push = (owner: string, repo: string, number: number) => {
-    const key = `${owner}/${repo}#${number}`;
-    if (!out.has(key)) out.set(key, { owner, repo, number });
+function parseLinkedIssueReferences(body: string, defaultOwner: string, defaultRepo: string): BodyReference[] {
+  const text = prBodyText(body);
+  const out = new Map<string, BodyReference>();
+  const push = (owner: string, repo: string, number: number, isMention = true) => {
+    const key = `${owner}/${repo}#${number}`.toLowerCase();
+    if (!out.has(key)) out.set(key, { owner, repo, number, mentionOnly: isMention });
   };
 
-  // Bare `#42` only counts when accompanied by a closing or referencing
-  // verb — random hashtags shouldn't trigger an API call.
-  const BARE_REF = /\b(?:close[sd]?|fix(?:e[sd])?|resolve[sd]?|relates?\s+to|refs?|references?|see)\s+#(\d+)/gi;
-  for (const match of body.matchAll(BARE_REF)) {
+  // Closing references first, so a later mention of the same issue changes nothing.
+  const closingRefs = findClosingRefs(body, { markdown: true });
+  for (const ref of closingRefs) {
+    const [owner, repo] = ref.repo?.split('/', 2) ?? [defaultOwner, defaultRepo];
+    push(owner, repo, ref.number, false);
+  }
+
+  // Bare `#42` only counts when accompanied by a referencing verb — random
+  // hashtags shouldn't trigger an API call.
+  const BARE_REF = /\b(?:relates?\s+to|refs?|references?|see)\s+#(\d+)/gi;
+  for (const match of text.matchAll(BARE_REF)) {
     push(defaultOwner, defaultRepo, Number.parseInt(match[1], 10));
   }
 
   const CROSS_REPO = /\b([\w.-]+)\/([\w.-]+)#(\d+)/g;
-  for (const match of body.matchAll(CROSS_REPO)) {
+  for (const match of text.matchAll(CROSS_REPO)) {
     push(match[1], match[2], Number.parseInt(match[3], 10));
   }
 
   const ISSUE_OR_PR_URL = /https?:\/\/github\.com\/([^/\s]+)\/([^/\s]+)\/(?:issues|pull)\/(\d+)/gi;
-  for (const match of body.matchAll(ISSUE_OR_PR_URL)) {
+  for (const match of text.matchAll(ISSUE_OR_PR_URL)) {
     push(match[1], match[2], Number.parseInt(match[3], 10));
   }
 
@@ -104,31 +151,31 @@ function parseLinkedIssueReferences(
 async function verifyLinkedIssues(
   octokit: ReturnType<typeof getOctokit>,
   prRepo: { owner: string; repo: string },
-  refs: Array<{ owner: string; repo: string; number: number }>,
+  refs: BodyReference[],
   now: Date = new Date(),
 ): Promise<LinkedIssueInfo[]> {
   return Promise.all(
-    refs.map(async ({ owner, repo, number }) => {
+    refs.map(async ({ owner, repo, number, mentionOnly }) => {
       const crossRepo = owner !== prRepo.owner || repo !== prRepo.repo;
-      const fullRepo = `${owner}/${repo}`;
+      const linked = { repo: `${owner}/${repo}`, number, crossRepo, mentionOnly };
       try {
         const { data } = await octokit.issues.get({ owner, repo, issue_number: number });
         if (data.state === 'open') {
-          return { number, repo: fullRepo, crossRepo, state: 'open' as const };
+          return { ...linked, state: 'open' as const };
         }
         const closedAt = data.closed_at ? new Date(data.closed_at) : null;
         const closedDaysAgo = closedAt ? Math.floor((now.getTime() - closedAt.getTime()) / 86_400_000) : undefined;
-        return { number, repo: fullRepo, crossRepo, state: 'closed' as const, closedDaysAgo };
+        return { ...linked, state: 'closed' as const, closedDaysAgo };
       } catch (err) {
         const status = (err as { status?: number }).status;
         if (status === 404) {
-          return { number, repo: fullRepo, crossRepo, state: 'not_found' as const };
+          return { ...linked, state: 'not_found' as const };
         }
         // Rate limit, 5xx, network — distinct from "not found" so the
         // score function treats it neutrally. Mapping a 429 on a valid
         // open issue to `not_found` would falsely fail the
         // issue-reference check on a perfectly good PR.
-        return { number, repo: fullRepo, crossRepo, state: 'unverifiable' as const };
+        return { ...linked, state: 'unverifiable' as const };
       }
     }),
   );
@@ -154,10 +201,11 @@ export async function runComplianceScore(options: { prUrl: string }): Promise<Co
 
   // Fetch the PR + its files in parallel; the file list drives the
   // tests check and the focused-changes check.
-  const [{ data: pr }, filesResponse, hasTestInfrastructure] = await Promise.all([
+  const [{ data: pr }, filesResponse, hasTestInfrastructure, recentTitles] = await Promise.all([
     octokit.pulls.get({ owner, repo, pull_number: number }),
     octokit.pulls.listFiles({ owner, repo, pull_number: number, per_page: 100 }),
     detectTestInfrastructure(octokit, owner, repo),
+    fetchRecentTitles(octokit, owner, repo, number),
   ]);
 
   const meta: PRMetadata = {
@@ -179,6 +227,7 @@ export async function runComplianceScore(options: { prUrl: string }): Promise<Co
   const repoContext: RepoContext = {
     hasTestInfrastructure,
     linkedIssues,
+    recentTitles,
   };
 
   const result = computeComplianceScore(meta, repoContext);

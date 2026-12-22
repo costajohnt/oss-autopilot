@@ -16,11 +16,6 @@ vi.mock('../core/index.js', async () => {
 import { runRepoCap } from './repo-cap.js';
 
 describe('runRepoCap', () => {
-  it('refuses a count GitHub marks incomplete instead of reading it as below the cap', async () => {
-    mockSearch.mockResolvedValueOnce({ data: { total_count: 0, incomplete_results: true } });
-    await expect(runRepoCap({ repo: 'owner/repo' })).rejects.toThrow(/incomplete count/);
-  });
-
   beforeEach(() => {
     vi.clearAllMocks();
     mockGetState.mockReturnValue({
@@ -38,6 +33,12 @@ describe('runRepoCap', () => {
 
     expect(mockSearch).toHaveBeenCalledWith({ q: 'is:pr is:open author:octo repo:owner/repo', per_page: 1 });
     expect(result).toMatchObject({ openPRCount: 1, countSource: 'github', cold: true, cap: 1, atCap: true });
+  });
+
+  it('rejects a count from an incomplete search instead of reporting room (#2137)', async () => {
+    mockSearch.mockResolvedValue({ data: { total_count: 0, incomplete_results: true } });
+
+    await expect(runRepoCap({ repo: 'owner/repo' })).rejects.toThrow(/incomplete results/);
   });
 
   it('rejects a malformed repo before calling GitHub', async () => {

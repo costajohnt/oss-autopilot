@@ -19,6 +19,13 @@ export interface CommitDates {
   reviewedParentSha?: string | null;
 }
 
+/** One commit on a PR branch, as either transport lists it (#2135). */
+export interface BranchCommit extends CommitDates {
+  sha?: string;
+  /** More than one parent: "Update branch" or a merge of the base, which carries no new work. */
+  isMerge: boolean;
+}
+
 /**
  * Whether the author also committed it: their own amend or rebase. Matched on
  * GitHub login, or on the Git email when the author email is linked to no

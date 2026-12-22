@@ -49,10 +49,18 @@ describe('closing keywords across consumers (#2048)', () => {
     ['Closes http://github.com/o/r/issues/12', 'https://github.com/o/r/issues/12', 'pass', true],
     ['Fixes https://github.com/o/r/pull/12', undefined, 'fail', false],
     ['resolves #1, #2', 'https://github.com/owner/repo/issues/1', 'pass', true],
-    ['Fixed in #12', undefined, 'fail', false],
-    ['prefixes #12', undefined, 'fail', false],
+    // A Markdown link around the ref (#2195); the issue it points at wins.
+    ['Closes [#12](https://github.com/o/r/issues/12)', 'https://github.com/o/r/issues/12', 'pass', true],
+    ['Closes: [#12](https://tracker.example/12)', OWN, 'pass', true],
+    ['Closes [other/lib#12](/x)', 'https://github.com/other/lib/issues/12', 'pass', true],
+    ['Closes [https://github.com/o/r/issues/12](https://x.example)', 'https://github.com/o/r/issues/12', 'pass', true],
+    ['Closes [the bug](https://example.com/12)', undefined, 'fail', false],
+    // A bare #N is a reference, not a closing one (#2195).
+    ['Fixes [#12] later', undefined, 'warn', false],
+    ['Fixed in #12', undefined, 'warn', false],
+    ['prefixes #12', undefined, 'warn', false],
     ['fixes #12abc', undefined, 'fail', false],
-    ['Fixes (#12)', undefined, 'fail', false],
+    ['Fixes (#12)', undefined, 'warn', false],
     ['Fixes\n#12', OWN, 'pass', true],
     ['See #12', undefined, 'warn', false],
     ['Use `Fixes #12` to link', undefined, 'fail', true],
@@ -159,6 +167,11 @@ describe('findClosingRefs (#2048)', () => {
     expect(performance.now() - start).toBeLessThan(500);
   });
 
+  it('reads a CRLF body like an LF one (#2167)', () => {
+    const body = 'Summary\r\n\r\n<!-- e.g.\r\nFixes #1 -->\r\nFixes\r\n#2\r\n';
+    expect(findClosingRefs(body, { markdown: true })).toEqual([{ repo: null, number: 2 }]);
+  });
+
   it('reads only the first 65,536 characters of Markdown', () => {
     const text = `${'x'.repeat(65_536)} Fixes #1`;
     expect(findClosingRefs(text)).toHaveLength(1);
@@ -167,22 +180,36 @@ describe('findClosingRefs (#2048)', () => {
 });
 
 describe('stripNonProse (#2048)', () => {
-  // The regex it replaces, kept here as the oracle.
-  const NON_PROSE_RE = /<!--[\s\S]*?-->|```[\s\S]*?```|(`+)[^`]*\1/g;
-  const PIECES = ['<!--', '-->', '`', '``', '```', '-', '<', '!', 'a', ' ', '\n'];
+  // The same rule as a regex, kept here as the oracle (#2167). Inline code and
+  // a comment that opens mid-line stop at a blank line, a list item or a
+  // heading; a fence opens and closes on lines of its own; line breaks survive.
+  const SAME_BLOCK = String.raw`(?!\n[ \t]*(?:\n|(?:[-*+]|\d+[.)]|#{1,6})[ \t]))`;
+  const NON_PROSE_RE = new RegExp(
+    [
+      String.raw`(?<=^[ \t>]*)<!--[\s\S]*?-->`,
+      String.raw`<!--(?:${SAME_BLOCK}[\s\S])*?-->`,
+      '(?<=^[ \\t>]*(?:(?:[-*+]|\\d+[.)])[ \\t]+)*)(`{3,})[^`\\n]*\\n(?:[\\s\\S]*?\\n)??[ \\t>]*\\1`*[ \\t]*$',
+      `(\`+)(?:${SAME_BLOCK}[^\`])*\\2`,
+    ].join('|'),
+    'gm',
+  );
+  const PIECES = ['<!--', '-->', '`', '``', '```', '````', '-', '<', '!', 'a', ' ', '\n', '\n- ', '\n\n', '\n```\n'];
 
   it('blanks out exactly what the regex matched', () => {
     let seed = 2048;
     const next = () => (seed = (seed * 1_103_515_245 + 12_345) % 2_147_483_648);
     for (let n = 0; n < 3000; n++) {
       const text = Array.from({ length: next() % 24 }, () => PIECES[next() % PIECES.length]).join('');
-      expect(stripNonProse(text), JSON.stringify(text)).toBe(text.replaceAll(NON_PROSE_RE, ' '));
+      const blanked = text.replaceAll(NON_PROSE_RE, (match) => ` ${match.replaceAll(/[^\n]/g, '')}`);
+      expect(stripNonProse(text), JSON.stringify(text)).toBe(blanked);
     }
   });
 
   it.each([
     ['unclosed comment openers', '<!-- x '.repeat(9000)],
     ['unclosed fences', '``` x '.repeat(10_000)],
+    ['fence lines with no closer', '```a\n'.repeat(13_000)],
+    ['mid-line comments broken before their close', `${'x <!-- '.repeat(9000)}\n\n-->`],
     ['backtick runs with no closer', '`` x ` '.repeat(9000)],
   ])('stays linear on %s', (_name, text) => {
     const start = performance.now();

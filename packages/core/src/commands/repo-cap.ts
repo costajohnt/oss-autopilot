@@ -17,11 +17,14 @@ export async function runRepoCap(options: { repo: string }): Promise<RepoCapStat
   if (!username) {
     throw new ConfigurationError('githubUsername is not configured; run setup first.');
   }
+  // eslint-disable-next-line no-restricted-syntax -- reads only total_count, and checks incomplete_results itself
   const { data } = await getOctokit(requireGitHubToken()).search.issuesAndPullRequests({
     q: `is:pr is:open author:${username} repo:${repo}`,
     per_page: 1,
   });
-  // A search GitHub cut short undercounts, which would read as below the cap.
-  if (data.incomplete_results) throw new Error('GitHub returned an incomplete count of your open PRs; try again');
+  // A search that timed out can report fewer PRs than are open: no answer beats "under the cap" (#2137).
+  if (data.incomplete_results) {
+    throw new Error(`GitHub returned incomplete results for the open-PR count on ${repo}; try again.`);
+  }
   return getRepoCapStatus(state, repo, { openPRCount: data.total_count });
 }
