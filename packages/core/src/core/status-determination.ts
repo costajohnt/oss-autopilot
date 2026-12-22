@@ -11,30 +11,22 @@ import type { ActionReason, DetermineStatusInput, DetermineStatusResult, Stalene
 /** Days of inactivity after which an actionable CI failure is demoted to stale_ci_failure (#675). */
 export const STALE_CI_DEMOTION_DAYS = 5;
 
-/**
- * CI-fix bots that push commits as a direct result of the contributor's push (#568).
- * Their commits represent contributor work and should count as addressing feedback.
- * This is intentionally an allowlist — not all `[bot]` accounts are CI-fix bots
- * (e.g. dependabot[bot] and renovate[bot] open their own PRs).
- * Values must be lowercase — lookup uses .toLowerCase() for case-insensitive matching.
- */
-export const CI_FIX_BOTS: ReadonlySet<string> = new Set(['autofix-ci[bot]', 'prettier-ci[bot]', 'pre-commit-ci[bot]']);
-
 /** Minimum gap (ms) between maintainer comment and contributor commit for
  *  the commit to count as "addressing" the feedback (#547). Prevents false
  *  positives from race conditions, clock skew, and in-flight pushes. */
 export const MIN_RESPONSE_GAP_MS = 2 * 60 * 1000; // 2 minutes
 
 /**
- * Check whether the HEAD commit was authored by the contributor (#547).
- * Returns true when the author matches, when the author is a known CI-fix
- * bot (#568), or when author info is unavailable (graceful degradation).
+ * Whether a commit with this author login is the contributor's (#547), by
+ * login alone. A commit with no login (its author email is linked to no
+ * GitHub account) is not theirs by this test; the caller decides from the
+ * rest of the branch whether it can be anyone else's. A CI-fix bot's commit
+ * (#568) is not theirs either: the whole branch is read now (#2135), so the
+ * contributor's own push is visible when there is one, and a bot's commit on
+ * top of a base merge is not an answer to feedback.
  */
-export function isContributorCommit(commitAuthor?: string, contributorUsername?: string): boolean {
-  if (!commitAuthor || !contributorUsername) return true; // degrade gracefully
-  const author = commitAuthor.toLowerCase();
-  if (CI_FIX_BOTS.has(author)) return true; // CI-fix bots act on behalf of the contributor (#568)
-  return author === contributorUsername.toLowerCase();
+export function isContributorCommit(commitAuthor: string | undefined, contributorUsername: string): boolean {
+  return !!commitAuthor && commitAuthor.toLowerCase() === contributorUsername.toLowerCase();
 }
 
 /**
@@ -68,33 +60,15 @@ export function isCommitAfterComment(commitDate: string, commentDate: string): b
   return commitMs - commentMs >= MIN_RESPONSE_GAP_MS;
 }
 
-/**
- * Resolve the latest commit date, filtering out non-contributor commits (#547, #568).
- * Returns undefined when the commit was by a non-contributor or when no date is available.
- */
-function resolveContributorCommitDate(input: DetermineStatusInput): string | undefined {
-  const { latestCommitDate, latestCommitAuthor, contributorUsername } = input;
-  if (!latestCommitDate) return undefined;
-  return isContributorCommit(latestCommitAuthor, contributorUsername) ? latestCommitDate : undefined;
-}
-
 /** Check whether an unresponded comment has been addressed by a subsequent contributor commit. */
-function isCommentAddressedByCommit(
-  commitDate: string | undefined,
-  commentDate: string | undefined,
-  changesRequestedDate: string | undefined,
-): boolean {
-  if (!commitDate || !commentDate) return false;
-  if (!isCommitAfterComment(commitDate, commentDate)) return false;
+function isCommentAddressedByCommit(input: DetermineStatusInput): boolean {
+  const { latestCommitDate, lastMaintainerCommentDate, latestChangesRequestedDate } = input;
+  const commitDate = input.latestCommitDateForComment ?? latestCommitDate;
+  if (!commitDate || !lastMaintainerCommentDate) return false;
+  if (!isCommitAfterComment(commitDate, lastMaintainerCommentDate)) return false;
   // Safety net (#431): if a CHANGES_REQUESTED review came after the commit, it's not addressed.
-  // Fail-closed on unparseable `changesRequestedDate` (#1044): treat unknown ordering as "not addressed".
-  if (changesRequestedDate) {
-    const commitMs = normalizeToEpochMs(commitDate);
-    const changesRequestedMs = normalizeToEpochMs(changesRequestedDate);
-    if (!Number.isFinite(commitMs) || !Number.isFinite(changesRequestedMs)) return false;
-    if (commitMs < changesRequestedMs) return false;
-  }
-  return true;
+  // Fail-closed on unparseable `latestChangesRequestedDate` (#1044): treat unknown ordering as "not addressed".
+  return !latestChangesRequestedDate || isChangesAddressedByCommit(latestCommitDate, latestChangesRequestedDate);
 }
 
 /**
@@ -146,27 +120,22 @@ function collectAllActionReasons(input: DetermineStatusInput): ActionReason[] | 
     hasMergeConflict,
     hasUnrespondedComment,
     reviewDecision,
-    lastMaintainerCommentDate,
+    latestCommitDate,
     latestChangesRequestedDate,
     hasActionableCIFailure = true,
   } = input;
 
-  const commitDate = resolveContributorCommitDate(input);
   const reasons: ActionReason[] = [];
 
   // Unresponded maintainer comments their authors' approvals settle need no
   // contributor response: the PR is just awaiting merge (#1507, #1920).
-  if (
-    hasUnrespondedComment &&
-    !isCommentSettledByApproval(input) &&
-    !isCommentAddressedByCommit(commitDate, lastMaintainerCommentDate, latestChangesRequestedDate)
-  ) {
+  if (hasUnrespondedComment && !isCommentSettledByApproval(input) && !isCommentAddressedByCommit(input)) {
     reasons.push('needs_response');
   }
   if (
     reviewDecision === 'changes_requested' &&
     latestChangesRequestedDate &&
-    !isChangesAddressedByCommit(commitDate, latestChangesRequestedDate)
+    !isChangesAddressedByCommit(latestCommitDate, latestChangesRequestedDate)
   ) {
     reasons.push('needs_changes');
   }
@@ -216,7 +185,7 @@ function determinePrimaryStatus(input: DetermineStatusInput): DetermineStatusRes
     daysSinceMaintainerActivity = daysSinceActivity,
     dormantThreshold,
     approachingThreshold,
-    lastMaintainerCommentDate,
+    latestCommitDate,
     latestChangesRequestedDate,
     hasActionableCIFailure = true,
   } = input;
@@ -226,8 +195,6 @@ function determinePrimaryStatus(input: DetermineStatusInput): DetermineStatusRes
   let stalenessTier: StalenessTier = 'active';
   if (daysSinceMaintainerActivity >= dormantThreshold) stalenessTier = 'dormant';
   else if (daysSinceMaintainerActivity >= approachingThreshold) stalenessTier = 'approaching_dormant';
-
-  const commitDate = resolveContributorCommitDate(input);
 
   // Priority order: needs_addressing (response/changes/ci/conflict/checklist) > waiting_on_maintainer (review/merge/addressed/ci_blocked)
 
@@ -242,7 +209,7 @@ function determinePrimaryStatus(input: DetermineStatusInput): DetermineStatusRes
     if (isCommentSettledByApproval(input)) {
       return { status: 'waiting_on_maintainer', waitReason: 'pending_merge', stalenessTier };
     }
-    if (isCommentAddressedByCommit(commitDate, lastMaintainerCommentDate, latestChangesRequestedDate)) {
+    if (isCommentAddressedByCommit(input)) {
       if (ciStatus === 'failing' && hasActionableCIFailure)
         return { status: 'needs_addressing', actionReason: 'failing_ci', stalenessTier };
       // Non-actionable CI failures (infrastructure, fork, auth) don't block changes_addressed —
@@ -254,7 +221,7 @@ function determinePrimaryStatus(input: DetermineStatusInput): DetermineStatusRes
 
   // Review requested changes but no unresponded comment.
   if (reviewDecision === 'changes_requested' && latestChangesRequestedDate) {
-    if (!isChangesAddressedByCommit(commitDate, latestChangesRequestedDate)) {
+    if (!isChangesAddressedByCommit(latestCommitDate, latestChangesRequestedDate)) {
       return { status: 'needs_addressing', actionReason: 'needs_changes', stalenessTier };
     }
     // Commit is after review — changes have been addressed

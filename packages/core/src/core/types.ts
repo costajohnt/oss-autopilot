@@ -124,7 +124,18 @@ export interface CIStatusCategorization {
 export interface CIStatusResult {
   status: CIStatus;
   failingCheckNames: string[];
-  failingCheckConclusions: Map<string, string>;
+  /** The checks behind `failingCheckNames`, in the same order. */
+  failingChecks: FailingCheck[];
+}
+
+/**
+ * One failing check. The conclusion travels with the entry, not in a lookup by
+ * name: two workflows can each have a `build` job, one failed and one
+ * cancelled (#2136). Undefined for a legacy commit status, which has none.
+ */
+export interface FailingCheck {
+  name: string;
+  conclusion?: string;
 }
 
 /**
@@ -155,11 +166,17 @@ export interface DetermineStatusInput {
   daysSinceMaintainerActivity?: number;
   dormantThreshold: number;
   approachingThreshold: number;
+  /**
+   * Date of the contributor's newest non-merge commit (#2135), as it counts
+   * against the latest changes-requested review. Undefined when they have none.
+   */
   latestCommitDate?: string;
-  /** GitHub login of the HEAD commit's author (from `repos.getCommit`). */
-  latestCommitAuthor?: string;
-  /** GitHub login of the PR contributor (configured username). */
-  contributorUsername?: string;
+  /**
+   * The same date as it counts against the last maintainer comment. The two
+   * differ when the branch was rebased after one but not the other. Falls back
+   * to `latestCommitDate`.
+   */
+  latestCommitDateForComment?: string;
   lastMaintainerCommentDate?: string;
   latestChangesRequestedDate?: string;
   /**

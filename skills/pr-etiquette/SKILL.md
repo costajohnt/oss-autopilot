@@ -80,7 +80,7 @@ The tool should NEVER say "PR is ready", "work is complete", or "changes are don
 
 ### When the upstream repo has a PR template
 
-If `.github/PULL_REQUEST_TEMPLATE.md` (or a sibling at `.github/pull_request_template.md`, `docs/pull_request_template.md`, or repo root) exists, the template is the **baseline** for your PR body — you merge your summary INTO it, not over it. Use `oss-autopilot pr-template <owner>/<repo>` to fetch it.
+If the repo has a PR template (in `.github/`, `docs/`, the root, a `PULL_REQUEST_TEMPLATE/` folder, or inherited from the organisation's `.github` repo), the template is the **baseline** for your PR body — you merge your summary INTO it, not over it. Use `oss-autopilot pr-template <owner>/<repo>` to fetch it.
 
 - Preserve the template's headings, HTML comments, and checklist items verbatim.
 - Leave every checkbox unchecked (`- [ ]`). Maintainers' bots (DCO, changesets, license headers) rely on those items being actively ticked.

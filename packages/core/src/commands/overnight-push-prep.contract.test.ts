@@ -93,7 +93,7 @@ beforeEach(() => {
     ],
   };
   mockExecFileSync.mockImplementation(((_cmd: string, args: string[]) =>
-    args[2] === 'remote' ? 'origin\thttps://github.com/octocat/widget.git (push)\n' : '') as never);
+    args.includes('remote') ? 'origin\thttps://github.com/octocat/widget.git (push)\n' : '') as never);
 });
 
 afterEach(() => {

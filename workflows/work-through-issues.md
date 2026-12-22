@@ -440,25 +440,34 @@ When the user selects an issue and starts implementing, set:
 
 Before writing any code, create the feature branch from the upstream default branch. This prevents merge conflicts from stale local branches (see [#821](https://github.com/costajohnt/oss-autopilot/issues/821)).
 
-**1. Determine upstream repo and default branch:**
+**1. Determine upstream repo, default branch and remote:**
 
 ```bash
-# Parse owner/repo from issue URL
-upstreamRepo=$(echo "{issueContext.url}" | sed -n 's|https://github.com/\([^/]*/[^/]*\)/.*|\1|p')
-upstreamDefault=$(gh repo view "$upstreamRepo" --json defaultBranchRef --jq '.defaultBranchRef.name')
+node "${CLAUDE_PLUGIN_ROOT}/packages/core/dist/cli.bundle.cjs" pr-preflight "{issueContext.url}" --json
 ```
 
-**If either command fails:** Report the error. Offer: "Retry" / "Specify default branch manually" / "Done for now". Do NOT guess.
+Read only these fields; the checks gate a PR and there is none yet, so ignore the verdict, the exit code and every other entry:
 
-**2. Determine the correct remote:**
+- `upstreamRepo` is `data.repo` and `upstreamDefault` is `data.base`. The CLI returns a branch name only when it is a plain one and fails otherwise, so it is safe in the commands below. Never read the default branch any other way: the upstream repository chooses that name, and double quotes do not stop a `$(...)` in it (#2174).
+- `remote` is `data.remote`, and `data.remoteRepo` is the repository it points at.
+
+**If `success` is `false`, or the `base-branch` entry is `skipped`** (GitHub was not read, so `data.base` is only the clone's guess): Report the error or that entry's `summary`. Offer: "Retry" / "Done for now". Do NOT guess.
+
+**2. Make sure the remote is the upstream repository, then fetch it:**
+
+If `data.remoteRepo` is not `data.repo` (compare without case), the clone has no remote for the upstream repository, which is the usual state of a fresh fork clone. Add one, then run step 1 again and use its new `data.remote`:
 
 ```bash
-isFork=$(gh repo view --json isFork --jq '.isFork')
+git remote add upstream "https://github.com/{upstreamRepo}.git"
 ```
 
-- **Fork (`true`):** Check for `upstream` remote (`git remote get-url upstream 2>/dev/null`). If missing, add it: `git remote add upstream "https://github.com/$upstreamRepo.git"`. Fetch: `git fetch upstream`. Base ref: `upstream/$upstreamDefault`.
-- **Same-repo (`false`):** Fetch: `git fetch origin`. Base ref: `origin/$upstreamDefault`.
-- **Detection fails:** Check `git remote -v` for an `upstream` remote. If found, use it. If not, use `origin`. Report which remote is being used.
+If an `upstream` remote already exists it points at another repository: show the user `git remote -v` and ask which name to use. Do not detect a fork with `gh repo view` without a repository argument: in a clone with an `upstream` remote it describes the upstream repository and says `isFork: false` (#2142).
+
+```bash
+git fetch "{remote}"
+```
+
+The base ref is `{remote}/{upstreamDefault}`.
 
 **If `git fetch` fails:** Report the error. Do NOT proceed — creating a branch from a stale local ref is the bug this protocol prevents. Offer: "Retry" / "Specify a different remote URL" / "Done for now".
 
@@ -471,13 +480,13 @@ isFork=$(gh repo view --json isFork --jq '.isFork')
 **Foreground** (small fix, or the user wants to watch): the branch is checked out in this checkout and you implement here:
 
 ```bash
-git checkout -b {featureBranch} {remote}/{upstreamDefault}
+git checkout -b "{featureBranch}" "{remote}/{upstreamDefault}"
 ```
 
 **Background Implementation Lane** (the default, below): do **not** run `git checkout -b` here. The lane creates the branch inside its own worktree in one step (its step 3), so this checkout stays on its current branch. `git worktree add <path> <branch>` refuses a branch that is already checked out, so a `checkout -b` first would both fail the worktree step and strand this checkout on the feature branch.
 
 **If the branch or worktree command fails:**
-- Branch already exists → Offer "Delete and recreate" / "Switch to existing" (foreground) or "Use existing in the worktree" (`git worktree add <path> {featureBranch}`, lane) / "Different name"
+- Branch already exists → Offer "Delete and recreate" / "Switch to existing" (foreground) or "Use existing in the worktree" (`git worktree add "<path>" "{featureBranch}"`, lane) / "Different name"
 - Worktree path already exists → Offer "Use a different path" / "Remove it (`git worktree remove <path>`) and retry" / "Done for now"
 - Uncommitted changes (foreground) → Offer "Stash first" / "Discard changes" / "Done for now"
 - Invalid ref → Re-check remote/branch, offer "Specify manually" / "Done for now"
@@ -486,7 +495,7 @@ git checkout -b {featureBranch} {remote}/{upstreamDefault}
 
 > Feature branch `{featureBranch}` created from `{remote}/{upstreamDefault}` (at {short hash}){, in worktree `{worktreePath}`}.
 
-Store in session context: `featureBranch`, `upstreamRemote`, `upstreamDefault`, and for the lane `worktreePath`.
+Store in session context: `featureBranch`, `remote`, `upstreamDefault`, and for the lane `worktreePath`.
 
 #### Background Implementation Lane (#1856)
 
@@ -504,7 +513,7 @@ Implementing is not a blocking step. Decide where the implementation runs, claim
 3. **Create the worktree with the branch** (local lane only), from the base ref fetched in Branch Setup step 2:
 
    ```bash
-   git worktree add -b {featureBranch} "{worktreePath}" {remote}/{upstreamDefault}
+   git worktree add -b "{featureBranch}" "{worktreePath}" "{remote}/{upstreamDefault}"
    ```
 
    If this fails (see "If the branch or worktree command fails" above), fix it or release the claim you just took (`work release "{issueContext.url}" --json`) before stopping; a claim with no checkout behind it blocks the issue for everyone until it expires. Confirm as in Branch Setup step 4.

@@ -82,15 +82,18 @@ function fakeOctokit(opts: { login?: string; fork?: boolean; head?: string; repo
   return octokit;
 }
 
+/** `git` arguments from `-C` on, without the two `-c` settings the shared helper puts first. */
+const fromDir = (args: string[]): string[] => (args[0] === '-c' ? args.slice(4) : args);
+
 /** The `git init` and `git fetch` that copy the branch into the private repo the push runs from (#1937). */
-const isImport = (args: string[]): boolean => args[0] === 'init' || args[2] === '-c';
+const isImport = (args: string[]): boolean => args[0] === 'init' || fromDir(args)[2] === '-c';
 
 /** `git remote -v` answers with `remotes`; `git push` answers with `push` (a string) or throws it (an Error). */
 function fakeGit(remotes: string, push: string | Error = '') {
   mockExecFileSync.mockImplementation(((_cmd: string, args: string[]) => {
-    if (args[2] === 'remote') return remotes;
+    if (fromDir(args)[2] === 'remote') return remotes;
     if (isImport(args)) return '';
-    if (args[2] === 'push') {
+    if (fromDir(args)[2] === 'push') {
       if (push instanceof Error) throw push;
       return push;
     }
@@ -116,7 +119,7 @@ function record(prepared: OvernightPrepared[]): OvernightRecord {
 }
 
 function pushCalls(): string[][] {
-  return mockExecFileSync.mock.calls.filter((c) => (c[1] as string[])[2] === 'push').map((c) => c[1] as string[]);
+  return mockExecFileSync.mock.calls.map((c) => fromDir(c[1] as string[])).filter((args) => args[2] === 'push');
 }
 
 beforeEach(() => {
@@ -475,7 +478,7 @@ describe('runOvernightPushPrep', () => {
     mockGetStateManager.mockReturnValue(sm);
     fakeOctokit();
     mockExecFileSync.mockImplementation(((_cmd: string, args: string[]) => {
-      if (args[2] === 'remote') return forkRemotes;
+      if (fromDir(args)[2] === 'remote') return forkRemotes;
       throw new Error('boom');
     }) as never);
 
@@ -601,7 +604,7 @@ describe('runOvernightPushPrep', () => {
     fakeOctokit();
     let calls = 0;
     mockExecFileSync.mockImplementation(((_cmd: string, args: string[]) => {
-      if (args[2] === 'remote') return forkRemotes;
+      if (fromDir(args)[2] === 'remote') return forkRemotes;
       if (isImport(args)) return '';
       if (++calls === 1) throw Object.assign(new Error('boom'), { stderr: 'fatal: unable to access' });
       return '';
@@ -641,7 +644,7 @@ describe('runOvernightPushPrep', () => {
     fakeOctokit();
     let calls = 0;
     mockExecFileSync.mockImplementation(((_cmd: string, args: string[]) => {
-      if (args[2] === 'remote') return forkRemotes;
+      if (fromDir(args)[2] === 'remote') return forkRemotes;
       if (isImport(args)) return '';
       if (++calls === 1) throw Object.assign(new Error('boom'), { stderr: 'remote: Permission denied' });
       return '';

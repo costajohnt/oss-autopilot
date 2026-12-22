@@ -100,17 +100,19 @@ Once the clone is located:
 
 ```bash
 cd /path/to/repo
-git checkout <pr-branch>
-git remote add upstream https://github.com/<upstream-owner>/<repo>.git 2>/dev/null
-node "${CLAUDE_PLUGIN_ROOT}/packages/core/dist/cli.bundle.cjs" pr-preflight --local --fetch --base <main-branch> --json
+git checkout "<pr-branch>"
+git remote add upstream "https://github.com/<upstream-owner>/<repo>.git" 2>/dev/null
+node "${CLAUDE_PLUGIN_ROOT}/packages/core/dist/cli.bundle.cjs" pr-preflight --local --fetch --json
 ```
 
-`--local` makes no GitHub call and `<main-branch>` is the PR's base branch. Read `data.behind`: the number of commits the branch is behind `data.remote`/`data.base` after a fetch (`null` means the ref could not be fetched; the `upstream-drift` entry's `summary` says why). Ignore the other `data.checks` entries and the exit code here: they gate a new PR. `success: false` means the command did not run; report the error instead of a count.
+`--local` makes no GitHub call. `data.base` is the default branch, and the CLI returns it only when it is a plain branch name. Compare it with the PR's `baseRefName`. When they differ, the PR targets another branch: run the command again with `--base "<baseRefName>"`, but only if `baseRefName` consists of letters, digits, `.`, `_`, `/` and `-` and does not start with `-` or `/`. Any other name can run as a command inside double quotes (`$(...)`): put it in no command, report it to the user and stop (#2174). `<remote>` and `<base>` below are `data.remote` and `data.base` of the last run.
+
+Read `data.behind`: the number of commits the branch is behind `data.remote`/`data.base` after a fetch (`null` means the ref could not be fetched; the `upstream-drift` entry's `summary` says why). Ignore the other `data.checks` entries and the exit code here: they gate a new PR. `success: false` means the command did not run; report the error instead of a count.
 
 If behind, check review state first: `reviewDecision` from `gh pr view NUMBER --repo OWNER/REPO --json reviewDecision`, plus `data.reviews` from `comments <pr-url> --include-own --json` (each entry's `user`, `state` and `submittedAt`; `--include-own` keeps verdict-only approvals; skip entries by the user). `reviewDecision` stays empty on repos that require no review, so a review by someone else in `data.reviews` counts as active even then:
 
 - **Active review:** do NOT auto-rebase. Recommend new commits on top; rebase only on explicit user request.
-- **No active review (Tier 1):** `git rebase upstream/<main>`. If clean: `git branch --set-upstream-to=origin/<branch>`, `git fetch origin <branch>`, then ask via `AskUserQuestion` ("Force-push the rebased `<branch>` to `<fork>` for PR #N?") and run `git push --force-with-lease` only on a yes. If `--force-with-lease` fails, STOP — do NOT fall back to `--force`. If conflicts, `git rebase --abort` and escalate to Tier 2.
+- **No active review (Tier 1):** `git rebase "<remote>/<base>"`. If clean: `git branch --set-upstream-to="origin/<branch>"`, `git fetch origin "<branch>"`, then ask via `AskUserQuestion` ("Force-push the rebased `<branch>` to `<fork>` for PR #N?") and run `git push --force-with-lease` only on a yes. If `--force-with-lease` fails, STOP — do NOT fall back to `--force`. If conflicts, `git rebase --abort` and escalate to Tier 2.
 
 If not cloned: clone into the FIRST configured scan path (or `~/Documents/oss/<repo>` when none configured) — `git clone https://github.com/<fork>/<repo>.git <scan-path>/<repo>` then add the upstream remote. For very large repos (bun, chromium), use `--filter=blob:none` partial clone.
 
@@ -199,11 +201,11 @@ The split:
 
 **Merge conflicts — three strategies:**
 
-1. **Direct resolution** (1–3 files, small/clear diffs): `git rebase upstream/<main>`, resolve markers, `git add`, `git rebase --continue`, then force-with-lease push per the rebase protocol (per-push approval).
+1. **Direct resolution** (1–3 files, small/clear diffs): `git rebase "<remote>/<base>"`, resolve markers, `git add`, `git rebase --continue`, then force-with-lease push per the rebase protocol (per-push approval).
 2. **Squash and re-apply** (upstream refactored; rebase produces 5+ conflicts, files renamed/moved/deleted, API surface changed):
    ```bash
-   mkdir -p -m 700 ~/.oss-autopilot/logs && git diff main...HEAD > ~/.oss-autopilot/logs/<owner>--<repo>-pr-<number>-my-changes.patch
-   git checkout upstream/<main> && git checkout -b <branch>-v2
+   mkdir -p -m 700 ~/.oss-autopilot/logs && git diff "<remote>/<base>...HEAD" > ~/.oss-autopilot/logs/<owner>--<repo>-pr-<number>-my-changes.patch
+   git checkout "<remote>/<base>" && git checkout -b "<branch>-v2"
    # Re-apply that patch manually on the new structure, then push and update the PR head (or open a new PR).
    ```
 3. **Ask the maintainer** (ambiguous, architectural, or competing upstream merge): draft a short comment — "This PR has conflicts with recent changes in [files]. Should I adapt to [specific upstream change], or is there a preferred approach?"

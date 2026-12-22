@@ -952,6 +952,21 @@ describe('runClaim edge arms (#2003)', () => {
     );
   });
 
+  it('gives the Gist checkpoint a callback that tracks the claim again after a conflict (#2186)', async () => {
+    const addIssue = vi.fn();
+    mockGetStateManager.mockReturnValue({ addIssue } as any);
+    mockIssues(vi.fn().mockResolvedValue({ data: { title: 'T', labels: [] } }));
+
+    await runClaim({ issueUrl: TEST_ISSUE_URL });
+    addIssue.mockClear();
+    const reapply = vi.mocked(maybeCheckpoint).mock.calls[0][2];
+    reapply?.();
+
+    expect(addIssue).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({ url: TEST_ISSUE_URL, status: 'claimed' }),
+    );
+  });
+
   it('threads a Gist checkpoint failure into gistSyncWarning', async () => {
     vi.mocked(maybeCheckpoint).mockResolvedValueOnce('Gist push failed: conflict');
     mockGetStateManager.mockReturnValue({ addIssue: vi.fn() } as any);
