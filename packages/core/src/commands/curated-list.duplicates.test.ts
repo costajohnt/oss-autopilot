@@ -161,7 +161,10 @@ describe('prune and an issue that is listed twice (part 2)', () => {
     'does not finish an issue by the finished chore "%s"',
     (chore) => {
       const entry = `- ${link(3)}\n  - **Score 8/10** — root cause in lexer.ts\n`;
-      expect(pruneIssueList(`${entry}- ${chore.replaceAll('%', link(3))}\n`)).toEqual({ pruned: entry, removedCount: 1 });
+      expect(pruneIssueList(`${entry}- ${chore.replaceAll('%', link(3))}\n`)).toEqual({
+        pruned: entry,
+        removedCount: 1,
+      });
     },
   );
 
