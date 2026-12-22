@@ -119,6 +119,11 @@ export function registerPrompts(server: McpServer): void {
               `${i + 1}. [${c.recommendation.toUpperCase()}] ${c.issue.repo}#${c.issue.number}: ${c.issue.title}\n   URL: ${c.issue.url}\n   Score: ${c.viabilityScore}/100\n   Approve: ${c.reasonsToApprove.join(', ') || 'None'}\n   Skip: ${c.reasonsToSkip.join(', ') || 'None'}`,
           )
           .join('\n\n');
+        // An empty search is a result, not an error (#2139): asking to pick from nothing would be nonsense.
+        if (data.candidates.length === 0) {
+          const reason = data.rateLimitWarning ?? data.noResultsMessage ?? 'No matching issues found.';
+          return userMessage(`An issue search found nothing to work on. Help me decide what to try next.\n\n${reason}`);
+        }
         const warning = data.rateLimitWarning ? `\n\nNote: ${data.rateLimitWarning}` : '';
         return userMessage(
           `Here are potential issues I could work on. Help me pick the best one:\n\n${candidateList}${warning}`,

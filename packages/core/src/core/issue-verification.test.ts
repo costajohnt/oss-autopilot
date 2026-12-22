@@ -155,6 +155,22 @@ describe('classifyIssueAvailability', () => {
   });
 });
 
+/** A PR node as both connections return it; `closes` fills `closingIssuesReferences`. */
+function prNode(number: number, closes: Array<{ number: number; repo: string }> = [], login = 'rival') {
+  return {
+    number,
+    url: `https://github.com/foo/bar/pull/${number}`,
+    title: `pr ${number}`,
+    state: 'OPEN',
+    isDraft: false,
+    updatedAt: null,
+    author: { login },
+    closingIssuesReferences: {
+      nodes: closes.map((ref) => ({ number: ref.number, repository: { nameWithOwner: ref.repo } })),
+    },
+  };
+}
+
 describe('fetchIssueVerification', () => {
   const ISSUE_NUMBER = 42;
 
@@ -240,6 +256,90 @@ describe('fetchIssueVerification', () => {
     const result = await fetchIssueVerification(octokit, params);
     expect(result.linkedPRs[0].linkType).toBe('cross-referenced');
     expect(result.verdict).toBe('at-risk');
+  });
+
+  it('a PR that closes another issue of the same repo is only a mention (#2187)', async () => {
+    const source = prNode(7, [{ number: ISSUE_NUMBER + 1, repo: 'foo/bar' }]);
+    const octokit = fakeOctokit(graphqlResponse({ timelineItems: { nodes: [{ source }] } }));
+
+    const result = await fetchIssueVerification(octokit, params);
+    expect(result.linkedPRs[0].linkType).toBe('cross-referenced');
+    expect(result.verdict).toBe('at-risk');
+  });
+
+  it('sees a PR linked from the sidebar, which has no cross-reference event (#2166)', async () => {
+    const octokit = fakeOctokit(graphqlResponse({ closedByPullRequestsReferences: { nodes: [null, prNode(7)] } }));
+
+    const result = await fetchIssueVerification(octokit, params);
+    expect(result.linkedPRs).toEqual([
+      expect.objectContaining({ number: 7, linkType: 'closing', state: 'open', author: 'rival', isOwn: false }),
+    ]);
+    expect(result.verdict).toBe('taken');
+    const query = vi.mocked(octokit.graphql).mock.calls[0][0] as unknown as string;
+    expect(query).toContain('closedByPullRequestsReferences(first: 100, after: $closingAfter, includeClosedPrs: true)');
+  });
+
+  it('lists a PR once, as closing, when only the closing list says it closes the issue (#2166)', async () => {
+    const octokit = fakeOctokit(
+      graphqlResponse({
+        closedByPullRequestsReferences: { nodes: [prNode(7)] },
+        timelineItems: { nodes: [{ source: prNode(7) }, { source: prNode(8) }] },
+      }),
+    );
+
+    const result = await fetchIssueVerification(octokit, params);
+    expect(result.linkedPRs.map((pr) => [pr.number, pr.linkType])).toEqual([
+      [7, 'closing'],
+      [8, 'cross-referenced'],
+    ]);
+  });
+
+  it('pages the closing list on its own cursor, after the timeline is done (#2166)', async () => {
+    const page1 = graphqlResponse({
+      closedByPullRequestsReferences: { pageInfo: { hasNextPage: true, endCursor: 'CLOSING-1' }, nodes: [] },
+      timelineItems: { pageInfo: { hasNextPage: false, endCursor: 'TIMELINE-1' }, nodes: [] },
+    });
+    const page2 = graphqlResponse({
+      closedByPullRequestsReferences: { pageInfo: { hasNextPage: false, endCursor: null }, nodes: [prNode(7)] },
+      timelineItems: { pageInfo: { hasNextPage: false, endCursor: null }, nodes: [] },
+    });
+    const graphql = vi.fn().mockResolvedValueOnce(page1).mockResolvedValueOnce(page2);
+
+    const result = await fetchIssueVerification({ graphql } as unknown as Octokit, params);
+    expect(graphql.mock.calls[1][1]).toMatchObject({ after: 'TIMELINE-1', closingAfter: 'CLOSING-1' });
+    expect(result.verdict).toBe('taken');
+  });
+
+  it.each([
+    ['rival', 'taken'],
+    [USER, 'own-open-pr'],
+  ])("under a renamed repo's old name, an open closing PR by %s is still %s (#2166)", async (login, verdict) => {
+    const source = prNode(7, [{ number: ISSUE_NUMBER, repo: 'new-org/bar' }], login);
+    const octokit = fakeOctokit(
+      graphqlResponse({
+        url: `https://github.com/new-org/bar/issues/${ISSUE_NUMBER}`,
+        timelineItems: { nodes: [{ source }] },
+      }),
+    );
+
+    const result = await fetchIssueVerification(octokit, params);
+    expect(result).toMatchObject({ verdict, owner: 'new-org', repo: 'bar' });
+  });
+
+  it.each([
+    [{ __typename: 'Bot', login: 'renovate' }, true],
+    [{ __typename: 'User', login: 'ci[bot]' }, true],
+    [{ __typename: 'User', login: 'renovate' }, false],
+    [null, false],
+  ])('issue author %j: authorIsBot %s (#2187)', async (author, isBot) => {
+    const result = await fetchIssueVerification(fakeOctokit(graphqlResponse({ author })), params);
+    expect(result.authorIsBot).toBe(isBot);
+  });
+
+  it('rethrows a GraphQL error that carries an empty error list (#2187)', async () => {
+    const gqlError = Object.assign(new Error('something else broke'), { errors: [] });
+    const octokit = { graphql: vi.fn().mockRejectedValue(gqlError) } as unknown as Octokit;
+    await expect(fetchIssueVerification(octokit, params)).rejects.toThrow('something else broke');
   });
 
   it('detects the authenticated user as PR owner case-insensitively', async () => {

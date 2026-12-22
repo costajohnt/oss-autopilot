@@ -61,9 +61,9 @@ GITHUB_TOKEN=$(gh auth token) node "${CLAUDE_PLUGIN_ROOT}/packages/core/dist/cli
 ## Compliance Checks
 
 ### 1. Issue Reference (25%) — Required
-Look in PR body for `Closes #N` / `Fixes #N` (auto-closes) or `Relates to #N` / `See #N` / direct issue URLs (links without closing).
+Look in PR body for `Closes #N` / `Fixes #N` (auto-closes) or `Relates to #N` / `See #N` / a bare `#N` / direct issue URLs (links without closing). Text in HTML comments and code does not count.
 
-- ✅ Closing keyword present
+- ✅ Closing keyword present, or an external tracker reference (a Jira / Linear link in the body, or an ID like `SPARK-1234` in the title when the repo's recent titles use the same project key)
 - ⚠️ Reference without closing keyword
 - ❌ No reference
 
@@ -97,8 +97,8 @@ If tests were added, check each one guards a real regression. A test that restat
 Good: `fix: resolve login timeout`, `feat(api): add auth endpoint`, `docs: update installation`.
 Bad: `Update file.js`, `WIP`, `asdfasdf`, titles > 72 chars.
 
-- ✅ Descriptive, conventional, < 72 chars
-- ⚠️ Descriptive but unconventional
+- ✅ Descriptive, < 72 chars, and conventional or in a repo whose recent merged PRs mostly are not
+- ⚠️ Descriptive but unconventional in a repo that uses conventional titles
 - ❌ Vague or meaningless
 
 ### 6. Branch Naming (5%) — Optional
@@ -177,7 +177,7 @@ Wiping the upstream PR template is the most common reason a maintainer flags a c
 - **Poor description:** "I can draft improvements — want me to suggest a template?"
 - **Unfocused:** "Consider splitting — I can help identify logical groupings."
 - **Missing tests:** offer help only for a bug fix or new logic, naming the regression the test would catch. Never for data, config, or docs changes.
-- **Vague title:** "Suggested: `[type]: [clear description]`."
+- **Vague title:** suggest a clear one in the style of the repo's own titles (`[type]: [clear description]` where it uses conventional titles).
 
 Use AskUserQuestion to offer assistance.
 

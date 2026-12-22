@@ -337,6 +337,101 @@ const H = ['## Checklist', '- [x] Tests pass'];
 const stats = (body: string[]) => analyzeChecklist(body.join('\n'));
 const isIncomplete = (body: string[]): boolean => stats(body).hasIncompleteChecklist;
 
+describe('analyzeChecklist: boxes as GitHub renders them (#2167)', () => {
+  it('counts unchecked boxes on CRLF lines', () => {
+    expect(analyzeChecklist('## Checklist\r\n- [x] Tests\r\n- [ ] Changelog\r\n- [ ] Docs page')).toEqual({
+      hasIncompleteChecklist: true,
+      checklistStats: { checked: 1, total: 3 },
+    });
+  });
+
+  it.each(['-', '*', '+'])('counts "%s" boxes, nested and quoted ones too', (bullet) => {
+    const boxes = [`${bullet} [x] Ran it`, `  ${bullet} [ ] On staging`, `> ${bullet} [ ] Asked ops`];
+    expect(stats(boxes).checklistStats).toEqual({ checked: 1, total: 3 });
+    expect(stats([...H, `${bullet} [ ] optional: a screenshot`]).checklistStats).toEqual({ checked: 1, total: 1 });
+    expect(stats(['## Release impact', `${bullet} [x] Minor`, `${bullet} [ ] Major`]).checklistStats).toEqual({
+      checked: 1,
+      total: 1,
+    });
+  });
+
+  it.each([
+    ['an HTML comment', ['<!--', '- [ ] Example task', '# Not a heading', '-->']],
+    ['a code fence', ['```md', '- [ ] Example task', '```']],
+    ['a link that looks like a box', ['- [x](https://example.com)', '- [ ](https://example.com)']],
+  ])('does not count a box in %s', (_name, lines) => {
+    expect(stats([...H, ...lines])).toEqual({
+      hasIncompleteChecklist: false,
+      checklistStats: { checked: 1, total: 1 },
+    });
+  });
+
+  it('still counts the boxes between two stray backticks', () => {
+    expect(stats(["- [x] Don't use ` here", '- [ ] Real task', '- [ ] Nor ` here']).checklistStats).toEqual({
+      checked: 1,
+      total: 3,
+    });
+  });
+
+  it.each([
+    ['triple backticks', '- [x] Logs go in triple backticks (```)', ['```', 'log output', '```']],
+    ['a comment opener', '- [x] Escapes a literal <!-- now', ['<!-- template note -->']],
+  ])('still counts the boxes between %s in an item and a later block', (_name, first, block) => {
+    expect(stats([first, '- [ ] Real task', '', ...block]).checklistStats).toEqual({ checked: 1, total: 2 });
+  });
+
+  it('does not count a box in a longer fence that shows a shorter one', () => {
+    expect(isIncomplete([...H, '````md', '```', '- [ ] Example', '```', '- [ ] Example', '````'])).toBe(false);
+  });
+
+  it.each([
+    ['(', `- [ ] ${'('.repeat(60_000)}`],
+    ['spaces', `- [ ] a${' '.repeat(60_000)}b`],
+    ['!', `- [ ] a${'!'.repeat(60_000)}b`],
+  ])('reads a box line of nothing but %s quickly', (_name, line) => {
+    const start = performance.now();
+    analyzeChecklist(line);
+    expect(performance.now() - start).toBeLessThan(200);
+  });
+
+  it('keeps a comment that exempts its own box, and counts a box whose text is code', () => {
+    expect(isIncomplete([...H, '- [ ] Changelog <!-- if applicable -->'])).toBe(false);
+    expect(isIncomplete([...H, '- [ ] `pnpm test`'])).toBe(true);
+  });
+});
+
+describe('analyzeChecklist: pick-one groups nothing introduces (#2195)', () => {
+  it.each([
+    ['yes / no', ['Does this break the API?', '- [ ] Yes', '- [x] No']],
+    ['decorated answers', ['- [x] **Yes**, see below', '- [ ] No ❌', '- [ ] N/A']],
+    ['platforms with versions', ['Tested on', '* [x] macOS 14.2', '* [ ] Windows 11', '* [ ] Linux (Ubuntu)']],
+    [
+      'kinds of change',
+      ['- [x] Bug fix (non-breaking change)', '- [ ] New feature', '- [ ] Breaking change', '- [ ] Documentation'],
+    ],
+    ['release levels', ['- [x] Patch', '- [ ] Minor: new API', '- [ ] Major']],
+    ['answers nested under a task', ['- [x] Ran the benchmarks', '  - [x] Yes', '  - [ ] No']],
+  ])('treats %s as pick-one', (_name, lines) => {
+    expect(isIncomplete(lines)).toBe(false);
+  });
+
+  it.each([
+    ['short task labels', ['- [x] Tests', '- [ ] Docs']],
+    ['task-like kinds beside one real kind', ['- [x] Bug fix', '- [ ] Tests', '- [ ] Docs']],
+    [
+      'tasks named by commit type',
+      ['- [x] Fix: null deref', '- [ ] Refactor: split the lexer', '- [ ] Test: cover it'],
+    ],
+    ['tasks named by platform', ['- [x] iOS: add share sheet', '- [ ] Android: add share sheet']],
+    ['answers mixed with a task', ['- [x] Yes', '- [ ] No', '- [ ] Changelog updated']],
+    ['a question nobody answered', [...H, '', '- [ ] Yes', '- [ ] No']],
+    ['two boxes ticked', ['- [x] Yes', '- [x] No', '- [ ] Not sure']],
+    ['a lone unticked box', [...H, '', '- [ ] Yes']],
+  ])('still counts %s', (_name, lines) => {
+    expect(isIncomplete(lines)).toBe(true);
+  });
+});
+
 describe('analyzeChecklist: conditional lead-in lines and inline annotations (#1796)', () => {
   describe('lead-ins that condition on the change exempt the boxes directly below', () => {
     it.each([

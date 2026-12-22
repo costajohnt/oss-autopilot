@@ -494,7 +494,7 @@ export const commands: CLICommandDef[] = [
                 if (data.rateLimitWarning) {
                   console.warn(`\n${data.rateLimitWarning}\n`);
                 } else {
-                  console.log('No matching issues found.');
+                  console.log(data.noResultsMessage ?? 'No matching issues found.');
                 }
                 return;
               }
@@ -636,11 +636,13 @@ export const commands: CLICommandDef[] = [
             options,
             async () => (await import('./commands/vet.js')).runVet({ issueUrl }),
             (data) => {
-              const { issue, recommendation, reasonsToApprove, reasonsToSkip, grade } = data;
+              const { issue, recommendation, reasonsToApprove, reasonsToSkip, grade, verification, verifyError } = data;
               console.log(`\nVetting issue: ${issueUrl}\n`);
               console.log(`[${recommendation.toUpperCase()}] ${issue.repo}#${issue.number}: ${issue.title}`);
               console.log(`  URL: ${issue.url}`);
               console.log(`  Success score: ${grade.score}/10 (${grade.reason})`);
+              if (verification) console.log(`  Availability: ${verification.verdict} — ${verification.verdictReason}`);
+              if (verifyError) console.log(`  Availability: not verified (${verifyError}); check before starting`);
               if (reasonsToApprove.length > 0) console.log(`  Approve: ${reasonsToApprove.join(', ')}`);
               if (reasonsToSkip.length > 0) console.log(`  Skip: ${reasonsToSkip.join(', ')}`);
             },
@@ -2090,6 +2092,11 @@ export const commands: CLICommandDef[] = [
               if (data.mergeRate.percent !== null) {
                 console.log(
                   `  Merge rate (90d): ${data.mergeRate.percent.toFixed(0)}% (${data.mergeRate.merged}/${data.mergeRate.opened})`,
+                );
+              }
+              if (data.mergeRate.coveredSince) {
+                console.log(
+                  `  Too many PRs to read: merge time, merge rate and score cover only PRs opened since ${data.mergeRate.coveredSince}, and lean low`,
                 );
               }
             },
