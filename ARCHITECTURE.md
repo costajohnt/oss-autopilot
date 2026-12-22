@@ -243,7 +243,7 @@ ETag-based caching for GitHub API responses:
 | `stats.ts` | Contribution statistics computation (merge rate, PR counts, timeline) |
 | `comment-utils.ts` | Bot detection and acknowledgment comment filtering |
 | `pr-template.ts` | Fetch PR description templates from repositories |
-| `fork-prune.ts` | The five keep conditions of `fork-prune` (`evaluateFork`) and its paginated GraphQL reads of forks, branches and PRs (#1912) |
+| `fork-prune.ts` | The keep conditions of `fork-prune` (`evaluateFork`), its paginated GraphQL reads of forks, branches, tags and PRs, and the REST comparison of branch tips with the parent (#1912, #2128, #2129) |
 
 ## Data Flow
 
