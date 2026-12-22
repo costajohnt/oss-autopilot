@@ -121,6 +121,11 @@ Issue-scout adds two scout-specific layers on top of it (issue quality and user-
 
 **Merge rate note:** merges of PRs opened before the 90-day window are not counted, so a 0% merge rate can mean "slow" and not "never merges".
 
+**Unknown merge rate:** in two cases PR speed and merge rate are left out of the score, `mergeRate.unknownReason` says why, and the verdict is at best `proceed_with_caution`:
+
+- `lands_by_closing`: the default branch has commits in the last 30 days, at least 20 PRs were finished, and fewer than 5% of those are marked merged. Some projects push the change themselves and then close the PR. A project that rejects outside PRs looks the same, so read a few closed PRs.
+- `too_early`: nothing merged, and no PR is at least 14 days old.
+
 **Tooling note:** "time to first review" is *not* available from `gh pr list --json`. If you want that metric, fetch `gh api repos/OWNER/REPO/pulls/PULL_NUMBER/reviews` per PR — otherwise omit the metric. Don't fabricate it from list metadata.
 
 ### Success Likelihood Score
@@ -130,6 +135,7 @@ The CLI returns `grade: {score, reason}` (a 1-10 number) in `vet --json`. Algori
 ### Red Flags
 
 - No commits in 60+ days
+- None of the PRs opened in the last 90 days merged (unless the merge rate is unknown, see above)
 - PRs unreviewed for 30+ days
 - Many closed PRs without merge
 - Archived repository

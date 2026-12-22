@@ -55,23 +55,35 @@ function isScopeRefusal(err: unknown): boolean {
   return errors.some((e) => e?.type === 'INSUFFICIENT_SCOPES') || /required scopes/i.test(errorMessage(err));
 }
 
-/** The default template the community profile names, in this repo or the organisation's `.github`; null when none. */
-async function profileTemplate(octokit: Octokit, owner: string, repo: string): Promise<PRTemplate | null> {
+/** A community file the profile names, in this repo or the organisation's `.github`; null when none. */
+export async function profileFile(
+  octokit: Octokit,
+  owner: string,
+  repo: string,
+  kind: 'pull_request_template' | 'contributing',
+): Promise<{ repo: string; path: string; text: string } | null> {
   const { data: profile } = await octokit.repos.getCommunityProfileMetrics({ owner, repo });
-  const url = profile.files.pull_request_template?.url ?? '';
-  const [, fileOwner, fileRepo, encodedPath] = /\/repos\/([^/]+)\/([^/]+)\/contents\/([^?#]+)/.exec(url) ?? [];
-  if (!encodedPath) return null;
+  const file = profile.files[kind];
+  // For an inherited file `url` names the repo asked about, where the path is a 404: only `html_url` names the holder.
+  const [, fileOwner, fileRepo] = /^https:\/\/github\.com\/([^/]+)\/([^/]+)\/blob\//.exec(file?.html_url ?? '') ?? [];
+  const [, encodedPath] = /\/repos\/[^/]+\/[^/]+\/contents\/([^?#]+)/.exec(file?.url ?? '') ?? [];
+  if (!fileRepo || !encodedPath) return null;
   const path = decodeURIComponent(encodedPath);
-  const { data } = await octokit.repos.getContent({ owner: fileOwner, repo: fileRepo, path });
+  const { data } = await octokit.repos.getContent({ owner: fileOwner, repo: fileRepo, path }).catch((err: unknown) => {
+    // Not the 404 of a repo without a profile: the profile says this file exists.
+    if (getHttpStatusCode(err) !== 404) throw err;
+    throw new Error(`the community profile names ${fileOwner}/${fileRepo}/${path}, which was not found`);
+  });
   if (Array.isArray(data) || data.type !== 'file') return null;
-  return { source: path, template: decodeBase64(data.content) };
+  return { path, repo: `${fileOwner}/${fileRepo}`, text: decodeBase64(data.content) };
 }
 
 /** The result for a token that may not read `pullRequestTemplates`. */
 async function fetchWithoutRepoScope(octokit: Octokit, owner: string, repo: string): Promise<PRTemplateResult> {
   let found: PRTemplate | null;
   try {
-    found = await profileTemplate(octokit, owner, repo);
+    const file = await profileFile(octokit, owner, repo, 'pull_request_template');
+    found = file && { source: file.path, template: file.text };
   } catch (err: unknown) {
     if (isRateLimitOrAuthError(err)) throw err;
     if (getHttpStatusCode(err) !== 404) return unread(owner, repo, errorMessage(err));

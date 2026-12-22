@@ -287,6 +287,24 @@ describe('runRepoVet health numbers from non-empty history', () => {
     expect(result.rubricVerdict).toBe('avoid');
   });
 
+  it('counts closed PRs and PR age, so neither closing PRs nor a new PR reads as never merging (#2223)', async () => {
+    const landsByClosing = await vetWithPRs(times(20, () => closedPR(30)));
+    // The stub has no commits, so the repo is quiet and the flag stays.
+    expect(landsByClosing.result.mergeRate).toMatchObject({ merged: 0, opened: 20, percent: 0 });
+
+    const octokit = buildOctokit(vi.fn().mockRejectedValue(NOT_FOUND));
+    vi.mocked(octokit.pulls.list).mockResolvedValue({ data: times(20, () => closedPR(30)) } as never);
+    vi.mocked(octokit.repos.listCommits).mockResolvedValue({
+      data: [{ commit: { author: { date: daysAgo(1) } }, author: PERSON }],
+    } as never);
+    mockGetOctokit.mockReturnValue(octokit);
+    const active = await runRepoVet({ repo: 'owner/repo' });
+    expect(active.mergeRate).toMatchObject({ percent: null, unknownReason: 'lands_by_closing' });
+
+    expect((await vetWithPRs([openPR(13)])).result.mergeRate.unknownReason).toBe('too_early');
+    expect((await vetWithPRs([openPR(14)])).result.mergeRate).toMatchObject({ percent: 0 });
+  });
+
   it("leaves out bots' PRs, by account type or by name (#2168)", async () => {
     const bot = { login: 'renovate-runner', type: 'Bot' };
     const { result } = await vetWithPRs([

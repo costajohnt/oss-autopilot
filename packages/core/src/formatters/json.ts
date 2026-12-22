@@ -1407,6 +1407,11 @@ export const RepoVetOutputSchema = z.object({
      */
     incomplete: z.boolean().optional(),
     coveredSince: z.string().optional(),
+    /**
+     * Why the rate and `prMergeTime` are unknown and left out of the score
+     * (#2223); the verdict is then at best `proceed_with_caution`.
+     */
+    unknownReason: z.enum(['lands_by_closing', 'too_early']).optional(),
   }),
   maintainerActivity: z.object({
     lastCommitISO: z.string().nullable(),

@@ -16,7 +16,7 @@ import { isBotAuthor } from '../core/comment-utils.js';
 import { errorMessage, getHttpStatusCode, isRateLimitOrAuthError } from '../core/errors.js';
 import { warn } from '../core/logger.js';
 import { validateRepoIdentifier } from './validation.js';
-import { computeRepoVet, type RepoVetInput, type RepoVetResult } from '../core/repo-vet.js';
+import { computeRepoVet, PR_SETTLE_DAYS, type RepoVetInput, type RepoVetResult } from '../core/repo-vet.js';
 import type { RepoVetOutput } from '../formatters/json.js';
 import { derivePolicy, effectivePolicy, policyField, type PolicyDoc, type RepoPolicy } from '../core/repo-policy.js';
 import { decodeBase64, fetchPRTemplate, type PRTemplateResult } from '../core/pr-template.js';
@@ -204,6 +204,7 @@ const MAX_PR_PAGES = 10;
 interface RecentPR {
   created_at: string;
   merged_at: string | null;
+  state: string;
   user?: { login: string; type?: string } | null;
 }
 
@@ -236,12 +237,21 @@ async function listPRsOpenedSince(
 }
 
 /** What became of the PRs people opened; bots' PRs say nothing about how yours will fare. */
-function summarizePRs(prs: RecentPR[]): { prMergeTimesDays: number[]; mergedCount: number; openedCount: number } {
+function summarizePRs(
+  prs: RecentPR[],
+  now: Date,
+): Pick<
+  RepoVetInput,
+  'prMergeTimesDays' | 'mergedCount90Days' | 'openedCount90Days' | 'closedUnmergedCount90Days' | 'settledAgeCount90Days'
+> {
+  const settledBefore = now.getTime() - PR_SETTLE_DAYS * DAY_MS;
   const byPeople = prs.filter((pr) => !isBotAuthor(pr.user?.login ?? '', pr.user?.type));
   const merged = byPeople.filter((pr) => pr.merged_at);
   return {
-    openedCount: byPeople.length,
-    mergedCount: merged.length,
+    openedCount90Days: byPeople.length,
+    mergedCount90Days: merged.length,
+    closedUnmergedCount90Days: byPeople.filter((pr) => pr.state === 'closed' && !pr.merged_at).length,
+    settledAgeCount90Days: byPeople.filter((pr) => Date.parse(pr.created_at) <= settledBefore).length,
     prMergeTimesDays: merged
       .map((pr) => (Date.parse(pr.merged_at ?? '') - Date.parse(pr.created_at)) / DAY_MS)
       .filter((days) => Number.isFinite(days) && days >= 0),
@@ -324,7 +334,6 @@ export async function runRepoVet(options: { repo: string }): Promise<RepoVetOutp
     checkCommunityHealth(octokit, owner, repo),
   ]);
 
-  const { prMergeTimesDays, mergedCount, openedCount } = summarizePRs(recentPRs.prs);
   const coveredSince = recentPRs.isTruncated ? recentPRs.prs.at(-1)?.created_at : undefined;
   if (coveredSince) {
     warn(
@@ -346,9 +355,7 @@ export async function runRepoVet(options: { repo: string }): Promise<RepoVetOutp
     lastPushed: repoMetaResp.data.pushed_at ?? new Date(0).toISOString(),
     createdAt: repoMetaResp.data.created_at ?? new Date(0).toISOString(),
     commitsLast30Days: commitSummary.commitsLast30Days,
-    prMergeTimesDays,
-    mergedCount90Days: mergedCount,
-    openedCount90Days: openedCount,
+    ...summarizePRs(recentPRs.prs, now),
     lastCommitISO: commitSummary.lastCommitISO,
     contributorsLast90d: commitSummary.contributorsLast90d,
     lastReleaseISO,

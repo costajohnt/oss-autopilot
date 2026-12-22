@@ -297,6 +297,8 @@ describe('linkedPolicyDocs', () => {
 });
 
 describe('policyDocsToRead (#2216)', () => {
+  const pathsOf = (...args: Parameters<typeof policyDocsToRead>) => policyDocsToRead(...args).map((doc) => doc.paths);
+
   it.each([
     ['[AI](AI_POLICY.md)', 'AI_POLICY.md'],
     ['See our [policy][ai].\n\n[ai]: ./docs/AI-USAGE.md', 'docs/AI-USAGE.md'],
@@ -304,22 +306,52 @@ describe('policyDocsToRead (#2216)', () => {
     ['[AI](GENAI_GUIDELINES.md)', 'GENAI_GUIDELINES.md'],
   ])('puts the AI policy CONTRIBUTING links to first: %s', (contributing, path) => {
     const readme = '[a](docs/contributing-guide.md) [b](docs/guidelines.md)';
-    expect(policyDocsToRead(readme, contributing, 'owner/repo')).toEqual([path, 'docs/contributing-guide.md']);
+    expect(pathsOf(readme, contributing, 'owner/repo')).toEqual([
+      [path, `.github/${path}`, `docs/${path}`],
+      ['docs/contributing-guide.md'],
+    ]);
   });
 
   it('does not take product docs about LLMs for a policy', () => {
     const product = '[s](docs/llm-setup.md) [p](docs/llm-providers.md)';
-    expect(policyDocsToRead(`[c](docs/contributing-guide.md) ${product}`, '', 'owner/repo')).toEqual([
-      'AI_POLICY.md',
-      'docs/contributing-guide.md',
+    expect(pathsOf(`[c](docs/contributing-guide.md) ${product}`, '', 'owner/repo')).toEqual([
+      ['AI_POLICY.md'],
+      ['docs/contributing-guide.md'],
     ]);
-    expect(policyDocsToRead(`${product} [a](docs/AI_POLICY.md)`, '', 'owner/repo')[0]).toBe('docs/AI_POLICY.md');
+    expect(pathsOf(`${product} [a](docs/AI_POLICY.md)`, '', 'owner/repo')[0]).toEqual(['docs/AI_POLICY.md']);
   });
 
   it('tries AI_POLICY.md when nothing links to an AI policy, and never reads more than two', () => {
-    expect(policyDocsToRead('', '[style](docs/guidelines.md)', 'owner/repo')).toEqual(['AI_POLICY.md']);
+    expect(pathsOf('', '[style](docs/guidelines.md)', 'owner/repo')).toEqual([['AI_POLICY.md']]);
     const readme = '[a](docs/contributing-guide.md) [b](docs/guidelines.md)';
-    expect(policyDocsToRead(readme, '', 'owner/repo')).toEqual(['AI_POLICY.md', 'docs/contributing-guide.md']);
+    expect(pathsOf(readme, '', 'owner/repo')).toEqual([['AI_POLICY.md'], ['docs/contributing-guide.md']]);
+  });
+
+  it.each([
+    ['../docs/ai-policy.md', ['docs/ai-policy.md']],
+    ['/AI_POLICY.md', ['AI_POLICY.md']],
+    ['https://github.com/Owner/Repo/blob/main/docs/AI_POLICY.md', ['docs/AI_POLICY.md']],
+  ])(
+    'resolves a CONTRIBUTING link from each folder the file can be in, inside the repo only: %s (#2224)',
+    (link, paths) => {
+      expect(pathsOf('', `[AI](${link})`, 'owner/repo')).toEqual([paths]);
+    },
+  );
+
+  it('still reads a README policy that is not one of the places a CONTRIBUTING link can mean (#2224)', () => {
+    expect(pathsOf('[AI](policies/ai-policy.md)', '[AI](AI_POLICY.md)', 'owner/repo')[1]).toEqual([
+      'policies/ai-policy.md',
+    ]);
+    expect(pathsOf('', '[AI](//example.com/AI_POLICY.md)', 'owner/repo')).toEqual([['AI_POLICY.md']]);
+  });
+
+  it('drops a link that leaves the repo from every folder, and reads one policy linked twice once (#2224)', () => {
+    expect(policyDocsToRead('', '[AI](../../AI_POLICY.md)', 'owner/repo')).toEqual([
+      { paths: ['AI_POLICY.md'], isLinkedAiPolicy: false },
+    ]);
+    expect(policyDocsToRead('[AI](AI_POLICY.md)', '[AI](AI_POLICY.md) [again](AI_POLICY.md)', 'owner/repo')).toEqual([
+      { paths: ['AI_POLICY.md', '.github/AI_POLICY.md', 'docs/AI_POLICY.md'], isLinkedAiPolicy: true },
+    ]);
   });
 });
 
