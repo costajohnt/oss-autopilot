@@ -60,6 +60,8 @@ const emptyFake = () => ({
   writes: 0,
   /** How many of the next reads answer 502. */
   failingReads: 0,
+  /** Every read after the first write answers 502. */
+  isDownAfterWrite: false,
   /** `METHOD /path` of every request. */
   requests: [] as string[],
 });
@@ -169,8 +171,9 @@ async function handle(req: http.IncomingMessage, res: http.ServerResponse): Prom
 
   const isQuery = pathname === '/graphql';
   if (isQuery || method === 'GET') {
-    const isFailing = fake.failingReads > 0;
-    if (isFailing) fake.failingReads -= 1;
+    const isDown = fake.isDownAfterWrite && fake.writes > 0;
+    const isFailing = isDown || fake.failingReads > 0;
+    if (isFailing && !isDown) fake.failingReads -= 1;
     const answer = isQuery ? query : () => read(pathname);
     send(res, isFailing ? BAD_GATEWAY : await answer(body));
     return;
@@ -252,10 +255,8 @@ describe('post and claim when the reply is lost (#2196)', () => {
     'claim says the issue is untracked when the lookup fails too',
     async () => {
       fake.outcomes = ['502'];
-      const claim = runClaim({ issueUrl: ISSUE_URL });
-      await vi.waitFor(() => expect(fake.writes).toBe(1), TIMEOUT_MS);
-      fake.failingReads = 100;
-      await expect(claim).rejects.toThrow(/not recorded as claimed locally/);
+      fake.isDownAfterWrite = true;
+      await expect(runClaim({ issueUrl: ISSUE_URL })).rejects.toThrow(/not recorded as claimed locally/);
       expect(fake.comments).toHaveLength(1);
     },
     TIMEOUT_MS,
