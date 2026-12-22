@@ -562,6 +562,71 @@ describe('runPost', () => {
   });
 });
 
+describe('runPost when the reply is lost (#2196)', () => {
+  const DATE = 'Tue, 22 Dec 2026 12:00:00 GMT';
+  const JUST_NOW = '2026-12-22T12:00:00Z';
+  const FOUND_URL = `${TEST_PR_URL}#issuecomment-5`;
+  const comment = (over: object = {}) => ({
+    html_url: FOUND_URL,
+    body: 'Thanks!',
+    created_at: JUST_NOW,
+    user: { id: 1, login: 'me' },
+    ...over,
+  });
+
+  /** An Octokit whose post fails with `status` and whose thread then holds `listed`. */
+  function octokitWith(listed: object[], status = 502) {
+    const createComment = vi.fn().mockRejectedValue(Object.assign(new Error('Server Error'), { status }));
+    const listComments = vi.fn().mockResolvedValue({ data: listed });
+    const getAuthenticated = vi.fn().mockResolvedValue({ data: { id: 1, login: 'me' }, headers: { date: DATE } });
+    mockGetOctokit.mockReturnValue({ issues: { createComment, listComments }, users: { getAuthenticated } } as never);
+    return { createComment, listComments, getAuthenticated };
+  }
+
+  beforeEach(() => {
+    vi.clearAllMocks();
+    mockRequireGitHubToken.mockReturnValue('ghp_test123');
+    mockParseGitHubUrl.mockReturnValue({ owner: 'owner', repo: 'repo', number: 42, type: 'pull' });
+    const consoleSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
+    return () => consoleSpy.mockRestore();
+  });
+
+  it("finds the comment by GitHub's clock, whatever the local clock says", async () => {
+    const { createComment, listComments } = octokitWith([comment({ body: 'Thanks!\r\n' })]);
+    const result = await runPost({ url: TEST_PR_URL, message: 'Thanks!' });
+    expect(result.commentUrl).toBe(FOUND_URL);
+    expect(createComment).toHaveBeenCalledTimes(1);
+    expect(listComments.mock.calls[0][0].since).toMatch(/^2026-12-22T11:59:5/);
+  });
+
+  it.each([
+    ["someone else's", { user: { id: 2, login: 'other' } }],
+    ['a different', { body: 'Thanks a lot!' }],
+    ['an older, just edited', { created_at: '2026-12-22T11:00:00Z' }],
+  ])('does not take %s comment for the lost one', async (_label, over) => {
+    octokitWith([comment(over)]);
+    await expect(runPost({ url: TEST_PR_URL, message: 'Thanks!' })).rejects.toThrow(
+      'Posting the comment failed (Server Error) and it was not found on owner/repo#42; check there before posting again',
+    );
+  });
+
+  it('says the comment may be there when the lookup fails too', async () => {
+    octokitWith([]).listComments.mockRejectedValue(new Error('socket hang up'));
+    await expect(runPost({ url: TEST_PR_URL, message: 'Thanks!' })).rejects.toThrow(
+      /lookup for it failed too \(socket hang up\); it may be on owner\/repo#42/,
+    );
+  });
+
+  it('passes a refusal through unchanged, without a lookup', async () => {
+    const { getAuthenticated } = octokitWith([comment()], 403);
+    await expect(runPost({ url: TEST_PR_URL, message: 'Thanks!' })).rejects.toMatchObject({
+      message: 'Server Error',
+      status: 403,
+    });
+    expect(getAuthenticated).not.toHaveBeenCalled();
+  });
+});
+
 describe('runClaim', () => {
   beforeEach(() => {
     vi.clearAllMocks();

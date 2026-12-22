@@ -9,10 +9,43 @@ import { warn } from './logger.js';
 
 const MODULE = 'github';
 
+/** The request options {@link isSafeToRepeat} reads; `url` is the route template or a full URL. */
+interface RequestShape {
+  method: string;
+  url: string;
+  query?: unknown;
+}
+
+const IDEMPOTENT_METHODS = new Set(['GET', 'HEAD', 'PUT', 'DELETE']);
+
+/** Whether sending the request again, after a first one GitHub carried out, changes nothing more. */
+function isSafeToRepeat({ method, url, query }: RequestShape): boolean {
+  if (IDEMPOTENT_METHODS.has(method)) return true;
+  // State sync: sets whole file contents, so a repeat writes the same thing.
+  if (method === 'PATCH' && url === '/gists/{gist_id}') return true;
+  // GraphQL reads are POSTs too.
+  return url.endsWith('/graphql') && typeof query === 'string' && !/\bmutation\b/.test(query);
+}
+
+/**
+ * Turns plugin-retry off for writes that are not safe to repeat (#2196). It
+ * retries any 5xx or dropped connection, and GitHub may have carried the
+ * request out before the reply was lost: the retry then posts a second
+ * comment. Rate-limit retries belong to plugin-throttling and stay on, because
+ * a request rejected with 403 or 429 was not carried out.
+ */
+function retryOnlyRepeatable(octokit: Pick<Octokit, 'hook'>): void {
+  octokit.hook.before('request', (options) => {
+    if (isSafeToRepeat(options)) return;
+    // Replaced, not mutated: `options.request` can be the client's shared defaults object.
+    options.request = { ...options.request, retries: 0 };
+  });
+}
+
 // Plugin order matches octokit.js's own composition (retry, then throttling):
 // throttling must be the outermost layer so its Bottleneck-based queueing sees
 // rate-limit errors first, before plugin-retry's own request-level retries.
-const ThrottledOctokit = Octokit.plugin(retry, throttling);
+const ThrottledOctokit = Octokit.plugin(retry, throttling, retryOnlyRepeatable);
 
 /** Rate limit info returned by {@link checkRateLimit}. */
 export interface RateLimitInfo {
@@ -79,7 +112,9 @@ export function getRateLimitCallbacks() {
  *
  * The client retries on primary rate limits (up to 2 retries) and
  * secondary rate limits (up to 3 retries), and separately retries
- * transient 5xx/network errors (up to 3 retries) via `@octokit/plugin-retry`.
+ * transient 5xx/network errors (up to 3 retries) via `@octokit/plugin-retry`,
+ * except for writes a repeat would duplicate (POST, most PATCH): a caller
+ * whose write fails that way must look for the result before sending it again.
  *
  * @param token - GitHub personal access token
  * @returns Authenticated Octokit instance with rate limit throttling

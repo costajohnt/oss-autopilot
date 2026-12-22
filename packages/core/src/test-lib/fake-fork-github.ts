@@ -190,12 +190,13 @@ export function fakeOctokit(world: FakeWorld) {
     const name = `${owner}/${repo}`;
     const override = world.restOverride?.[name];
     const fork = find(world, owner, repo);
-    const isFork = override ? override.fork : (fork?.isFork ?? true);
-    const hasParent = override ? override.parent : Boolean(fork?.parent);
+    if (!fork) throw Object.assign(new Error('Not Found'), { status: 404 });
+    const isFork = override ? override.fork : (fork.isFork ?? true);
+    const hasParent = override ? override.parent : Boolean(fork.parent);
     return {
       data: {
         fork: isFork,
-        parent: hasParent ? { full_name: fork?.parent ?? 'x/y' } : undefined,
+        parent: hasParent ? { full_name: fork.parent ?? 'x/y' } : undefined,
         owner: { login: override?.owner ?? owner },
       },
     };
