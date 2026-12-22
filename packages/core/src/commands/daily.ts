@@ -1134,7 +1134,8 @@ export function toDailyOutput(result: DailyCheckResult): DailyOutput {
   return {
     digest: deduplicateDigest(result.digest),
     capacity: result.capacity,
-    summary: result.summary,
+    // Rendered from raw titles and reply excerpts, so the whole string is data (#2173).
+    summary: wrapUntrustedContent(result.summary, 'daily-summary', { source: 'daily-summary' }),
     briefSummary: result.briefSummary,
     actionableIssues: compactActionableIssues(result.actionableIssues),
     attention: result.attention,
