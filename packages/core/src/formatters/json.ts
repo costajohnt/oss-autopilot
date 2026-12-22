@@ -495,8 +495,10 @@ export const StatusOutputSchema = z.object({
     mergeRate: z.string(),
     needsResponse: z.number().int().nonnegative(),
   }),
-  lastRunAt: z.string(),
+  /** When `daily` last ran; absent when it never did (#2184). */
+  lastRunAt: z.string().optional(),
   offline: z.boolean().optional(),
+  /** With `offline`: same time as `lastRunAt`, absent under the same condition. */
   lastUpdated: z.string().optional(),
   warnings: z.array(DailyWarningSchema).optional(),
   pacing: PacingStatusSchema.optional(),

@@ -97,6 +97,8 @@ node "${CLAUDE_PLUGIN_ROOT}/packages/core/dist/cli.bundle.cjs" setup --set dorma
 - "When should I warn you about approaching dormancy?"
 - Options: "5 days before", "7 days before", "10 days before"
 
+`approachingDays` counts days of inactivity, not days left, so set NUMBER to the Question 2 answer minus the chosen days: with a dormant threshold of 30 and "5 days before", NUMBER is 25. The CLI refuses a value that is not below `dormantDays`; NUMBER must also be at least 1.
+
 ```bash
 node "${CLAUDE_PLUGIN_ROOT}/packages/core/dist/cli.bundle.cjs" setup --set approachingDays=NUMBER --json
 ```

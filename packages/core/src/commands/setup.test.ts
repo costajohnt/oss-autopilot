@@ -34,6 +34,7 @@ vi.mock('./validation.js', () => ({
 }));
 
 import { getStateManager, maybeCheckpoint, getSetupKeys } from '../core/index.js';
+import { ValidationError } from '../core/errors.js';
 import { runSetup, runCheckSetup } from './setup.js';
 import type { SetupSetOutput, SetupRequiredOutput } from './setup.js';
 
@@ -499,7 +500,7 @@ describe('runSetup', () => {
   });
 
   it('should reject negative minRepoScoreThreshold', async () => {
-    await expect(runSetup({ set: ['minRepoScoreThreshold=-1'] })).rejects.toThrow(/non-negative integer/);
+    await expect(runSetup({ set: ['minRepoScoreThreshold=-1'] })).rejects.toThrow(/integer from 0 to 10/);
   });
 
   it('should set skippedIssuesPath', async () => {
@@ -578,9 +579,98 @@ describe('runSetup', () => {
     await expect(runSetup({ set: ['autoFormatBeforePush=yes'] })).rejects.toThrow(/must be "true" or "false"/i);
   });
 
-  it('should not complete=true when value is not true', async () => {
-    await runSetup({ set: ['complete=false'] });
+  it('should reject complete with any value but true', async () => {
+    await expect(runSetup({ set: ['complete=false'] })).rejects.toThrow(/complete was not changed/);
     expect(mockMarkSetupComplete).not.toHaveBeenCalled();
+  });
+
+  describe('values a setting cannot store (#2154, #2182)', () => {
+    it.each(['languages', 'labels'])('%s drops empty entries, and an empty value clears the list', async (key) => {
+      const trimmed = (await runSetup({ set: [`${key}=go, ,rust,,go`] })) as SetupSetOutput;
+      expect(mockUpdateConfig).toHaveBeenLastCalledWith({ [key]: ['go', 'rust'] });
+      expect(trimmed.settings[key]).toBe('go, rust');
+
+      const cleared = (await runSetup({ set: [`${key}=`] })) as SetupSetOutput;
+      expect(mockUpdateConfig).toHaveBeenLastCalledWith({ [key]: [] });
+      expect(cleared.settings[key]).toBe('(empty)');
+    });
+
+    it.each([
+      'squashByDefault=no',
+      'squashByDefault=',
+      'includeDocIssues=yes',
+      'includeDocIssues=TRUE',
+      'trustOwnRepoWrites=1',
+      'minRepoScoreThreshold=50',
+      'minRepoScoreThreshold=11',
+      'minRepoScoreThreshold=',
+      'diffTool=vs-code',
+      'scope=Beginner',
+      'projectCategories=dev-tools',
+      'preferredOrgs=vercel/next.js',
+      'untrackedOrgs=my_employer',
+      'untrackedOrgs=my employer',
+      'approachingDays=30',
+      'approachingDays=45',
+      'languages',
+      'aiPolicyBlocklist',
+    ])('rejects %s before applying any pair', async (setting) => {
+      await expect(runSetup({ set: ['minStars=5', setting] })).rejects.toBeInstanceOf(ValidationError);
+      expect(mockUpdateConfig).not.toHaveBeenCalled();
+      expect(mockMaybeCheckpoint).not.toHaveBeenCalled();
+    });
+
+    it.each(['minStars=', 'maxActivePRs= ', 'maxOpenPRsColdRepo='])(
+      'rejects the empty number in "%s" instead of storing 0',
+      async (setting) => {
+        await expect(runSetup({ set: [setting] })).rejects.toThrow(/non-negative integer/);
+        expect(mockUpdateConfig).not.toHaveBeenCalled();
+      },
+    );
+
+    it('applies nothing when a Gist refresh brings a dormantDays below the new approachingDays', async () => {
+      const state = { config: { ...DEFAULT_CONFIG } };
+      mockGetStateManager.mockReturnValue({
+        getState: () => state,
+        updateConfig: mockUpdateConfig,
+        batch: (fn: () => void) => fn(),
+      } as any);
+      mockMaybeCheckpoint.mockImplementationOnce((_sm, _module, reapply) => {
+        state.config = { ...state.config, dormantThresholdDays: 20 };
+        mockUpdateConfig.mockClear();
+        expect(reapply).toThrow(/must be below dormantDays \(20\)/);
+        return Promise.resolve('LOST');
+      });
+
+      await runSetup({ set: ['approachingDays=22'] });
+      expect(mockUpdateConfig).not.toHaveBeenCalled();
+    });
+
+    it('accepts the top of the score scale', async () => {
+      await runSetup({ set: ['minRepoScoreThreshold=10'] });
+      expect(mockUpdateConfig).toHaveBeenCalledWith({ minRepoScoreThreshold: 10 });
+    });
+
+    it('names what was wrong when no list entry is valid', async () => {
+      await expect(runSetup({ set: ['untrackedOrgs=my_employer'] })).rejects.toThrow(
+        /untrackedOrgs was not changed: no valid entry\. "my_employer" is not a valid GitHub organization name/,
+      );
+    });
+
+    it.each([[['dormantDays=60', 'approachingDays=45']], [['approachingDays=45', 'dormantDays=60']]])(
+      'checks approachingDays against the dormantDays set with it: %j',
+      async (set) => {
+        const result = (await runSetup({ set })) as SetupSetOutput;
+        expect(result.settings).toEqual({ dormantDays: '60', approachingDays: '45' });
+        expect(result.warnings).toBeUndefined();
+      },
+    );
+
+    it('warns when a lower dormantDays leaves the stored approachingDays without effect', async () => {
+      const result = (await runSetup({ set: ['dormantDays=14'] })) as SetupSetOutput;
+      expect(mockUpdateConfig).toHaveBeenCalledWith({ dormantThresholdDays: 14 });
+      expect(result.warnings).toEqual([expect.stringContaining('approachingDays (25) is not below dormantDays (14)')]);
+    });
   });
 
   it('should handle setting with equals in value', async () => {
@@ -606,8 +696,8 @@ describe('runSetup', () => {
     expect(result.warnings).toEqual(expect.arrayContaining([expect.stringContaining('Unknown project categories')]));
   });
 
-  it('should handle all-invalid projectCategories', async () => {
-    const result = (await runSetup({ set: ['projectCategories=bad1,bad2'] })) as SetupSetOutput;
+  it('should clear projectCategories when set to an empty value', async () => {
+    const result = (await runSetup({ set: ['projectCategories='] })) as SetupSetOutput;
     expect(mockUpdateConfig).toHaveBeenCalledWith({ projectCategories: [] });
     expect(result.settings.projectCategories).toBe('(empty)');
   });

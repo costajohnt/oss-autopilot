@@ -51,7 +51,7 @@ export type ConfigCommandOutput = ConfigOutput | ConfigSetOutput | ConfigListKey
 
 function validateScope(value: string): IssueScope {
   if (!(ISSUE_SCOPES as readonly string[]).includes(value)) {
-    throw new Error(`Invalid scope "${value}". Valid scopes: ${ISSUE_SCOPES.join(', ')}`);
+    throw new ValidationError(`Invalid scope "${value}". Valid scopes: ${ISSUE_SCOPES.join(', ')}`);
   }
   return value as IssueScope;
 }
@@ -115,7 +115,7 @@ export async function runConfig(options: ConfigOptions): Promise<ConfigCommandOu
   }
 
   if (!options.value) {
-    throw new Error('Value required');
+    throw new ValidationError('Value required');
   }
   const { key, value } = options;
 
@@ -125,20 +125,21 @@ export async function runConfig(options: ConfigOptions): Promise<ConfigCommandOu
     return runSetupKey(key, value);
   }
 
-  const apply = (): void => applyConfigKey(stateManager, key, value);
-  apply();
+  applyConfigKey(stateManager, key, value);
 
   // Push the config mutation to the Gist in gist mode (no-op locally).
   // Without this the change only hits the local cache and the next
   // bootstrap reverts it from the Gist (#1440).
-  const gistSyncWarning = await maybeCheckpoint(stateManager, MODULE, apply);
+  const gistSyncWarning = await maybeCheckpoint(stateManager, MODULE, () =>
+    applyConfigKey(stateManager, key, value, true),
+  );
   return { success: true, key, value, ...(gistSyncWarning && { gistSyncWarning }) };
 }
 
 /**
  * Set a setup-scoped key via `setup --set key=value`. Setup skips some
- * values without storing anything (e.g. `complete` with anything but
- * `true`); that is an error here, never a success (#1887).
+ * values without storing anything (e.g. an `avoidRepos` list with no valid
+ * entry); that is an error here, never a success (#1887).
  */
 async function runSetupKey(key: string, value: string): Promise<ConfigSetOutput> {
   const result = await runSetup({ set: [`${key}=${value}`] });
@@ -158,8 +159,12 @@ async function runSetupKey(key: string, value: string): Promise<ConfigSetOutput>
 /**
  * Apply one config key. Reads the current config fresh so the Gist conflict
  * path can re-run it on a refreshed baseline without stale array merges.
+ *
+ * `isReapply` marks such a re-run. `maybeCheckpoint` does one before every
+ * Gist push, when the first run has already removed the entry a `remove-*` key
+ * names, so a missing entry is then the wanted result and not an error (#2182).
  */
-function applyConfigKey(stateManager: StateManager, key: string, value: string): void {
+function applyConfigKey(stateManager: StateManager, key: string, value: string, isReapply = false): void {
   const currentConfig = stateManager.getState().config;
   switch (key) {
     case 'username': {
@@ -179,8 +184,8 @@ function applyConfigKey(stateManager: StateManager, key: string, value: string):
       break;
     }
     case 'remove-label': {
-      if (!currentConfig.labels.includes(value)) {
-        throw new Error(
+      if (!isReapply && !currentConfig.labels.includes(value)) {
+        throw new ValidationError(
           `Label "${value}" is not currently configured. Current labels: ${currentConfig.labels.join(', ')}`,
         );
       }
@@ -199,11 +204,12 @@ function applyConfigKey(stateManager: StateManager, key: string, value: string):
       // Not validated: a stored scope a newer release added must be removable (#2005).
       const existingScopes = currentConfig.scope ?? [];
       if (!existingScopes.includes(value)) {
-        throw new Error(`Scope "${value}" is not currently set`);
+        if (isReapply) break;
+        throw new ValidationError(`Scope "${value}" is not currently set`);
       }
       const filtered = existingScopes.filter((s) => s !== value);
       if (filtered.length === 0) {
-        throw new Error('Cannot remove the last scope. Use setup to clear scopes entirely.');
+        throw new ValidationError('Cannot remove the last scope. Use setup to clear scopes entirely.');
       }
       stateManager.updateConfig({ scope: filtered });
       break;
@@ -211,7 +217,7 @@ function applyConfigKey(stateManager: StateManager, key: string, value: string):
     case 'exclude-repo': {
       const parts = value.split('/');
       if (parts.length !== 2 || !parts[0] || !parts[1]) {
-        throw new Error(
+        throw new ValidationError(
           `Invalid repo format "${value}". Use "owner/repo" format. To exclude an entire org, use: config exclude-org ${value}`,
         );
       }
@@ -226,7 +232,7 @@ function applyConfigKey(stateManager: StateManager, key: string, value: string):
     }
     case 'exclude-org': {
       if (value.includes('/')) {
-        throw new Error(
+        throw new ValidationError(
           `Invalid org name "${value}". Use just the org name (e.g., "facebook"), not "owner/repo" format. To exclude a specific repo, use: config exclude-repo ${value}`,
         );
       }
@@ -239,13 +245,36 @@ function applyConfigKey(stateManager: StateManager, key: string, value: string):
       }
       break;
     }
+    case 'remove-exclude-repo': {
+      const valueLower = value.toLowerCase();
+      if (!isReapply && !currentConfig.excludeRepos.some((r) => r.toLowerCase() === valueLower)) {
+        throw new ValidationError(
+          `Repo "${value}" is not excluded. Excluded repos: ${currentConfig.excludeRepos.join(', ') || '(none)'}`,
+        );
+      }
+      stateManager.updateConfig({
+        excludeRepos: currentConfig.excludeRepos.filter((r) => r.toLowerCase() !== valueLower),
+      });
+      break;
+    }
+    case 'remove-exclude-org': {
+      const currentOrgs = currentConfig.excludeOrgs ?? [];
+      const valueLower = value.toLowerCase();
+      if (!isReapply && !currentOrgs.some((o) => o.toLowerCase() === valueLower)) {
+        throw new ValidationError(
+          `Org "${value}" is not excluded. Excluded orgs: ${currentOrgs.join(', ') || '(none)'}`,
+        );
+      }
+      stateManager.updateConfig({ excludeOrgs: currentOrgs.filter((o) => o.toLowerCase() !== valueLower) });
+      break;
+    }
     case 'add-avoid-repo': {
       // Same owner/repo shape as exclude-repo, but no cleanupExcludedData
       // call: avoidRepos is a soft ranking penalty, not a hard exclusion,
       // so tracked data for the repo stays intact (#1464).
       const parts = value.split('/');
       if (parts.length !== 2 || !parts[0] || !parts[1]) {
-        throw new Error(`Invalid repo format "${value}". Use "owner/repo" format.`);
+        throw new ValidationError(`Invalid repo format "${value}". Use "owner/repo" format.`);
       }
       const currentAvoid = currentConfig.avoidRepos ?? [];
       const valueLower = value.toLowerCase();
@@ -257,8 +286,8 @@ function applyConfigKey(stateManager: StateManager, key: string, value: string):
     case 'remove-avoid-repo': {
       const currentAvoid = currentConfig.avoidRepos ?? [];
       const valueLower = value.toLowerCase();
-      if (!currentAvoid.some((r) => r.toLowerCase() === valueLower)) {
-        throw new Error(
+      if (!isReapply && !currentAvoid.some((r) => r.toLowerCase() === valueLower)) {
+        throw new ValidationError(
           `Repo "${value}" is not on the avoid list. Current avoid list: ${currentAvoid.join(', ') || '(empty)'}`,
         );
       }
@@ -278,8 +307,8 @@ function applyConfigKey(stateManager: StateManager, key: string, value: string):
     case 'remove-boost-issue-type': {
       const currentTypes = currentConfig.boostIssueTypes ?? [];
       const valueLower = value.toLowerCase();
-      if (!currentTypes.some((t) => t.toLowerCase() === valueLower)) {
-        throw new Error(
+      if (!isReapply && !currentTypes.some((t) => t.toLowerCase() === valueLower)) {
+        throw new ValidationError(
           `Issue type "${value}" is not on the boost list. Current boost list: ${currentTypes.join(', ') || '(empty)'}`,
         );
       }
@@ -292,7 +321,7 @@ function applyConfigKey(stateManager: StateManager, key: string, value: string):
     }
     case 'diffTool': {
       if (!(DIFF_TOOLS as readonly string[]).includes(value)) {
-        throw new Error(`Invalid diffTool "${value}". Valid options: ${DIFF_TOOLS.join(', ')}`);
+        throw new ValidationError(`Invalid diffTool "${value}". Valid options: ${DIFF_TOOLS.join(', ')}`);
       }
       stateManager.updateConfig({ diffTool: value });
       break;

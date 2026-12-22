@@ -13,6 +13,7 @@ import {
 } from './scout-bridge.js';
 import { SearchStrategySchema, type SearchStrategy } from '@oss-scout/core';
 import { classifyLinkedPR, getStateManager, maybeCheckpoint } from '../core/index.js';
+import { ValidationError } from '../core/errors.js';
 import { type SearchOutput } from '../formatters/json.js';
 import { gradeFromCandidate, reconcileRecommendation } from '../core/issue-grading.js';
 import { computeStrategy } from '../core/strategy.js';
@@ -113,7 +114,7 @@ export function readExcludeFile(path: string): string[] {
  * clear message instead of silently running all phases. Returns `undefined`
  * for an absent/empty value so scout falls back to its default rotation.
  *
- * @throws {Error} If any token is not a valid scout strategy.
+ * @throws {ValidationError} If any token is not a valid scout strategy.
  */
 export function parseSearchStrategies(raw: string | undefined): SearchStrategy[] | undefined {
   if (raw === undefined) return undefined;
@@ -126,7 +127,7 @@ export function parseSearchStrategies(raw: string | undefined): SearchStrategy[]
   for (const token of tokens) {
     const parsed = SearchStrategySchema.safeParse(token);
     if (!parsed.success) {
-      throw new Error(
+      throw new ValidationError(
         `Unknown search strategy "${token}". Valid strategies: merged, orgs, starred, broad, maintained, all`,
       );
     }

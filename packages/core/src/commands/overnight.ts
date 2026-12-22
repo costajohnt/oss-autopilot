@@ -469,7 +469,7 @@ export async function runOvernightImplementBlocked(
   const last = sm.getLastOvernight();
   if (!last) throw new Error('No overnight run recorded yet; run `overnight` first.');
   if (options.url !== last.implementUrl) {
-    throw new Error(`${options.url} is not tonight's implement item (${last.implementUrl ?? 'none queued'})`);
+    throw new ValidationError(`${options.url} is not tonight's implement item (${last.implementUrl ?? 'none queued'})`);
   }
   const note = options.note ?? (options.fromReport ? readPreparerReport(options.fromReport).note : undefined);
   const attempt = { url: options.url, attemptedAt: new Date().toISOString(), outcome: 'blocked' as const, note };
@@ -801,7 +801,7 @@ export interface ScheduleOutput {
 export function resolveClaudePath(claudePath: string, envPath: string | undefined = process.env.PATH): string {
   const hint = 'pass --claude-path "$(command -v claude)"';
   if (path.isAbsolute(claudePath)) {
-    if (!fs.existsSync(claudePath)) throw new Error(`--claude-path ${claudePath} does not exist; ${hint}`);
+    if (!fs.existsSync(claudePath)) throw new ValidationError(`--claude-path ${claudePath} does not exist; ${hint}`);
     return claudePath;
   }
   for (const dir of (envPath ?? '').split(path.delimiter)) {
@@ -814,7 +814,7 @@ export function resolveClaudePath(claudePath: string, envPath: string | undefine
 
 export function runOvernightSchedule(options: ScheduleOptions): ScheduleOutput {
   if (!Number.isInteger(options.hour) || options.hour < 0 || options.hour > 23) {
-    throw new Error(`--hour must be an integer 0-23, got ${options.hour}`);
+    throw new ValidationError(`--hour must be an integer 0-23, got ${options.hour}`);
   }
   const claudePath = resolveClaudePath(options.claudePath);
   const plistPath = path.join(os.homedir(), 'Library', 'LaunchAgents', `${LAUNCHD_LABEL}.plist`);

@@ -71,12 +71,12 @@ describe.skipIf(!BUNDLE_EXISTS)('status --json E2E', () => {
     expect(json).toHaveProperty('timestamp');
   });
 
-  it('should include stats and lastRunAt in data', async () => {
+  it('should include stats, and no lastRunAt before the first daily run (#2184)', async () => {
     const { json } = await runStatus({ GITHUB_TOKEN: '' });
     expect(json, 'CLI should return parseable JSON output').not.toBeNull();
     const data = json.data;
     expect(data).toHaveProperty('stats');
-    expect(data).toHaveProperty('lastRunAt');
+    expect(data).not.toHaveProperty('lastRunAt');
   });
 
   it('should return stats with expected fields', async () => {

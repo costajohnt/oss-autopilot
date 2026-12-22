@@ -610,15 +610,23 @@ export class StateManager {
     this.autoSave();
   }
 
+  /** The key `repo`'s review stamp is stored under, in whatever letter case (#2179); `repo` when there is none. */
+  private guidelinesReviewKey(repo: string): string {
+    const keys = Object.keys(this.state.guidelinesReviews ?? {});
+    if (keys.includes(repo)) return repo;
+    return keys.find((key) => key.toLowerCase() === repo.toLowerCase()) ?? repo;
+  }
+
   /** Record that the user approved the guidelines text hashing to `sha256` for `repo` (#1929). */
   markGuidelinesReviewed(repo: string, sha256: string, reviewedAt: string): void {
-    this.state.guidelinesReviews = { ...this.state.guidelinesReviews, [repo]: { reviewedAt, sha256 } };
+    const key = this.guidelinesReviewKey(repo);
+    this.state.guidelinesReviews = { ...this.state.guidelinesReviews, [key]: { reviewedAt, sha256 } };
     this.autoSave();
   }
 
   /** The review stamp for `repo`, or undefined when none is recorded or the entry is unreadable (#1929). */
   getGuidelinesReview(repo: string): GuidelinesReview | undefined {
-    const parsed = GuidelinesReviewSchema.safeParse(this.state.guidelinesReviews?.[repo]);
+    const parsed = GuidelinesReviewSchema.safeParse(this.state.guidelinesReviews?.[this.guidelinesReviewKey(repo)]);
     return parsed.success ? parsed.data : undefined;
   }
 

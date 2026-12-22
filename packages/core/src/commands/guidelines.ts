@@ -189,7 +189,7 @@ function labelStoredGuidelines(repo: string, content: string, reviewedAt: string
 
 function validateRepo(repo: string): void {
   if (!REPO_ID_PATTERN.test(repo)) {
-    throw new Error(`Invalid repo identifier "${repo}". Expected "owner/repo" format.`);
+    throw new ValidationError(`Invalid repo identifier "${repo}". Expected "owner/repo" format.`);
   }
 }
 
@@ -312,7 +312,7 @@ export async function runGuidelinesStore(options: StoreOptions): Promise<Guideli
     );
   }
   if (!options.content || options.content.length === 0) {
-    throw new Error('Cannot store empty content. Use `guidelines reset` to delete a guidelines file.');
+    throw new ValidationError('Cannot store empty content. Use `guidelines reset` to delete a guidelines file.');
   }
   assertSha256(options.content, options.expectSha256);
   const sm = getStateManager();
@@ -337,11 +337,15 @@ export async function runGuidelinesStore(options: StoreOptions): Promise<Guideli
   };
 }
 
+/** Whether `url` is in `repo`, whatever the letter case of either: GitHub names ignore it (#2179). */
+function isUrlInRepo(url: string, repo: string): boolean {
+  return url.toLowerCase().startsWith(`https://github.com/${repo.toLowerCase()}/`);
+}
+
 /** Merged and closed PRs of `repo` whose comment bundle was fetched but not yet marked extracted. */
 function fetchedUnextractedPRUrls(sm: ReturnType<typeof getStateManager>, repo: string): string[] {
-  const repoUrlPrefix = `https://github.com/${repo}/`;
   return [...(sm.getMergedPRs() ?? []), ...(sm.getClosedPRs() ?? [])]
-    .filter((pr) => pr.url.startsWith(repoUrlPrefix) && pr.commentsFetchedAt && !pr.learningsExtractedAt)
+    .filter((pr) => isUrlInRepo(pr.url, repo) && pr.commentsFetchedAt && !pr.learningsExtractedAt)
     .map((pr) => pr.url);
 }
 
@@ -444,10 +448,8 @@ export async function runFetchCorpus(options: FetchCorpusOptions): Promise<Fetch
     ...closed.map((pr) => ({ url: pr.url, timestamp: pr.closedAt, alreadyFetched: !!pr.commentsFetchedAt })),
   ];
 
-  const repoUrlPrefix = `https://github.com/${options.repo}/`;
-
   const eligible = candidates.filter((c) => {
-    if (!c.url.startsWith(repoUrlPrefix)) return false;
+    if (!isUrlInRepo(c.url, options.repo)) return false;
     // Date.parse('') is NaN, and `NaN < cutoffMs` is false — the previous
     // form silently passed PRs with empty/malformed timestamps through the
     // recency cliff (#1204). Number.isFinite filters those out explicitly.

@@ -3,6 +3,7 @@ import path from 'node:path';
 import { loadSkippedIssues } from './skip-file-parser.js';
 import { getStateManager } from '../core/index.js';
 import { getMachinePath } from '../core/local-config.js';
+import { ValidationError } from '../core/errors.js';
 
 // Keep in sync with GITHUB_URL_RE in skip-file-parser.ts. Captures are kept
 // (despite being unused here) so the regex stays byte-identical to the parser
@@ -52,7 +53,7 @@ export function runSkipAdd(options: SkipAddOptions): SkipAddOutput {
   }
 
   if (!GITHUB_URL_RE.test(options.issueUrl)) {
-    throw new Error(`Invalid GitHub issue or PR URL: ${options.issueUrl}`);
+    throw new ValidationError(`Invalid GitHub issue or PR URL: ${options.issueUrl}`);
   }
 
   const existing = loadSkippedIssues(skipFilePath);

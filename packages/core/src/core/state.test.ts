@@ -1479,6 +1479,13 @@ describe('StateManager merged PRs', () => {
       expect(stateManager.getGuidelinesReview('other/repo')?.sha256).toBe('bb');
     });
 
+    it('keeps one review stamp for a repo typed in different letter case (#2179)', () => {
+      stateManager.markGuidelinesReviewed('Owner/Repo', 'aa', '2026-11-19T10:00:00.000Z');
+      stateManager.markGuidelinesReviewed('owner/repo', 'bb', '2026-11-19T11:00:00.000Z');
+      expect(stateManager.getGuidelinesReview('Owner/Repo')?.sha256).toBe('bb');
+      expect(Object.keys(stateManager.getState().guidelinesReviews ?? {})).toEqual(['Owner/Repo']);
+    });
+
     it('ignores an unreadable review entry on read and keeps the readable ones (#1929)', () => {
       stateManager.markGuidelinesReviewed('owner/repo', 'aa', '2026-11-19T10:00:00.000Z');
       const reviews = stateManager.getState().guidelinesReviews as Record<string, unknown>;

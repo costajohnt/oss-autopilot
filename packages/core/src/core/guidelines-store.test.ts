@@ -131,6 +131,22 @@ describe('getGuidelines / setGuidelines / deleteGuidelines', () => {
     expect(() => deleteGuidelines(null, 'owner/repo')).toThrow(GuidelinesNotAvailableError);
   });
 
+  it('finds, replaces and deletes the one file of a repo typed in another letter case (#2179)', () => {
+    const store = makeStubStore();
+    setGuidelines(store, 'Owner/Repo', 'first');
+    expect(getGuidelines(store, 'owner/repo')).toBe('first');
+
+    setGuidelines(store, 'owner/repo', 'second');
+    expect(getGuidelines(store, 'Owner/Repo')).toBe('second');
+    expect(listGuidelinesRepos(store)).toEqual(['Owner/Repo']);
+
+    // Twice: maybeCheckpoint repeats the mutation, and that must not add a file for the typed name.
+    deleteGuidelines(store, 'OWNER/REPO');
+    deleteGuidelines(store, 'OWNER/REPO');
+    expect(getGuidelines(store, 'Owner/Repo')).toBeNull();
+    expect(store.listDocuments(GUIDELINES_FILE_PREFIX)).toEqual([guidelinesFilename('Owner/Repo')]);
+  });
+
   it('round-trip: set, get, delete, get returns null', () => {
     const store = makeStubStore();
     setGuidelines(store, 'owner/repo', 'x');

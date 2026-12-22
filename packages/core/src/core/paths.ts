@@ -10,6 +10,7 @@
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 import * as os from 'node:os';
+import { warn } from './logger.js';
 
 /** The passwd home directory, independent of `$HOME`; null when there is no passwd entry. */
 function realHomeDir(): string | null {
@@ -35,11 +36,32 @@ export function resolveDataDir(): string {
   return path.join(home, '.oss-autopilot');
 }
 
+/** Set after the first failed chmod, so a folder that cannot be tightened is reported once per process. */
+let hasWarnedAboutMode = false;
+
+/**
+ * Take group and other access off the user's own data directory (#2176). It
+ * can exist as 0755: `mkdir -p -m 700 ~/.oss-autopilot/logs` applies the mode
+ * to `logs` only. A directory someone else owns is left alone, and a chmod
+ * the filesystem refuses is a warning, because the state is still usable.
+ */
+function tightenDataDir(dir: string): void {
+  const stat = fs.statSync(dir);
+  if (stat.uid !== process.getuid?.() || (stat.mode & 0o077) === 0) return;
+  try {
+    fs.chmodSync(dir, 0o700);
+  } catch (err) {
+    if (hasWarnedAboutMode) return;
+    hasWarnedAboutMode = true;
+    warn('paths', `${dir} is accessible to other users and could not be restricted to mode 0700: ${String(err)}`);
+  }
+}
+
 /**
  * Returns the oss-autopilot data directory path, creating it if it does not exist.
  *
  * The directory is located at `~/.oss-autopilot/` and serves as the root for
- * all persisted user data (state, backups, cache).
+ * all persisted user data (state, backups, cache). It is kept at mode 0700.
  *
  * @returns Absolute path to the data directory (e.g., `/Users/you/.oss-autopilot`)
  *
@@ -49,7 +71,9 @@ export function resolveDataDir(): string {
  */
 export function getDataDir(): string {
   const dir = resolveDataDir();
-  if (!fs.existsSync(dir)) {
+  if (fs.existsSync(dir)) {
+    tightenDataDir(dir);
+  } else {
     fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
   }
   return dir;

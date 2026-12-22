@@ -10,7 +10,7 @@
  */
 
 import type { Command } from 'commander';
-import { errorMessage, resolveErrorCode } from './core/errors.js';
+import { ValidationError, errorMessage, resolveErrorCode } from './core/errors.js';
 import { outputJson, outputJsonError, outputJsonValidated } from './formatters/json.js';
 import type { ZodType } from 'zod';
 import { pacingLines } from './core/pacing.js';
@@ -89,6 +89,23 @@ export function handleCommandError(err: unknown, json?: boolean): never {
     console.error(`Error: ${msg}`);
   }
   process.exit(1);
+}
+
+/** Parse a whole-number argument. `label` names it in the error, e.g. `count`. Trailing text (`5abc`) is refused. */
+function parsePositiveInteger(value: string, label: string): number {
+  const parsed = Number(value);
+  if (!Number.isSafeInteger(parsed) || parsed < 1) {
+    throw new ValidationError(`Invalid ${label} "${value}". Must be a positive integer.`);
+  }
+  return parsed;
+}
+
+function parsePort(value: string): number {
+  const port = Number(value);
+  if (!Number.isSafeInteger(port) || port < 1 || port > 65_535) {
+    throw new ValidationError(`Invalid port number: "${value}". Must be an integer between 1 and 65535.`);
+  }
+  return port;
 }
 
 /**
@@ -465,14 +482,7 @@ export const commands: CLICommandDef[] = [
               const { runSearch, MAX_SEARCH_RESULTS, DEFAULT_SEARCH_RESULTS, parseSearchStrategies, readExcludeFile } =
                 await import('./commands/search.js');
               const strategies = parseSearchStrategies(options.strategy);
-              let maxResults = DEFAULT_SEARCH_RESULTS;
-              if (count !== undefined) {
-                const parsed = Number(count);
-                if (!Number.isFinite(parsed) || parsed < 1 || !Number.isInteger(parsed)) {
-                  throw new Error(`Invalid count "${count}". Must be a positive integer.`);
-                }
-                maxResults = parsed;
-              }
+              let maxResults = count === undefined ? DEFAULT_SEARCH_RESULTS : parsePositiveInteger(count, 'count');
               if (maxResults > MAX_SEARCH_RESULTS) {
                 console.warn(`Capping search to ${MAX_SEARCH_RESULTS} results (requested: ${maxResults})`);
                 maxResults = MAX_SEARCH_RESULTS;
@@ -547,14 +557,7 @@ export const commands: CLICommandDef[] = [
             options,
             async () => {
               const { runFeatures, MAX_FEATURES_RESULTS } = await import('./commands/features.js');
-              let maxResults = 10;
-              if (count !== undefined) {
-                const parsed = Number(count);
-                if (!Number.isFinite(parsed) || parsed < 1 || !Number.isInteger(parsed)) {
-                  throw new Error(`Invalid count "${count}". Must be a positive integer.`);
-                }
-                maxResults = parsed;
-              }
+              let maxResults = count === undefined ? 10 : parsePositiveInteger(count, 'count');
               if (maxResults > MAX_FEATURES_RESULTS) {
                 console.warn(`Capping features to ${MAX_FEATURES_RESULTS} results (requested: ${maxResults})`);
                 maxResults = MAX_FEATURES_RESULTS;
@@ -563,7 +566,7 @@ export const commands: CLICommandDef[] = [
               if (options.anchorThreshold !== undefined) {
                 const parsed = Number(options.anchorThreshold);
                 if (!Number.isFinite(parsed) || !Number.isInteger(parsed) || parsed < 1 || parsed > 50) {
-                  throw new Error(
+                  throw new ValidationError(
                     `Invalid --anchor-threshold "${options.anchorThreshold}". Must be an integer in [1, 50].`,
                   );
                 }
@@ -573,7 +576,9 @@ export const commands: CLICommandDef[] = [
               if (options.splitRatio !== undefined) {
                 const parsed = Number(options.splitRatio);
                 if (!Number.isFinite(parsed) || parsed < 0 || parsed > 1) {
-                  throw new Error(`Invalid --split-ratio "${options.splitRatio}". Must be a number in [0, 1].`);
+                  throw new ValidationError(
+                    `Invalid --split-ratio "${options.splitRatio}". Must be a number in [0, 1].`,
+                  );
                 }
                 splitRatio = parsed;
               }
@@ -731,10 +736,10 @@ export const commands: CLICommandDef[] = [
             options,
             async () => {
               const { runVetList } = await import('./commands/vet-list.js');
-              const concurrency = options.concurrency ? parseInt(options.concurrency, 10) : undefined;
-              if (concurrency !== undefined && (!Number.isFinite(concurrency) || concurrency < 1)) {
-                throw new Error(`Invalid concurrency "${options.concurrency}". Must be a positive integer.`);
-              }
+              const concurrency =
+                options.concurrency === undefined
+                  ? undefined
+                  : parsePositiveInteger(options.concurrency, 'concurrency');
               return runVetList({ issueListPath: options.path, concurrency, prune: options.prune });
             },
             (data) => {
@@ -881,7 +886,7 @@ export const commands: CLICommandDef[] = [
             async () => {
               const tier = String(options.tier).toLowerCase();
               if (tier !== 'pursue' && tier !== 'maybe' && tier !== 'skip') {
-                throw new Error(`Invalid --tier "${options.tier}". Must be one of: pursue, maybe, skip.`);
+                throw new ValidationError(`Invalid --tier "${options.tier}". Must be one of: pursue, maybe, skip.`);
               }
               return (await import('./commands/list-move-tier.js')).runListMoveTier({
                 issueUrl,
@@ -1341,11 +1346,7 @@ export const commands: CLICommandDef[] = [
         .option('--no-open', 'Do not open browser automatically')
         .action(async (options) => {
           try {
-            const port = parseInt(options.port, 10);
-            if (isNaN(port) || port < 1 || port > 65_535) {
-              console.error(`Invalid port number: "${options.port}". Must be an integer between 1 and 65535.`);
-              process.exit(1);
-            }
+            const port = parsePort(options.port);
             const { serveDashboard } = await import('./commands/dashboard.js');
             await serveDashboard({ port, open: options.open });
           } catch (err) {
@@ -1358,18 +1359,11 @@ export const commands: CLICommandDef[] = [
         .option('--port <port>', 'Port to try first', '3000')
         .option('--json', 'Output as JSON')
         .action(async (options: { port: string; json?: boolean }) => {
-          const port = Number(options.port);
-          if (!Number.isSafeInteger(port) || port < 1 || port > 65_535) {
-            handleCommandError(
-              new Error(`Invalid port number: "${options.port}". Must be an integer between 1 and 65535.`),
-              options.json,
-            );
-          }
           const { DashboardLaunchOutputSchema } = await import('./formatters/json.js');
           const { runDashboardLaunch } = await import('./commands/dashboard-lifecycle.js');
           await executeAction(
             options,
-            () => runDashboardLaunch({ port }),
+            async () => runDashboardLaunch({ port: parsePort(options.port) }),
             (data) => {
               const note = data.status === 'already_running' ? ' (already running)' : '';
               console.log(`Dashboard: ${data.url}${note}`);
@@ -2566,7 +2560,7 @@ Load it with:
         .command('fetch-corpus')
         .description('Fetch raw PR comment bundles for the host extract-learnings prompt to consume')
         .requiredOption('--repo <owner/repo>', 'Repository identifier')
-        .option('--limit <n>', 'Max PRs to process (1-10, default 5)', (v: string) => parseInt(v, 10))
+        .option('--limit <n>', 'Max PRs to process (1-10, default 5)')
         .option('--force', 'Re-fetch even when commentsFetchedAt is already set')
         .option('--json', 'Output as JSON')
         .action(async (options) => {
@@ -2575,7 +2569,7 @@ Load it with:
             async () =>
               (await import('./commands/guidelines.js')).runFetchCorpus({
                 repo: options.repo,
-                limit: options.limit,
+                limit: options.limit === undefined ? undefined : parsePositiveInteger(options.limit, 'limit'),
                 forceRefetch: options.force,
               }),
             (data) => {
@@ -2790,7 +2784,7 @@ function printPolicy(data: import('./commands/policy.js').PolicyGetOutput): void
 /** Read full stdin content. Used when `guidelines store` content isn't passed inline. */
 async function readStdin(): Promise<string> {
   if (process.stdin.isTTY) {
-    throw new Error('No --content provided and stdin is a TTY. Pipe content or pass --content "...".');
+    throw new ValidationError('No --content provided and stdin is a TTY. Pipe content or pass --content "...".');
   }
   let data = '';
   for await (const chunk of process.stdin) data += chunk;

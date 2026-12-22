@@ -55,6 +55,32 @@ describe('getCLIVersion', () => {
   });
 });
 
+// `mkdir -p -m 700 ~/.oss-autopilot/logs` leaves the parent at the umask's mode (#2176).
+describe('getDataDir keeps the folder private', () => {
+  const modeOf = (dir: string) => fs.statSync(dir).mode & 0o777;
+
+  beforeEach(() => {
+    fs.rmSync(resolveDataDir(), { recursive: true, force: true });
+    fs.mkdirSync(resolveDataDir());
+    fs.chmodSync(resolveDataDir(), 0o755);
+  });
+
+  afterEach(() => {
+    vi.restoreAllMocks();
+    fs.rmSync(resolveDataDir(), { recursive: true, force: true });
+  });
+
+  it('tightens an existing folder to 0700', () => {
+    expect(modeOf(getDataDir())).toBe(0o700);
+  });
+
+  it('leaves a folder owned by someone else alone', () => {
+    const uid = process.getuid!();
+    vi.spyOn(process, 'getuid').mockReturnValue(uid + 1);
+    expect(modeOf(getDataDir())).toBe(0o755);
+  });
+});
+
 // A test run once rewrote the real ~/.oss-autopilot/state-cache.json (#1801).
 describe('test isolation from the real data dir (#1801)', () => {
   afterEach(() => {

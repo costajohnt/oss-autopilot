@@ -93,6 +93,17 @@ for name in $(node -p 'Object.keys(require("./package.json").dependencies).join(
       }
     ' "$PREFIX/node_modules/$name/dist/mcp-server.bundle.cjs"
   fi
+  if [ "$name" = "@oss-autopilot/core" ]; then
+    # Test fixtures stay out, and the bundled fonts ship with their licence (#2184).
+    if [ -n "$(find "$PREFIX/node_modules/$name/dist" -name __fixtures__)" ]; then
+      echo "::error::the $name tarball contains __fixtures__" >&2
+      exit 1
+    fi
+    if [ ! -s "$PREFIX/node_modules/$name/dist/dashboard/LICENSE-FONTS" ]; then
+      echo "::error::the $name tarball has no dist/dashboard/LICENSE-FONTS" >&2
+      exit 1
+    fi
+  fi
   expected=$(node -p 'require(process.argv[1]).version' "$PREFIX/node_modules/$name/package.json")
   actual=$(run_bin "$bin" --version)
   if [ "$actual" != "$expected" ]; then

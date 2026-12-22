@@ -74,7 +74,7 @@ describe('MCP post and the repo-language gate (#1909)', () => {
     expect(commentPosts).toEqual([]);
   });
 
-  it('has no way to waive the check: no such parameter, and a smuggled one is ignored', async () => {
+  it('has no way to waive the check: no such parameter, and a smuggled one is refused', async () => {
     const client = await connect();
     const { tools } = await client.listTools();
     for (const name of ['post', 'claim']) {
@@ -88,11 +88,11 @@ describe('MCP post and the repo-language gate (#1909)', () => {
     });
 
     expect(result.isError).toBe(true);
-    expect(text(result)).toContain('language mismatch');
+    expect(text(result)).toContain('Unrecognized key: "allowScriptMismatch"');
     expect(commentPosts).toEqual([]);
   });
 
-  it('claim ignores a smuggled allowScriptMismatch too', async () => {
+  it('claim refuses a smuggled allowScriptMismatch too', async () => {
     const client = await connect();
     const message = '我想处理这个问题，请把它分配给我。我已经找到了解析器崩溃的原因。';
     const result = await client.callTool({
@@ -101,7 +101,7 @@ describe('MCP post and the repo-language gate (#1909)', () => {
     });
 
     expect(result.isError).toBe(true);
-    expect(text(result)).toContain('language mismatch');
+    expect(text(result)).toContain('Unrecognized key: "allowScriptMismatch"');
     expect(commentPosts).toEqual([]);
   });
 

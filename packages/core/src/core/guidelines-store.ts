@@ -89,13 +89,28 @@ export class GuidelinesTooLargeError extends OssAutopilotError {
 }
 
 /**
+ * The file that holds `repo`'s guidelines: the one stored under the same name
+ * in any letter case, because GitHub names ignore it (#2179), else the name a
+ * new file gets. An exact match wins over a file stored in another case.
+ */
+function storedFilename(store: GistStateStore, repo: string): string {
+  const filename = guidelinesFilename(repo);
+  if (store.getDocument(filename)) return filename;
+  const lower = filename.toLowerCase();
+  const stored = store
+    .listDocuments(GUIDELINES_FILE_PREFIX)
+    .find((name) => name.toLowerCase() === lower && store.getDocument(name));
+  return stored ?? filename;
+}
+
+/**
  * Read the guidelines file for a repo from the Gist cache. Returns null when
  * the store is not in Gist mode, the file does not exist, or the file is
  * present but empty (treated as a tombstone left by {@link deleteGuidelines}).
  */
 export function getGuidelines(store: GistStateStore | null, repo: string): string | null {
   if (!store) return null;
-  const content = store.getDocument(guidelinesFilename(repo));
+  const content = store.getDocument(storedFilename(store, repo));
   if (content === null || content === '') return null;
   return content;
 }
@@ -110,7 +125,7 @@ export function setGuidelines(store: GistStateStore | null, repo: string, conten
   if (byteSize > GUIDELINES_MAX_BYTES) {
     throw new GuidelinesTooLargeError(byteSize);
   }
-  store.setDocument(guidelinesFilename(repo), content);
+  store.setDocument(storedFilename(store, repo), content);
 }
 
 /**
@@ -123,7 +138,8 @@ export function deleteGuidelines(store: GistStateStore | null, repo: string): vo
   if (!store) throw new GuidelinesNotAvailableError();
   // setDocument('') is interpreted as deletion; the GistStateStore push path
   // already strips empty-content files before sending to the Gist API.
-  store.setDocument(guidelinesFilename(repo), '');
+  const filename = storedFilename(store, repo);
+  if (store.getDocument(filename)) store.setDocument(filename, '');
 }
 
 /**
