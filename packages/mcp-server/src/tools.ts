@@ -60,6 +60,8 @@ import {
   getConfigKeys,
   getStateManager,
   renderGistWarning,
+  peekStateNotices,
+  takeStateNotices,
   unknownPersistenceModeWarning,
   ConcurrencyError,
   StateLockTimeoutError,
@@ -200,6 +202,11 @@ export async function ensureGistInit(): Promise<GistDegradedCause | null> {
         // a process that COULD reach the Gist after a blip must eventually
         // do so (getStateManagerAsync allows the singleton upgrade).
         gistInitPromise = null;
+      } else if (status === 'local-unreadable') {
+        // Not a choice of local mode, so look again next call; this machine
+        // never used a Gist, so there is no Gist warning to give (#2183).
+        gistDegradedCause = null;
+        gistInitPromise = null;
       } else {
         // Recovery edge (#1431): if the previous resolution was degraded,
         // the next response carries a one-shot notice instead of silently
@@ -293,7 +300,8 @@ function isConcurrencyConflict(e: unknown): boolean {
 export async function reloadExternalState(options: { force?: boolean } = {}): Promise<void> {
   const stateManager = getStateManager();
   if (!stateManager.isGistMode()) {
-    stateManager.reloadIfChanged();
+    // Another process may have switched this machine to the Gist: connect again.
+    if (stateManager.reloadIfChanged() && stateManager.isGistDegraded()) resetGistInitMemo();
     return;
   }
   try {
@@ -307,6 +315,8 @@ export async function reloadExternalState(options: { force?: boolean } = {}): Pr
     if (e instanceof NewerStateVersionError) throw e;
     console.error('[MCP] State reload failed; proceeding on cached state:', e);
   }
+  // The Gist was deleted: only a new bootstrap finds or creates another.
+  if (stateManager.needsGistBootstrap()) resetGistInitMemo();
 }
 
 /**
@@ -316,6 +326,38 @@ export async function reloadExternalState(options: { force?: boolean } = {}): Pr
  */
 function runBody<T>(fn: () => Promise<T>): Promise<T> {
   return getStateManager().runMutation(fn);
+}
+
+interface GistInitOutcome {
+  degradedCause: GistDegradedCause | null;
+  /** Set when init failed hard and a repair tool runs through it. */
+  hardInitWarning: string | null;
+}
+
+async function initGist(isRepairTool: boolean): Promise<GistInitOutcome> {
+  try {
+    return { degradedCause: await ensureGistInit(), hardInitWarning: null };
+  } catch (e) {
+    const reason = gistInitFailureReason(e, isRepairTool);
+    return { degradedCause: null, hardInitWarning: renderGistWarning({ reason }) };
+  }
+}
+
+/**
+ * {@link reloadExternalState}, and Gist init again when the reload found that
+ * a completed init no longer holds: another process joined the Gist, or the
+ * Gist was deleted. Without it the body would run on the offline copy and
+ * report success for a change the next sync may not take in.
+ */
+async function reloadAndInit(
+  before: GistInitOutcome,
+  isRepairTool: boolean,
+  options: { force?: boolean } = {},
+): Promise<GistInitOutcome> {
+  // Null after a degraded init too, which this call has just tried.
+  const wasInitialized = gistInitPromise !== null;
+  await reloadExternalState(options);
+  return wasInitialized && gistInitPromise === null ? initGist(isRepairTool) : before;
 }
 
 type PrCreateOptions = Parameters<typeof planPrCreate>[0];
@@ -328,8 +370,7 @@ const statusLabel = (status: string) => (status === 'warn' || status === 'fail' 
  * title and body: nothing on it is the caller's account of what a check found (#2145). Throws when they do not pass.
  */
 async function prCreateForm(options: PrCreateOptions): Promise<Preview> {
-  const degradedCause = await ensureGistInit();
-  await reloadExternalState();
+  const { degradedCause } = await reloadAndInit(await initGist(false), false);
   const plan = await runBody(() => planPrCreate(options));
   // Git's resolved path, not the argument: a symlink can lead to a directory whose name has a line break.
   if (!singleLineSchema.safeParse(plan.dir).success) {
@@ -393,23 +434,16 @@ function err(e: unknown) {
  */
 function wrapTool<A>(
   fn: (args: A) => Promise<unknown>,
-  options: { gistRepairTool?: boolean } = {},
+  options: { gistRepairTool?: boolean; clearsStateNotices?: boolean } = {},
 ): (args: A) => Promise<ReturnType<typeof ok | typeof err>> {
   return async (args: A) => {
     try {
-      let degradedCause: GistDegradedCause | null;
-      let hardInitWarning: string | null = null;
-      try {
-        degradedCause = await ensureGistInit();
-      } catch (e) {
-        const reason = gistInitFailureReason(e, options.gistRepairTool === true);
-        degradedCause = null;
-        hardInitWarning = renderGistWarning({ reason });
-      }
+      const isRepairTool = options.gistRepairTool === true;
+      let init = await initGist(isRepairTool);
       // Pick up external writes (CLI in a terminal, another machine via the
       // Gist) before running the body — reads stop serving boot-time state
       // and mutations stop tripping the stale-mtime CAS forever (#1439).
-      await reloadExternalState();
+      init = await reloadAndInit(init, isRepairTool);
       let data: unknown;
       try {
         data = await runBody(() => fn(args));
@@ -421,9 +455,10 @@ function wrapTool<A>(
         // own mutation — every mutating tool is an absolute set operation,
         // so re-applying it on a fresh baseline is safe. A second
         // consecutive conflict surfaces as the normal error result.
-        await reloadExternalState({ force: true });
+        init = await reloadAndInit(init, isRepairTool, { force: true });
         data = await runBody(() => fn(args));
       }
+      const { degradedCause, hardInitWarning } = init;
       // PR/issue titles and branch-ref names are written by strangers, and
       // an arbitrary MCP host never sees the plugin's injection-awareness
       // block: fence them in every tool result (#1931). The same walk runs on
@@ -431,6 +466,12 @@ function wrapTool<A>(
       // data the prompts interpolate (prompts.ts), so no surface is left to
       // fence by hand (#1455, #2144).
       data = fenceTitlesDeep(data);
+      // What happened to the user's state (#2183), as in the CLI's JSON
+      // envelope: on every result that can carry it, cleared by `startup`.
+      if (data && typeof data === 'object' && !Array.isArray(data)) {
+        const stateNotices = options.clearsStateNotices ? takeStateNotices() : peekStateNotices();
+        if (stateNotices.length > 0) data = { ...(data as Record<string, unknown>), stateNotices };
+      }
       // Degraded gist mode is surfaced IN the response (#1415), not just on
       // stderr — the consuming agent must see that this mutation/read ran
       // against local-only state. The cause snapshot from THIS call's init
@@ -463,7 +504,7 @@ function wrapTool<A>(
             // first-creation migration DOES carry local state into the new
             // Gist — only an upgrade against an existing Gist strands them.
             gistRecoveryNotice:
-              'Gist persistence recovered. Changes made while degraded were saved locally and may NOT have been merged into the Gist; review local state if anything looks missing.',
+              'Gist persistence recovered. Exclusions, dismissals and shelves changed while degraded were merged into the Gist; other changes were not, see stateNotices for where the local copy was kept.',
           });
         }
       }
@@ -1012,7 +1053,7 @@ export function registerTools(server: McpServer): void {
       inputSchema: z.object({}),
       annotations: { readOnlyHint: false, destructiveHint: false },
     },
-    wrapTool(runStartup),
+    wrapTool(runStartup, { clearsStateNotices: true }),
   );
 
   // The `shelve`/`unshelve` tool aliases were retired in #1466 — they

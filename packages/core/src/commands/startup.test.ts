@@ -654,6 +654,8 @@ describe('runStartup behavior', () => {
     mockGetStateManager.mockReturnValue({
       getLastOvernight: vi.fn(() => {}),
       isSetupComplete: vi.fn(() => false),
+      getLoadRecovery: vi.fn(() => null),
+      isMissingLocalCopy: vi.fn(() => false),
     });
 
     const result = await runStartup();
@@ -996,6 +998,8 @@ describe('runStartup behavior', () => {
       (gsm as ReturnType<typeof vi.fn>).mockReturnValue({
         getLastOvernight: vi.fn(() => {}),
         isSetupComplete: vi.fn(() => setupComplete),
+        getLoadRecovery: vi.fn(() => null),
+        isMissingLocalCopy: vi.fn(() => false),
         initializeWithDefaults: vi.fn((_username: string) => {
           setupComplete = true;
         }),
@@ -1019,6 +1023,8 @@ describe('runStartup behavior', () => {
       const { getStateManager: gsm, detectGitHubUsername: dgu, getGitHubToken: ght } = await import('../core/index.js');
       (gsm as ReturnType<typeof vi.fn>).mockReturnValue({
         isSetupComplete: vi.fn(() => false),
+        getLoadRecovery: vi.fn(() => null),
+        isMissingLocalCopy: vi.fn(() => false),
         initializeWithDefaults: vi.fn(() => {
           throw new Error('EACCES: permission denied');
         }),
@@ -1040,6 +1046,8 @@ describe('runStartup behavior', () => {
       const { getStateManager: gsm, detectGitHubUsername: dgu } = await import('../core/index.js');
       (gsm as ReturnType<typeof vi.fn>).mockReturnValue({
         isSetupComplete: vi.fn(() => false),
+        getLoadRecovery: vi.fn(() => null),
+        isMissingLocalCopy: vi.fn(() => false),
       });
       (dgu as ReturnType<typeof vi.fn>).mockResolvedValue(null);
 

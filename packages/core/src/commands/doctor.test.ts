@@ -272,7 +272,7 @@ describe('checkStateFile', () => {
 
   it('reports error when state file fails schema validation', () => {
     const statePath = path.join(tmpBase, 'badschema.json');
-    fs.writeFileSync(statePath, JSON.stringify({ version: 99 /* unsupported */ }));
+    fs.writeFileSync(statePath, JSON.stringify({ version: 4, config: null }));
     const result = checkStateFile({ statePathOverride: statePath });
     expect(result.status).toBe('error');
     expect(result.message).toMatch(/schema validation/i);

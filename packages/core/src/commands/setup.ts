@@ -13,6 +13,7 @@ import {
 } from '../core/index.js';
 import { ValidationError, assertAttended } from '../core/errors.js';
 import { MACHINE_PATH_KEYS, assertSafeMachinePath, setMachinePath, setMachineScanPaths } from '../core/local-config.js';
+import { runStateUnlink } from './state-cmd.js';
 import { validateGitHubUsername } from './validation.js';
 import {
   PROJECT_CATEGORIES,
@@ -282,12 +283,12 @@ export async function runSetup(options: SetupOptions): Promise<SetupOutput> {
     const results: Record<string, string> = {};
     const warnings: string[] = [];
 
-    // Pre-validate every key before mutating state. `stateManager.batch()` only
-    // defers the disk write — it does not snapshot in-memory state, so throwing
-    // mid-loop would leave earlier successful updates applied in memory (a real
-    // issue for long-running consumers like the MCP server and dashboard that
-    // share the StateManager singleton across requests).
+    // Pre-validate before mutating anything. `stateManager.batch()` undoes state
+    // changes when a later pair is refused (#2159), but not a path already
+    // written to this machine's local file.
     prevalidateSettings(options.set, config);
+    const isOnGist = config.persistence !== 'local' || stateManager.isGistMode();
+    let isUnlinking = false;
 
     // Named so the Gist conflict path can re-apply the same settings on a
     // refreshed baseline (maybeCheckpoint below).
@@ -535,8 +536,11 @@ export async function runSetup(options: SetupOptions): Promise<SetupOutput> {
             if (value !== 'local' && value !== 'gist') {
               throw new ValidationError(`Invalid value for persistence: "${value}". Must be "local" or "gist".`);
             }
-            stateManager.updateConfig({ persistence: value });
             results[key] = value;
+            isUnlinking = value === 'local' && isOnGist;
+            // Leaving the Gist is runStateUnlink's job, below: the setting alone
+            // would be synced to other machines and not switch this one (#2157).
+            if (!isUnlinking) stateManager.updateConfig({ persistence: value });
             break;
           }
           case 'issueListPath':
@@ -608,10 +612,20 @@ export async function runSetup(options: SetupOptions): Promise<SetupOutput> {
     // Without this the change only hits the local cache and the next
     // bootstrap reverts it from the Gist (#1440).
     // Path settings are written to this machine's local file only (#1950), so
-    // a call that sets nothing else has nothing to push.
-    const gistSyncWarning = isMachineLocalOnly(options.set)
-      ? null
-      : await maybeCheckpoint(stateManager, MODULE, () => stateManager.batch(applySettings));
+    // a call that sets nothing else has nothing to push. Nor does one that only leaves the Gist.
+    const isOnlyUnlinking = isUnlinking && options.set.every((setting) => setting.startsWith('persistence='));
+    const gistSyncWarning =
+      isOnlyUnlinking || isMachineLocalOnly(options.set)
+        ? null
+        : await maybeCheckpoint(stateManager, MODULE, () => stateManager.batch(applySettings));
+    if (isUnlinking) {
+      const { localStatePath, warning } = await runStateUnlink();
+      if (warning) warnings.push(warning);
+      warnings.push(
+        `Gist sync is off on this machine; its state is now in ${localStatePath}. The Gist was not deleted, and other ` +
+          'machines keep using it. A running dashboard or MCP server switches with its next request.',
+      );
+    }
     return {
       success: true,
       settings: results,

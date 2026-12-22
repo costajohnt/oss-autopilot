@@ -61,6 +61,7 @@ import { wrapUntrustedContent } from '../core/untrusted-content.js';
 import { computeStrategy, shouldComputeStrategy, type StrategyResult } from '../core/strategy.js';
 import { debug, warn } from '../core/logger.js';
 import { emptyPRCountsResult } from '../core/github-stats.js';
+import { getHttpCache } from '../core/http-cache.js';
 import type { FetchPRsResult } from '../core/pr-monitor.js';
 import { isShelvedForDisplay, openPRRefs, updateMonthlyAnalytics, withPreviousRows } from './dashboard-data.js';
 import {
@@ -104,6 +105,9 @@ import {
 } from './daily-ledger.js';
 
 const MODULE = 'daily';
+
+/** Cached GitHub responses older than this are dropped at the end of a daily run (#2159). */
+const HTTP_CACHE_RETENTION_MS = 7 * 24 * 60 * 60 * 1000;
 
 // Re-export domain functions so existing consumers (tests, dashboard, startup)
 // can continue importing from './daily.js' without changes.
@@ -1496,6 +1500,9 @@ async function executeDailyCheckInternal(token: string): Promise<DailyCheckResul
   } catch (err) {
     // A conflict cannot be recovered here (nothing re-applies a daily run):
     // the next refresh drops this run's changes, so say that, not "retry".
+    // Held for the next sync, they would bring back what the user removed
+    // elsewhere during the run, and a new run finds them again.
+    if (err instanceof GistConcurrencyError) getStateManager().forgetUnpushedChanges();
     const cause =
       err instanceof GistConcurrencyError
         ? new Error(
@@ -1504,6 +1511,10 @@ async function executeDailyCheckInternal(token: string): Promise<DailyCheckResul
         : err;
     recordWarning(warnings, 'gist-checkpoint', 'Gist checkpoint', cause);
   }
+
+  // Best-effort by contract: it never throws. Longer than the default so a
+  // response whose ETag still answers 304 is not thrown away every day.
+  getHttpCache().evictStale(HTTP_CACHE_RETENTION_MS);
 
   return result;
 }

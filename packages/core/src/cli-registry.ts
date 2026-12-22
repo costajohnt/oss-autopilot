@@ -364,6 +364,7 @@ export const commands: CLICommandDef[] = [
   // ── State ──────────────────────────────────────────────────────────────
   {
     name: 'state',
+    localOnly: true,
     register(program) {
       program
         .command('state')
@@ -383,6 +384,7 @@ export const commands: CLICommandDef[] = [
               async () => (await import('./commands/state-cmd.js')).runStateUnlink(),
               (data) => {
                 console.log(`State written to ${data.localStatePath}`);
+                if (data.warning) console.error(`Warning: ${data.warning}`);
                 console.log('Persistence switched to local mode.');
                 if (data.previousGistId) {
                   console.log(`Previous Gist (${data.previousGistId}) was NOT deleted.`);
@@ -1581,9 +1583,9 @@ export const commands: CLICommandDef[] = [
             if (options.json) {
               if (options.compact) {
                 const { toCompactStartupOutput } = await import('./formatters/json.js');
-                outputJson(toCompactStartupOutput(data));
+                outputJson(toCompactStartupOutput(data), { clearStateNotices: true });
               } else {
-                outputJson(data);
+                outputJson(data, { clearStateNotices: true });
               }
             } else {
               if (!data.setupComplete) {

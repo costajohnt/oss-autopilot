@@ -1578,13 +1578,13 @@ describe('dashboard-server', () => {
           const result = await sendRequest('POST', '/api/refresh');
           expect(result.statusCode).toBe(200);
           const body = JSON.parse(result.body);
-          expect(body.partialFailures?.some((m: string) => m.includes('NOT merged'))).toBe(true);
+          expect(body.partialFailures?.some((m: string) => m.includes('other changes are not'))).toBe(true);
 
           // The next successful refresh retires the notice — it has now been
           // visible across the window.
           const second = await sendRequest('POST', '/api/refresh');
           const secondBody = JSON.parse(second.body);
-          expect(secondBody.partialFailures?.some((m: string) => m.includes('NOT merged'))).toBeFalsy();
+          expect(secondBody.partialFailures?.some((m: string) => m.includes('other changes are not'))).toBeFalsy();
         } finally {
           nowSpy.mockRestore();
           vi.mocked(getGitHubToken).mockReturnValue(null as never);

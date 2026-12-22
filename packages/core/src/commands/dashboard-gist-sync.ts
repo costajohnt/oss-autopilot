@@ -268,9 +268,9 @@ export class GistSyncCoordinator {
       }
       if (recovered && this.degradedMutationCount > 0) {
         this.recoveryLossNotices.push(
-          `Gist persistence recovered, but ${this.degradedMutationCount} change(s) made while degraded were ` +
-            'saved locally only and were NOT merged into the Gist — they may have been reverted in this view. ' +
-            'Re-apply anything missing.',
+          `Gist persistence recovered after ${this.degradedMutationCount} change(s) made while degraded. Exclusions, ` +
+            'dismissals and shelves among them are merged into the Gist; other changes are not, and may have been ' +
+            'reverted in this view. Re-apply anything missing.',
         );
         this.degradedMutationCount = 0;
       }
