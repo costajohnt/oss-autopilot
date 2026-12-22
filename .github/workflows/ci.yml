@@ -548,10 +548,9 @@ jobs:
   # - Bundle size baseline (bundle-sizes.json) for PR delta reporting
   # - Startup time baseline (startup-time.json) for PR startup delta reporting
   #
-  # Two jobs, because marketplace users install from the unprotected `directory`
-  # branch, which any `contents: write` token can push to (#2175). `badge-data` runs
-  # every dependency's code with a read-only token; `update-badge` holds the
-  # write token and runs none of it.
+  # Two jobs, so the token that can push branches is never in a job that runs
+  # installed code (#2175). `badge-data` runs every dependency's code with a
+  # read-only token; `update-badge` holds the write token and runs none of it.
   badge-data:
     name: Measure badges
     needs: [ci]

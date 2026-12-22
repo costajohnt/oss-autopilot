@@ -327,8 +327,10 @@ jobs:
     concurrency:
       group: directory-branch
       cancel-in-progress: false
+    # The push uses RELEASE_TOKEN: a ruleset on `directory` refuses every
+    # workflow's GITHUB_TOKEN, so only this job can update it (#2175).
     permissions:
-      contents: write
+      contents: read
     steps:
       # The release merge commit carries both packages' bumped versions.
       - name: Checkout release commit
@@ -379,7 +381,7 @@ jobs:
 
       - name: Commit and push to the directory branch
         env:
-          GH_TOKEN: ${{ github.token }}
+          GH_TOKEN: ${{ secrets.RELEASE_TOKEN }}
           TAG: core-v${{ steps.core.outputs.version }} / ${{ github.sha }}
         run: |
           set -euo pipefail
