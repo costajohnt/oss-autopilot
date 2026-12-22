@@ -40,6 +40,13 @@ function loadConfetti(): Promise<ConfettiFn | null> {
 const STORAGE_KEY = 'oss-autopilot-merged-count';
 
 /**
+ * Toast text for the 🎉 button and Shift+C. It names no merge count: the
+ * old "3 new PRs merged" read as real data for merges that never happened
+ * (#2172).
+ */
+export const MANUAL_CELEBRATION_MESSAGE = 'Celebration! Keep up the great work.';
+
+/**
  * Read-path storage error handler. Only swallows the `DOMException` family
  * (`SecurityError`, `QuotaExceededError`) that browsers throw in restricted
  * contexts (private mode, third-party storage disabled). Other errors
@@ -132,13 +139,11 @@ export function useCelebration(mergedCount: number | undefined): {
   celebration: Celebration | null;
   dismiss: () => void;
   /**
-   * Fire a celebration toast on demand (#940). The optional `delta` controls
-   * the message copy ("1 new PR merged." vs "3 new PRs merged."). Defaults to
-   * 3 so the demo-mode button has a realistic-looking message. Does NOT touch
-   * localStorage — the stored merged count is unaffected so the organic
-   * on-increase celebration still fires later on a real merge.
+   * Fire a celebration toast on demand (#940) with MANUAL_CELEBRATION_MESSAGE.
+   * Does NOT touch localStorage — the stored merged count is unaffected so the
+   * organic on-increase celebration still fires later on a real merge.
    */
-  trigger: (delta?: number) => void;
+  trigger: () => void;
 } {
   const [celebration, setCelebration] = useState<Celebration | null>(null);
 
@@ -166,11 +171,9 @@ export function useCelebration(mergedCount: number | undefined): {
 
   const dismiss = useCallback(() => setCelebration(null), []);
 
-  const trigger = useCallback((delta = 3) => {
+  const trigger = useCallback(() => {
     playConfettiIfAllowed();
-    const safeDelta = Number.isFinite(delta) && delta > 0 ? Math.floor(delta) : 3;
-    const message = safeDelta === 1 ? '1 new PR merged. Great work!' : `${safeDelta} new PRs merged. Great work!`;
-    setCelebration({ message, shownAt: Date.now() });
+    setCelebration({ message: MANUAL_CELEBRATION_MESSAGE, shownAt: Date.now() });
   }, []);
 
   return { celebration, dismiss, trigger };

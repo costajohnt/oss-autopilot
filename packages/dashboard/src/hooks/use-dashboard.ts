@@ -50,24 +50,35 @@ class ConflictError extends Error {
   }
 }
 
+/**
+ * The error to throw for a non-2xx response with its parsed JSON body (or
+ * null), typed so callers can tell the recoverable ones apart.
+ */
+function errorFromResponse(res: Response, body: unknown): Error {
+  const serverMessage = typeof body === 'object' && body !== null ? (body as { error?: unknown }).error : undefined;
+  const message = typeof serverMessage === 'string' && serverMessage ? serverMessage : `HTTP ${res.status}`;
+  // 403 with a CSRF-token-mentioning body is recoverable — the caller can
+  // re-fetch /api/data to pick up the current token and retry once.
+  if (res.status === 403 && /csrf token/i.test(message)) return new CsrfRejectedError(message);
+  // 409 means a concurrent state write — the server already retried once
+  // (#1397). Recoverable the same way as a stale CSRF token: re-fetch
+  // /api/data for a fresh baseline and retry the POST once.
+  if (res.status === 409) return new ConflictError(message);
+  if (res.status === 429) return rateLimitedError(res, message);
+  return new Error(message);
+}
+
+/** 429 carries Retry-After; a bare "Too many requests" left the user guessing how long to wait (#2172). */
+function rateLimitedError(res: Response, message: string): Error {
+  const retryAfterSeconds = Number(res.headers.get('Retry-After'));
+  if (Number.isNaN(retryAfterSeconds) || retryAfterSeconds <= 0) return new Error(message);
+  const unit = retryAfterSeconds === 1 ? 'second' : 'seconds';
+  return new Error(`${message}. Try again in ${retryAfterSeconds} ${unit}.`);
+}
+
 async function fetchJsonWithToken(url: string, init?: RequestInit): Promise<JsonResult> {
   const res = await fetch(url, init);
-  if (!res.ok) {
-    const body = await res.json().catch(() => null);
-    const message = body?.error || `HTTP ${res.status}`;
-    // 403 with a CSRF-token-mentioning body is recoverable — the caller can
-    // re-fetch /api/data to pick up the current token and retry once.
-    if (res.status === 403 && typeof message === 'string' && /csrf token/i.test(message)) {
-      throw new CsrfRejectedError(message);
-    }
-    // 409 means a concurrent state write — the server already retried once
-    // (#1397). Recoverable the same way as a stale CSRF token: re-fetch
-    // /api/data for a fresh baseline and retry the POST once.
-    if (res.status === 409) {
-      throw new ConflictError(typeof message === 'string' ? message : `HTTP ${res.status}`);
-    }
-    throw new Error(message);
-  }
+  if (!res.ok) throw errorFromResponse(res, await res.json().catch(() => null));
   const csrfToken = res.headers.get('X-CSRF-Token');
   // Staleness signal (#1446 item 1): the server sets X-Dashboard-Stale when
   // it served cached data because a gist pull / rebuild / background refresh

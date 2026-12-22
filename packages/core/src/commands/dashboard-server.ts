@@ -295,7 +295,9 @@ export async function startDashboardServer(options: DashboardServerOptions): Pro
 
   // ── Rate limiters ───────────────────────────────────────────────────────
   const dataLimiter = new RateLimiter({ maxRequests: 30, windowMs: 60_000 }); // 30/min
-  const actionLimiter = new RateLimiter({ maxRequests: 10, windowMs: 60_000 }); // 10/min
+  // 60/min: sorting a long list moves more than 10 PRs in a minute, and the
+  // route already checks Host, Origin and the CSRF token (#2172).
+  const actionLimiter = new RateLimiter({ maxRequests: 60, windowMs: 60_000 });
   const refreshLimiter = new RateLimiter({ maxRequests: 6, windowMs: 60_000 }); // 6/min
 
   // ── Request handler ──────────────────────────────────────────────────────

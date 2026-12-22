@@ -1,7 +1,7 @@
 import { useState, useMemo } from 'preact/hooks';
 import { isVettedIssue } from '@oss-autopilot/core/dashboard-schema';
 import type { ParseIssueListOutput, RepoMetadataEntry } from '../types';
-import { truncate, formatStarCount, getLanguageColor } from '../utils';
+import { truncate, formatStarCount, getLanguageColor, searchText } from '../utils';
 
 interface VettedIssueListProps {
   vettedIssues: ParseIssueListOutput;
@@ -45,10 +45,7 @@ export function VettedIssueList({ vettedIssues, repoMetadata, onBack }: VettedIs
   const searched = useMemo(() => {
     if (!search) return items;
     const term = search.toLowerCase();
-    return items.filter((item) => {
-      const searchable = `${item.title} ${item.repo} ${item.number}`.toLowerCase();
-      return searchable.includes(term);
-    });
+    return items.filter((item) => searchText(item).includes(term));
   }, [items, search]);
 
   return (

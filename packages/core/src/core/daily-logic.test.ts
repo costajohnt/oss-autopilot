@@ -827,6 +827,11 @@ vi.mock('./state.js', () => ({
   })),
 }));
 
+/** A manual override record set well after the PR's last activity, so it still applies. */
+function overrideTo(status: 'needs_addressing' | 'waiting_on_maintainer') {
+  return { status, setAt: '2026-01-01T00:00:00Z', lastActivityAt: '2025-06-15T00:00:00Z' };
+}
+
 describe('applyStatusOverrides', () => {
   beforeEach(() => {
     vi.clearAllMocks();
@@ -885,6 +890,40 @@ describe('applyStatusOverrides', () => {
     expect(result[0].status).toBe('waiting_on_maintainer');
     expect(result[0].actionReason).toBeUndefined();
     expect(result[0].waitReason).toBe('pending_review');
+  });
+
+  it('moves the label and description with the status (#2172)', () => {
+    const toWaiting = makePR({
+      repo: 'owner/repo',
+      number: 1,
+      status: 'needs_addressing',
+      actionReason: 'needs_response',
+      displayLabel: '[Needs Response]',
+      displayDescription: '@maintainer commented',
+    });
+    const toAttention = makePR({
+      repo: 'owner/repo',
+      number: 2,
+      status: 'waiting_on_maintainer',
+      waitReason: 'pending_review',
+      displayLabel: '[Waiting on Maintainer]',
+      displayDescription: 'Awaiting review',
+    });
+    const state = makeState({
+      [toWaiting.url]: overrideTo('waiting_on_maintainer'),
+      [toAttention.url]: overrideTo('needs_addressing'),
+    });
+    mockGetStatusOverride.mockImplementation((url: string) =>
+      url === toWaiting.url ? overrideTo('waiting_on_maintainer') : overrideTo('needs_addressing'),
+    );
+
+    const [waiting, attention] = applyStatusOverrides([toWaiting, toAttention], state);
+
+    // A PR moved to waiting no longer wears the red "Needs Response" pill.
+    expect(waiting.displayLabel).toBe('[Waiting on Maintainer]');
+    expect(waiting.displayDescription).toBe('Moved to waiting by you');
+    expect(attention.displayLabel).toBe('[Needs Response]');
+    expect(attention.displayDescription).toBe('Moved to need attention by you');
   });
 
   it('ignores an override status a newer release added (#2005)', () => {
