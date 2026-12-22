@@ -348,6 +348,17 @@ describe('runGuidelinesReset', () => {
     expect(mockMaybeCheckpoint).toHaveBeenCalledOnce();
   });
 
+  it('repeats the reset only on the file it first emptied, not on one in another letter case', async () => {
+    mockGetGuidelines.mockReturnValue('existing content');
+    mockDeleteGuidelines.mockReturnValue('Owner/Repo');
+    mockMaybeCheckpoint.mockImplementationOnce((_sm: unknown, _module: string, reapply?: () => void) => {
+      reapply?.();
+      return Promise.resolve(null);
+    });
+    await runGuidelinesReset({ repo: 'owner/repo' });
+    expect(mockDeleteGuidelines.mock.calls).toEqual([['owner/repo'], ['Owner/Repo', { exact: true }]]);
+  });
+
   it('does not checkpoint when no file existed', async () => {
     mockGetGuidelines.mockReturnValue(null);
     await runGuidelinesReset({ repo: 'owner/repo' });
@@ -397,6 +408,18 @@ describe('runMarkExtracted (#1696)', () => {
     const stamped = mocks.markPRLearningsExtracted.mock.calls.map((c) => c[0]);
     expect(stamped).toEqual(['https://github.com/owner/repo/pull/1', 'https://github.com/owner/repo/pull/5']);
     expect(mocks.maybeCheckpoint).toHaveBeenCalledOnce();
+  });
+
+  it('finds the PRs of a repo typed in another letter case (#2179)', async () => {
+    const url = 'https://github.com/Owner/Repo/pull/1';
+    mocks.getMergedPRs.mockReturnValue([{ url, commentsFetchedAt: '2026-06-01T00:00:00.000Z' }]);
+    mocks.getClosedPRs.mockReturnValue([]);
+    mocks.maybeCheckpoint.mockResolvedValue(null);
+
+    const out = await runMarkExtracted({ repo: 'owner/repo' });
+
+    expect(out.marked).toBe(1);
+    expect(mocks.markPRLearningsExtracted).toHaveBeenCalledWith(url, expect.any(String));
   });
 
   it('is a no-op without a checkpoint when nothing needs stamping', async () => {
@@ -620,6 +643,15 @@ describe('runFetchCorpus', () => {
     await runFetchCorpus({ repo: 'owner/repo' });
 
     // Only the recent one survives; the malformed/empty ones are dropped.
+    expect(mockFetchPRCommentBundlesBatch).toHaveBeenCalledWith(expect.anything(), [PR_RECENT], 'me');
+  });
+
+  it('fetches the PRs of a repo typed in another letter case (#2179)', async () => {
+    mockGetMergedPRs.mockReturnValue([{ url: PR_RECENT, title: 't', mergedAt: recentTimestamp() }]);
+    mockFetchPRCommentBundlesBatch.mockResolvedValue({ bundles: [], failures: [] });
+
+    await runFetchCorpus({ repo: 'Owner/REPO' });
+
     expect(mockFetchPRCommentBundlesBatch).toHaveBeenCalledWith(expect.anything(), [PR_RECENT], 'me');
   });
 

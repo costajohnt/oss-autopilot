@@ -144,7 +144,7 @@
     {
       "from": "dash",
       "to": "core",
-      "label": "localhost:3000",
+      "label": "127.0.0.1:3000",
       "fromSide": "right",
       "toSide": "left",
       "route": "orthogonal-h",

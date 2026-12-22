@@ -277,9 +277,13 @@ describe('runStateUnlink', () => {
       getState: vi.fn().mockReturnValue(state),
       isGistMode: vi.fn().mockReturnValue(true),
       refreshFromGist: mockRefreshFromGist,
+      isMissingLocalCopy: () => false,
+      isGistDegraded: () => false,
+      getStateStaleness: () => null,
+      getLoadRecovery: () => null,
     };
     mockGetStateManager.mockReturnValue(sm as any);
-    mockExistsSync.mockReturnValue(true);
+    mockExistsSync.mockImplementation((file) => file === GIST_ID_PATH);
 
     const result = await runStateUnlink();
 
@@ -306,6 +310,10 @@ describe('runStateUnlink', () => {
       getState: vi.fn().mockReturnValue(state),
       isGistMode: vi.fn().mockReturnValue(false),
       refreshFromGist: mockRefreshFromGist,
+      isMissingLocalCopy: () => false,
+      isGistDegraded: () => false,
+      getStateStaleness: () => null,
+      getLoadRecovery: () => null,
     };
     mockGetStateManager.mockReturnValue(sm as any);
     mockExistsSync.mockReturnValue(false);
@@ -323,6 +331,10 @@ describe('runStateUnlink', () => {
       getState: vi.fn().mockReturnValue(state),
       isGistMode: vi.fn().mockReturnValue(false),
       refreshFromGist: vi.fn(),
+      isMissingLocalCopy: () => false,
+      isGistDegraded: () => false,
+      getStateStaleness: () => null,
+      getLoadRecovery: () => null,
     };
     mockGetStateManager.mockReturnValue(sm as any);
     mockExistsSync.mockReturnValue(false);
@@ -338,6 +350,10 @@ describe('runStateUnlink', () => {
       getState: vi.fn().mockReturnValue(state),
       isGistMode: vi.fn().mockReturnValue(false),
       refreshFromGist: vi.fn(),
+      isMissingLocalCopy: () => false,
+      isGistDegraded: () => false,
+      getStateStaleness: () => null,
+      getLoadRecovery: () => null,
     };
     mockGetStateManager.mockReturnValue(sm as any);
     mockExistsSync.mockReturnValue(true);

@@ -8,6 +8,7 @@ import { spawn, type ChildProcess, type StdioOptions } from 'node:child_process'
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 import {
+  dashboardUrl,
   isDashboardServeProcess,
   isDashboardServerRunning,
   probeDashboardServer,
@@ -145,7 +146,7 @@ export async function stopStaleDashboardServer(): Promise<LaunchResult | null> {
 
   const { info } = probe;
   const running: LaunchResult = {
-    url: `http://oss.localhost:${info.port}`,
+    url: dashboardUrl(info.port),
     port: info.port,
     alreadyRunning: true,
     lastBrowserOpenedAt: info.lastBrowserOpenedAt,
@@ -238,7 +239,7 @@ export async function launchDashboardServer(options?: {
     const info = readDashboardServerInfo();
     // PID file appeared — verify the server is responding
     if (info && (await isDashboardServerRunning(info.port, info.pid))) {
-      return { url: `http://oss.localhost:${info.port}`, port: info.port, alreadyRunning: false };
+      return { url: dashboardUrl(info.port), port: info.port, alreadyRunning: false };
     }
   }
 

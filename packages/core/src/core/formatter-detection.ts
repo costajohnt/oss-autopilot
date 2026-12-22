@@ -7,12 +7,13 @@
 
 import * as fs from 'node:fs';
 import * as path from 'node:path';
+import { errorMessage } from './errors.js';
 import { debug } from './logger.js';
 
 const MODULE = 'formatter-detection';
 
 export type FormatterName =
-  'prettier' | 'eslint' | 'biome' | 'black' | 'ruff' | 'rustfmt' | 'gofmt' | 'clang-format' | 'rubocop';
+  'prettier' | 'eslint' | 'biome' | 'black' | 'ruff' | 'rustfmt' | 'gofmt' | 'clang-format' | 'rubocop' | 'oxfmt';
 
 export interface DetectedFormatter {
   name: FormatterName;
@@ -71,48 +72,80 @@ const ESLINT_CONFIG_PATTERNS = [
   'eslint.config.ts',
 ];
 
+// ── oxfmt config file patterns ─────────────────────────────────────────────
+
+const OXFMT_CONFIG_PATTERNS = ['.oxfmtrc.json', '.oxfmtrc.jsonc', 'oxfmt.config.ts', 'oxfmt.config.mts'];
+
 // ── package.json script names that indicate formatting ─────────────────────
 
 const FORMAT_SCRIPT_NAMES = ['lint:fix', 'format', 'fmt', 'lint', 'format:check', 'format:fix'];
 
 // ── CI log patterns for each formatter ────────────────────────────────────
 
+/**
+ * What each tool prints when a file is badly formatted. Never the command
+ * itself: a CI log echoes that before every run, a passing one included (#2171).
+ */
 const CI_PATTERNS: { formatter: FormatterName; patterns: RegExp[] }[] = [
   {
     formatter: 'prettier',
-    patterns: [/code style issues found/i, /forgot to run prettier/i, /prettier --check/i],
+    patterns: [/code style issues? found/i, /forgot to run prettier/i],
   },
   {
+    formatter: 'oxfmt',
+    patterns: [/format issues found in above \d+ files?/i],
+  },
+  {
+    // "Would reformat: src/app.py" is ruff; black prints the path with no colon.
     formatter: 'ruff',
-    patterns: [/ruff format.*--check/i, /ruff format.*would reformat/i],
+    patterns: [/\bwould reformat: \S+/i, /ruff format[^\n]{0,200}? would reformat/i],
   },
   {
+    // The count is on the line after "Oh no!", behind a timestamp in GitHub logs.
     formatter: 'black',
-    patterns: [/oh no! .* files? would be reformatted/i, /black --check/i],
+    patterns: [
+      /oh no![^\n]{0,100}? files? would be reformatted/i,
+      /oh no![^\n]{0,100}\n[^\n]{0,100}? files? would be reformatted/i,
+      /\bwould reformat [\w./\\-]+\.pyi?\b/i,
+    ],
   },
   {
     formatter: 'rustfmt',
-    patterns: [/diff in .*\.rs/i, /rustfmt --check/i, /cargo fmt.*--check/i],
+    patterns: [/\bdiff in [^\n]{1,300}?\.rs\b/i],
   },
   {
     formatter: 'biome',
-    patterns: [/biome check/i, /biome ci/i, /found \d+ fixable diagnostics?/i],
+    patterns: [
+      /formatter would have printed the following content/i,
+      /file content differs from formatting output/i,
+      /found [1-9]\d* fixable diagnostics?/i,
+      /biome (?:check|ci|format)\b[^\n]{0,100}? failed\b/i,
+    ],
   },
   {
+    // Only errors fail the run, so "3 problems (0 errors, 3 warnings)" is a pass.
     formatter: 'eslint',
-    patterns: [/eslint.*--fix/i, /eslint\D+\d+ problems?/i],
+    patterns: [
+      /eslint\D{1,200}\d+ problems? \([1-9]\d* errors?/i,
+      /\b[1-9]\d{0,6} errors? and \d{1,7} warnings? potentially fixable with the `--fix` option/i,
+    ],
   },
   {
+    // `gofmt -d` prints a diff header; golangci-lint names the linter.
     formatter: 'gofmt',
-    patterns: [/gofmt -d/i, /goimports/i],
+    patterns: [
+      /\bdiff (?:-u )?\S{1,300}\.go\.orig\b/i,
+      /file is not [`'"]?(?:gofmt|gofumpt|goimports)\b/i,
+      /file is not properly formatted \((?:gofmt|gofumpt|goimports)\)/i,
+    ],
   },
   {
     formatter: 'clang-format',
-    patterns: [/clang-format/i],
+    patterns: [/code should be clang-formatted/i],
   },
   {
     formatter: 'rubocop',
-    patterns: [/rubocop.*offense/i, /rubocop -a/i],
+    patterns: [/\b[1-9]\d{0,6} offenses? (?:detected|corrected)/i],
   },
 ];
 
@@ -183,20 +216,107 @@ function extractPackageJsonScripts(pkg: ParsedPackageJson | undefined): { name: 
 }
 
 /**
- * Check if prettier is listed in devDependencies or dependencies.
+ * Check if a package is listed in devDependencies or dependencies.
  */
-function hasPrettierDependency(pkg: ParsedPackageJson | undefined): boolean {
-  if (!pkg) return false;
-  return !!(pkg.devDependencies?.['prettier'] || pkg.dependencies?.['prettier']);
+function hasDependency(pkg: ParsedPackageJson | undefined, name: string): boolean {
+  return Object.hasOwn({ ...pkg?.dependencies, ...pkg?.devDependencies }, name);
 }
 
+/** A config file's text, each line without its `#` comment and indentation; empty when there is no such file. */
+function configText(repoPath: string, fileName: string): string {
+  if (!fs.existsSync(path.join(repoPath, fileName))) return '';
+  const lines = (readTextFile(path.join(repoPath, fileName)) ?? '').split('\n');
+  return lines.map((line) => line.replace(/(?:^|\s)#.*/, '').trim()).join('\n');
+}
+
+const WORKFLOW_DIR = path.join('.github', 'workflows');
+
+/** The files of `folder` whose name matches, relative to the repo root. */
+function filesIn(repoPath: string, folder: string, name: RegExp): string[] {
+  const dir = path.join(repoPath, folder);
+  if (!fs.existsSync(dir)) return [];
+  try {
+    const names = fs.readdirSync(dir);
+    return names.filter((file) => name.test(file)).map((file) => path.join(folder, file));
+  } catch (err) {
+    debug(MODULE, `Failed to list ${dir}: ${errorMessage(err)}`);
+    return [];
+  }
+}
+
+const PRE_COMMIT_CONFIGS = ['.pre-commit-config.yaml', '.pre-commit-config.yml'];
+
+/** The first of `files` with a line one of `signs` matches. */
+function fileWith(repoPath: string, files: readonly string[], signs: readonly RegExp[]): string | undefined {
+  return files.find((file) => signs.some((sign) => sign.test(configText(repoPath, file))));
+}
+
+/** The first file with its TOML table. */
+function fileWithTable(repoPath: string, tables: ReadonlyArray<{ file: string; table: string }>): string | undefined {
+  return tables.find((t) => configText(repoPath, t.file).split('\n').includes(t.table))?.file;
+}
+
+const BLACK_HOOK = /^(?:-\s+)?id:\s+["']?black(?:-jupyter)?["']?$/m;
+/** What may stand before a tool's name when it is run: `uv run`, `python -m`. */
+const RUNNER = String.raw`(?:(?:uv|poetry|pdm|hatch|pipenv|pipx) run (?:-\S+ )*|uvx |python3? -m )?`;
+/** A local hook: `entry: uv run black`. Not `entry: grep -r black`. */
+const BLACK_ENTRY = new RegExp(String.raw`^entry:\s+["']?${RUNNER}black(?=[\s"']|$)`, 'm');
+/** `black .`, `run: black mypkg tests`, `pip install x && black -l 100 src`. Not `pip install black`. */
+const BLACK_COMMAND = new RegExp(
+  String.raw`(?:^(?:- )?(?:run: ["']?)?|&& )${RUNNER}black (?!--?(?:version|help|V|h)\b)[\w./-]|\bblack (?:--(?!version|help)|\.)|\bpsf/black@`,
+  'm',
+);
+const RUFF_HOOK = /^(?:-\s+)?id:\s+["']?ruff-format["']?$/m;
+// The action takes the subcommand as `args`, a few lines down in the same step.
+const RUFF_COMMAND =
+  /\bruff format\b|\bruff-action@[^\n]{0,100}\n(?:(?!- |args:)[^\n]{0,200}\n){0,8}args: ["']?format\b/;
+/** `["ruff", "format"]`: how a lint script runs it. */
+const RUFF_ARGUMENTS = /["']ruff["'],\s*["']format["']/;
+/** darker runs the formatter it is given. */
+const DARKER_WITH_RUFF = /\bdarker [^\n]{0,200}?--formatter[= ]ruff\b/;
+const RUFF_RUNS = [RUFF_COMMAND, RUFF_ARGUMENTS, DARKER_WITH_RUFF];
+const RUFF_TABLES = [
+  { file: 'pyproject.toml', table: '[tool.ruff.format]' },
+  { file: 'ruff.toml', table: '[format]' },
+  { file: '.ruff.toml', table: '[format]' },
+];
+
 /**
- * Check if a TOML file contains a specific section header.
+ * black when a hook or CI step runs it, else ruff when something shows `ruff
+ * format` is used, else black for a `[tool.black]` table: projects that moved
+ * to ruff often leave that table behind. A `[tool.ruff]` table alone only says
+ * the project lints with ruff (#2195).
  */
-function tomlHasSection(repoPath: string, fileName: string, sectionPattern: string): boolean {
-  const content = readTextFile(path.join(repoPath, fileName));
-  if (!content) return false;
-  return content.includes(sectionPattern);
+function detectPythonFormatter(repoPath: string): DetectedFormatter | undefined {
+  const workflows = filesIn(repoPath, WORKFLOW_DIR, /\.ya?ml$/);
+  const ruff =
+    fileWithTable(repoPath, RUFF_TABLES) ??
+    fileWith(repoPath, PRE_COMMIT_CONFIGS, [RUFF_HOOK, ...RUFF_RUNS]) ??
+    fileWith(repoPath, workflows, RUFF_RUNS) ??
+    fileWith(repoPath, filesIn(repoPath, 'scripts', /format|lint/i), RUFF_RUNS) ??
+    fileWith(repoPath, filesIn(repoPath, 'tools', /format|lint/i), RUFF_RUNS);
+  const blackInUse =
+    fileWith(repoPath, PRE_COMMIT_CONFIGS, [BLACK_HOOK, BLACK_ENTRY, BLACK_COMMAND]) ??
+    fileWith(repoPath, workflows, [BLACK_COMMAND]);
+  const blackTable = ruff ? undefined : fileWithTable(repoPath, [{ file: 'pyproject.toml', table: '[tool.black]' }]);
+  const black = blackInUse ?? blackTable;
+  if (black) {
+    return {
+      name: 'black',
+      configPath: black,
+      fixCommand: 'black .',
+      checkCommand: 'black --check .',
+      supportsFileArgs: true,
+    };
+  }
+  if (!ruff) return undefined;
+  return {
+    name: 'ruff',
+    configPath: ruff,
+    fixCommand: 'ruff format .',
+    checkCommand: 'ruff format --check .',
+    supportsFileArgs: true,
+  };
 }
 
 /**
@@ -229,6 +349,18 @@ export function detectFormatters(repoPath: string): FormatterDetectionResult {
     });
   }
 
+  // oxfmt, before Prettier: a repo that moved to it may still list Prettier
+  const oxfmtConfig = findFirstExisting(repoPath, OXFMT_CONFIG_PATTERNS);
+  if (oxfmtConfig || hasDependency(pkg, 'oxfmt')) {
+    formatters.push({
+      name: 'oxfmt',
+      configPath: oxfmtConfig ?? 'package.json',
+      fixCommand: 'npx oxfmt .',
+      checkCommand: 'npx oxfmt --check .',
+      supportsFileArgs: true,
+    });
+  }
+
   // 2. Prettier
   const prettierConfig = findFirstExisting(repoPath, PRETTIER_CONFIG_PATTERNS);
   if (prettierConfig) {
@@ -239,7 +371,7 @@ export function detectFormatters(repoPath: string): FormatterDetectionResult {
       checkCommand: 'npx prettier --check .',
       supportsFileArgs: true,
     });
-  } else if (hasPrettierDependency(pkg)) {
+  } else if (hasDependency(pkg, 'prettier')) {
     formatters.push({
       name: 'prettier',
       configPath: 'package.json',
@@ -272,33 +404,9 @@ export function detectFormatters(repoPath: string): FormatterDetectionResult {
     });
   }
 
-  // 5. Python — ruff takes priority over black
-  const hasPyproject = fs.existsSync(path.join(repoPath, 'pyproject.toml'));
-  if (hasPyproject && tomlHasSection(repoPath, 'pyproject.toml', '[tool.ruff]')) {
-    formatters.push({
-      name: 'ruff',
-      configPath: 'pyproject.toml',
-      fixCommand: 'ruff format .',
-      checkCommand: 'ruff format --check .',
-      supportsFileArgs: true,
-    });
-  } else if (hasPyproject && tomlHasSection(repoPath, 'pyproject.toml', '[tool.black]')) {
-    formatters.push({
-      name: 'black',
-      configPath: 'pyproject.toml',
-      fixCommand: 'black .',
-      checkCommand: 'black --check .',
-      supportsFileArgs: true,
-    });
-  } else if (fs.existsSync(path.join(repoPath, 'ruff.toml'))) {
-    formatters.push({
-      name: 'ruff',
-      configPath: 'ruff.toml',
-      fixCommand: 'ruff format .',
-      checkCommand: 'ruff format --check .',
-      supportsFileArgs: true,
-    });
-  }
+  // 5. Python
+  const pythonFormatter = detectPythonFormatter(repoPath);
+  if (pythonFormatter) formatters.push(pythonFormatter);
 
   // 6. Go
   if (fs.existsSync(path.join(repoPath, 'go.mod'))) {
@@ -401,6 +509,7 @@ export function diagnoseCIFormatterFailure(logOutput: string, repoPath?: string)
       gofmt: 'gofmt -w .',
       'clang-format': 'clang-format -i',
       rubocop: 'rubocop -a',
+      oxfmt: 'npx oxfmt .',
     };
     fixCommand = fallbackCommands[matchedFormatter];
   }

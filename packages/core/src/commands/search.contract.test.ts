@@ -18,6 +18,7 @@ import { describe, it, vi, beforeEach, expect } from 'vitest';
 const mocks = vi.hoisted(() => ({
   search: vi.fn(),
   getRepoScore: vi.fn(),
+  maybeCheckpoint: vi.fn(),
 }));
 
 vi.mock('./scout-bridge.js', async () => {
@@ -44,9 +45,8 @@ vi.mock('../core/index.js', async () => {
       getSearchSeen: () => [],
       setSearchSeen: () => {},
       setSearchRotation: () => {},
-      // Local-file mode: maybeCheckpoint (#1629) no-ops, golden shape unchanged.
-      isGistMode: () => false,
     }),
+    maybeCheckpoint: mocks.maybeCheckpoint,
   };
 });
 
@@ -58,12 +58,13 @@ vi.mock('../core/starred-repos.js', () => ({
 }));
 
 import { runSearch } from './search.js';
-import { SearchOutputSchema } from '../formatters/json.js';
+import { formatJson, SearchOutputSchema } from '../formatters/json.js';
 import { schemaIssues } from '../core/test-utils.js';
 
 describe('search --json contract', () => {
   beforeEach(() => {
     vi.resetAllMocks();
+    mocks.maybeCheckpoint.mockResolvedValue(null);
     mocks.getRepoScore.mockImplementation((repo: string) => {
       if (repo === 'octocat/spoon-knife') {
         return {
@@ -150,6 +151,26 @@ describe('search --json contract', () => {
 
     expect(schemaIssues(SearchOutputSchema, result)).toEqual([]);
     await expect(JSON.stringify(result, null, 2)).toMatchFileSnapshot('./__golden__/search.json');
+  });
+
+  it('prints the warning when the seen-set did not reach the Gist (#2171)', async () => {
+    mocks.maybeCheckpoint.mockResolvedValue('Gist checkpoint push failed');
+    mocks.search.mockResolvedValue({ candidates: [], excludedRepos: [], aiPolicyBlocklist: [] });
+
+    const result = await runSearch({ maxResults: 5 });
+    expect(schemaIssues(SearchOutputSchema, result)).toEqual([]);
+    expect(formatJson(SearchOutputSchema, result).data?.gistSyncWarning).toBe('Gist checkpoint push failed');
+  });
+
+  it('schemaIssues names a key the schema would drop, at any depth (#2171)', async () => {
+    mocks.search.mockResolvedValue({ candidates: [], excludedRepos: [], aiPolicyBlocklist: [] });
+    const result = await runSearch({ maxResults: 5 });
+
+    const policyBannedRepos = [{ repo: 'up/proj', reviewedByUser: false, note: 'x' }];
+    expect(schemaIssues(SearchOutputSchema, { ...result, policyBannedRepos, extra: 1 })).toEqual([
+      'dropped by the schema: policyBannedRepos.0.note',
+      'dropped by the schema: extra',
+    ]);
   });
 
   it('rate-limited result matches the golden shape', async () => {

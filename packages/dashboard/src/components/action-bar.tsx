@@ -4,10 +4,12 @@ import type { FetchedPR, ActionRequest } from '../types';
 interface ActionBarProps {
   pr: FetchedPR;
   isShelved: boolean;
+  /** Shelved by the dormant rule, which clearing a manual shelve does not undo. */
+  isDormantShelved?: boolean;
   onAction: (action: ActionRequest) => Promise<void>;
 }
 
-export function ActionBar({ pr, isShelved, onAction }: ActionBarProps) {
+export function ActionBar({ pr, isShelved, isDormantShelved = false, onAction }: ActionBarProps) {
   const [busy, setBusy] = useState(false);
   const [actionError, setActionError] = useState<string | null>(null);
 
@@ -34,19 +36,23 @@ export function ActionBar({ pr, isShelved, onAction }: ActionBarProps) {
         </p>
       )}
 
-      <button
-        class={`action-btn ${isShelved ? 'action-btn--unshelve' : 'action-btn--shelve'}`}
-        disabled={busy}
-        onClick={() =>
-          handleAction({
-            action: 'move',
-            url: pr.url,
-            target: isShelved ? 'auto' : 'shelved',
-          })
-        }
-      >
-        {isShelved ? 'Unshelve' : 'Shelve'}
-      </button>
+      {isDormantShelved ? (
+        <p class="action-note">Shelved automatically: no recent activity. Move it to Need Attention to unshelve it.</p>
+      ) : (
+        <button
+          class={`action-btn ${isShelved ? 'action-btn--unshelve' : 'action-btn--shelve'}`}
+          disabled={busy}
+          onClick={() =>
+            handleAction({
+              action: 'move',
+              url: pr.url,
+              target: isShelved ? 'auto' : 'shelved',
+            })
+          }
+        >
+          {isShelved ? 'Unshelve' : 'Shelve'}
+        </button>
+      )}
 
       <button
         class="action-btn action-btn--override"

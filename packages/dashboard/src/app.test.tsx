@@ -372,16 +372,16 @@ describe('App', () => {
 
   it('ticks the "Updated Xm ago" label over time without any network calls', async () => {
     vi.useFakeTimers({ shouldAdvanceTime: true });
-    mockFetchOk(makeDashboardData());
+    const now = new Date();
+    mockFetchOk(makeDashboardData({ lastUpdated: now.toISOString() }));
 
     const { container } = render(<App />);
     await waitFor(() => expect(container.querySelector('.dashboard')).toBeTruthy());
     expect(container.querySelector('.last-updated')?.textContent).toBe('Updated just now');
 
-    // Let the one-shot 5s auto-refresh land first — it bumps lastUpdated, so
-    // the window we measure below starts after it. act-wrapped per #1446's
-    // lesson: preact only flushes timer-scheduled effects deterministically
-    // inside act.
+    // Let the one-shot 5s auto-refresh land first, so no fetch falls in the
+    // window measured below. act-wrapped per #1446's lesson: preact only
+    // flushes timer-scheduled effects deterministically inside act.
     await act(async () => {
       vi.advanceTimersByTime(5000);
     });
@@ -447,6 +447,20 @@ describe('App', () => {
       });
 
       await waitFor(() => expect(container.querySelector('.action-btn--unshelve')).toBeTruthy());
+    });
+
+    it('offers no Unshelve for a PR the server shelved as dormant (#2151)', async () => {
+      const pr = makePR();
+      mockFetchOk(makeDashboardData({ activePRs: [pr], shelvedPRUrls: [pr.url], dormantShelvedPRUrls: [pr.url] }));
+
+      const { container } = render(<App />);
+      await waitFor(() => expect(container.querySelector('.pr-section-header--collapsible')).toBeTruthy());
+      fireEvent.click(container.querySelector('.pr-section-header--collapsible') as HTMLElement);
+      await waitFor(() => expect(container.querySelector('.pr-row')).toBeTruthy());
+      fireEvent.click(container.querySelector('.pr-row') as HTMLElement);
+
+      await waitFor(() => expect(container.querySelector('.action-note')).toBeTruthy());
+      expect(container.querySelector('.action-btn--unshelve')).toBeNull();
     });
 
     it('status override button (Move to Waiting) fires the correct target', async () => {
@@ -680,7 +694,9 @@ describe('App', () => {
         vi.advanceTimersByTime(15_000);
       });
       await waitFor(() => expect(container.querySelector('.stale-banner')).toBeTruthy());
-      expect(container.querySelector('.stale-banner')?.textContent).toContain('Background refresh failed 2 times');
+      expect(container.querySelector('.stale-banner')?.textContent).toContain(
+        'Background refresh failed 2 times in a row (token expired)',
+      );
 
       warnSpy.mockRestore();
       vi.useRealTimers();

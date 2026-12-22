@@ -17,6 +17,8 @@ import { describe, it, vi, beforeEach, expect } from 'vitest';
 const mocks = vi.hoisted(() => ({
   stateManager: {
     isSetupComplete: vi.fn(),
+    getLoadRecovery: vi.fn(),
+    isMissingLocalCopy: vi.fn(),
     initializeWithDefaults: vi.fn(),
     getState: vi.fn(),
   },

@@ -136,7 +136,7 @@ async function readOr<T>(what: string, read: () => Promise<T>, fallback: T): Pro
 }
 
 /**
- * Scan the docs vet reads (CONTRIBUTING, PR template, README-linked guides)
+ * Scan the docs vet reads (CONTRIBUTING, PR template, AI policy, README-linked guides)
  * for a personal-check rule. A rate-limit or auth error from a CONTRIBUTING
  * or PR template read is thrown. Any other failed read, a throttled README or
  * linked doc included, makes the reading incomplete.
@@ -146,10 +146,14 @@ async function readAttestation(octokit: Octokit, repoSlug: string): Promise<Read
   // CONTRIBUTING first: a rule there saves the template and README reads.
   const inContributing = ruleSource(contributing ?? []);
   if (inContributing !== null) return { source: inContributing, complete: true };
-  const extra = await readOr(`the PR template and linked docs of ${repoSlug}`, () => readExtraDocs(repoSlug), {
-    docs: [],
-    complete: false,
-  });
+  const extra = await readOr(
+    `the PR template and linked docs of ${repoSlug}`,
+    () => readExtraDocs(repoSlug, contributing?.[0]?.content),
+    {
+      docs: [],
+      complete: false,
+    },
+  );
   return { source: ruleSource(extra.docs), complete: contributing !== null && extra.complete };
 }
 

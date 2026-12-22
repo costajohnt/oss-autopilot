@@ -13,9 +13,10 @@ const MODULE = 'github';
 /**
  * Longest wait for a rate limit to clear, in seconds. Past it the request
  * fails at once, so a command shows partial results and the reset time
- * instead of sitting silent for up to an hour (#2180).
+ * instead of sitting silent for up to an hour (#2180). Over 60, as GitHub can
+ * report the one-minute search window as 61 seconds.
  */
-export const MAX_RATE_LIMIT_WAIT_SECONDS = 60;
+export const MAX_RATE_LIMIT_WAIT_SECONDS = 65;
 
 /** The parts of a failed request the rate-limit plugin reads and completes. */
 interface FailedRequest extends Error {

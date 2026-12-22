@@ -23,6 +23,7 @@ import { getMachinePath, setMachinePath } from '../core/local-config.js';
 import { overnightFreshness } from './overnight.js';
 import { resolveDataDir } from '../core/paths.js';
 import { countStaleData, type StaleDataCounts } from '../core/stale-data.js';
+import { hasResetNotice } from '../core/state-notices.js';
 
 /**
  * Count available and completed items in an issue list file.
@@ -293,6 +294,14 @@ export async function runStartup(): Promise<StartupOutput> {
   // 1. Check setup — auto-detect if incomplete
   let autoDetected = false;
   if (!stateManager.isSetupComplete()) {
+    // Blank because the user's state was lost or cannot be read, not because
+    // they are new (#2183): defaults saved now would bury what is recoverable.
+    // The envelope's stateNotices or gistInitWarning says what happened. A
+    // command that saved since the loss leaves only the notice to tell by.
+    const isLost = stateManager.getLoadRecovery()?.source === 'fresh' || hasResetNotice();
+    if (isLost || stateManager.isMissingLocalCopy()) {
+      return { version, setupComplete: false };
+    }
     const detectedUsername = await detectGitHubUsername();
     if (detectedUsername) {
       try {

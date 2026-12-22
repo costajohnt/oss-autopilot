@@ -177,6 +177,25 @@ describe('MCP tool registrations', () => {
     expect(tool!.inputSchema!.type).toBe('object');
   });
 
+  it.each(EXPECTED_TOOLS)('tool "%s" declares that it takes no other arguments (#2184)', (name) => {
+    expect(tools.find((t) => t.name === name)?.inputSchema?.additionalProperties).toBe(false);
+  });
+
+  it('refuses an unknown argument name instead of dropping it (#2184)', async () => {
+    const result = await client.callTool({
+      name: 'work-claim',
+      arguments: {
+        url: 'https://github.com/o/r/issues/1',
+        kind: 'implementation',
+        session: 's',
+        runId: 'r',
+        ttl: -1,
+      },
+    });
+    expect(result.isError).toBe(true);
+    expect(JSON.stringify(result.content)).toContain('ttl');
+  });
+
   describe('input schema correctness', () => {
     it('daily has no required properties', () => {
       const tool = tools.find((t) => t.name === 'daily')!;

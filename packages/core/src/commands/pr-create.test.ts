@@ -32,6 +32,8 @@ vi.mock('../core/index.js', async () => {
       recordNewPR: mocks.recordNewPR,
       isGistMode: mocks.isGistMode,
       checkpoint: mocks.checkpoint,
+      checkpointNow: mocks.checkpoint,
+      queuePush: (task: () => Promise<unknown>) => task(),
     }),
     getGitHubTokenAsync: mocks.token,
     requireGitHubToken: () => 'token',

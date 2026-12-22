@@ -118,9 +118,10 @@ export const CONFIG_KEY_REGISTRY: readonly ConfigKeyDef[] = [
   },
   {
     key: 'approachingDays',
-    description: 'Alias for approachingDormantDays: days before dormancy threshold at which to warn.',
+    description:
+      'Alias for approachingDormantDays: days of inactivity after which a PR is flagged as approaching dormant (with dormantDays=30, 25 warns 5 days before).',
     settableVia: 'setup',
-    valueHint: 'positive integer',
+    valueHint: 'positive integer below dormantDays',
     trust: 'preference',
   },
 
@@ -187,7 +188,7 @@ export const CONFIG_KEY_REGISTRY: readonly ConfigKeyDef[] = [
     key: 'minRepoScoreThreshold',
     description: 'Minimum repo maintainer-health score required for discovery (0–10).',
     settableVia: 'setup',
-    valueHint: 'non-negative integer',
+    valueHint: 'integer from 0 to 10',
     trust: 'preference',
   },
   {
@@ -210,6 +211,14 @@ export const CONFIG_KEY_REGISTRY: readonly ConfigKeyDef[] = [
       'GitHub orgs whose PRs are not tracked (e.g. work repos). Discovery is unaffected (whole-list replace).',
     settableVia: 'setup',
     valueHint: 'comma-separated list',
+    trust: 'preference',
+  },
+  {
+    key: 'botAccounts',
+    description:
+      'Automation accounts to treat as bots on top of the built-in rules; their comments and reviews never count as maintainer activity (whole-list replace).',
+    settableVia: 'setup',
+    valueHint: 'comma-separated list of GitHub logins',
     trust: 'preference',
   },
   {
@@ -290,6 +299,20 @@ export const CONFIG_KEY_REGISTRY: readonly ConfigKeyDef[] = [
     description: 'Exclude an entire org from discovery.',
     settableVia: 'config',
     valueHint: 'org name (no slash)',
+    trust: 'preference',
+  },
+  {
+    key: 'remove-exclude-repo',
+    description: 'Remove a repo from the excluded repos, so discovery can show it again.',
+    settableVia: 'config',
+    valueHint: 'owner/repo (must already be present)',
+    trust: 'preference',
+  },
+  {
+    key: 'remove-exclude-org',
+    description: 'Remove an org from the excluded orgs, so discovery can show it again.',
+    settableVia: 'config',
+    valueHint: 'org name (must already be present)',
     trust: 'preference',
   },
   {

@@ -125,6 +125,7 @@ describe('LOCAL_ONLY_COMMANDS (derived from registry)', () => {
     'work',
     'draft',
     'policy',
+    'state',
   ];
 
   const expectedTokenRequired = [
@@ -144,7 +145,6 @@ describe('LOCAL_ONLY_COMMANDS (derived from registry)', () => {
     'pr-create',
     'pr-template',
     'repo-cap',
-    'state',
     'attestation-prs',
   ];
 

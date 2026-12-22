@@ -21,6 +21,7 @@ vi.mock('../core/index.js', async (importOriginal) => ({
   requireGitHubToken: () => 'ghp_test',
   getStateManager: () => ({
     getState: mockGetState,
+    isMissingLocalCopy: () => false,
     reloadIfChanged: mockReload,
     getLoadRecovery: mockRecovery,
     isGistMode: mockGist,
@@ -578,7 +579,7 @@ describe('fork-prune --apply re-checks (review)', () => {
   it('stops when local state had to be recovered: its keepForks and claims may be missing (review)', async () => {
     const w = world();
     const reviewed = await digest(w);
-    mockRecovery.mockReturnValue({ source: 'fresh', rejectedPath: null, reason: 'invalid JSON' });
+    mockRecovery.mockReturnValue({ source: 'backup', rejectedPath: null, reason: 'invalid JSON' });
     const octokit = use(w);
     const out = await runForkPrune({ apply: true, expect: reviewed });
     expect(out.error).toContain('invalid JSON');

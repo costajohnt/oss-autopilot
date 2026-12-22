@@ -29,7 +29,9 @@ describe('runStatus', () => {
     mockGetStateManager.mockReturnValue({
       getStats: vi.fn().mockReturnValue(mockStats),
       getState: vi.fn().mockReturnValue({
+        // The last save; status must not report it as a run (#2184).
         lastRunAt: '2026-01-15T10:00:00Z',
+        lastDigestAt: '2026-01-15T09:30:00Z',
       }),
       getStateStaleness: vi.fn().mockReturnValue(null),
     } as any);
@@ -41,7 +43,7 @@ describe('runStatus', () => {
     expect(result).toEqual(
       expect.objectContaining({
         stats: expect.objectContaining({ mergedPRs: 5 }),
-        lastRunAt: '2026-01-15T10:00:00Z',
+        lastRunAt: '2026-01-15T09:30:00Z',
       }),
     );
   });
@@ -77,11 +79,18 @@ describe('runStatus', () => {
       expect(result.lastUpdated).toBe('2026-01-15T09:30:00Z');
     });
 
-    it('should fall back to lastRunAt when lastDigestAt is not set', async () => {
+    it('reports no run time when daily never ran, although the state was saved (#2184)', async () => {
+      mockGetStateManager.mockReturnValue({
+        getStats: vi.fn().mockReturnValue(mockStats),
+        getState: vi.fn().mockReturnValue({ lastRunAt: '2026-01-15T10:00:00Z' }),
+        getStateStaleness: vi.fn().mockReturnValue(null),
+      } as any);
+
       const result = await runStatus({ offline: true });
 
       expect(result.offline).toBe(true);
-      expect(result.lastUpdated).toBe('2026-01-15T10:00:00Z');
+      expect(result).not.toHaveProperty('lastUpdated');
+      expect(result).not.toHaveProperty('lastRunAt');
     });
 
     it('should not include offline fields when --offline is not set', async () => {

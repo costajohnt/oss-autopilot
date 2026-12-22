@@ -263,7 +263,8 @@ describe('StateManager file-system persistence (save / load)', () => {
     const statePath = path.join(mockTmpDir, 'state.json');
     const written = JSON.parse(fs.readFileSync(statePath, 'utf8'));
     expect(written.lastRunAt >= before).toBe(true);
-    expect(written.lastRunAt <= after).toBe(true);
+    // One millisecond later at most: a save in the millisecond of the last one is stamped just after it.
+    expect(Date.parse(written.lastRunAt)).toBeLessThanOrEqual(Date.parse(after) + 1);
   });
 
   it('should load previously saved state from disk', () => {
@@ -629,8 +630,8 @@ describe('batch and auto-save', () => {
 
     // save() is in the try block, so it's skipped on throw — partial state not persisted
     expect(saveSpy).not.toHaveBeenCalled();
-    // In-memory state IS mutated (mutations happened before throw)
-    expect(sm.getState().config.githubUsername).toBe('dave');
+    // Undone in memory too: the next save would write it (#2159).
+    expect(sm.getState().config.githubUsername).toBe('');
     saveSpy.mockRestore();
   });
 

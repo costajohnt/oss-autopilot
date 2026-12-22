@@ -256,6 +256,23 @@ describe('dashboard server over a real loopback socket (#1940)', { timeout: 30_0
       expect(startedServers).toHaveLength(1);
       expect(startedServers[0].address()).toEqual({ address: '127.0.0.1', family: 'IPv4', port });
     });
+
+    it('announces a URL that names that address, not a hostname that can resolve to ::1 (#2152)', async () => {
+      const port = await startOnFreePort();
+
+      const announced = vi
+        .mocked(console.error)
+        .mock.calls.map(([line]) => String(line))
+        .find((line) => line.includes('Dashboard server running at'));
+      expect(announced).toContain('http://127.0.0.1:' + port);
+      expect(announced).not.toContain('localhost');
+    });
+
+    it('drops a request that is not received within 30 seconds (#2187)', async () => {
+      await startOnFreePort();
+
+      expect(startedServers[0].requestTimeout).toBe(30_000);
+    });
   });
 
   describe('per-route rate limiters', () => {
