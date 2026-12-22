@@ -88,7 +88,7 @@ export interface PreflightFacts {
   issueUrl: string | null;
   /** `issueUrl` was read from a closing keyword in the staged body, not named by the caller. */
   isIssueFromBody: boolean;
-  /** Other issues the staged body closes, as URLs: nothing checked them for competing work. */
+  /** Other issues the staged body or a branch commit closes, as URLs: nothing checked them for competing work. */
   uncheckedIssues: string[];
   /** The run is about a PR that does not exist yet (an issue, title or body was given), so the caps apply (#2130). */
   isNewPr: boolean;
@@ -333,10 +333,10 @@ const COMPETING_STATUS: Record<IssueAvailabilityVerdict, PreflightStatus> = {
   closed: 'fail',
 };
 
-/** The warn state for issues the body closes that were not verified. */
+/** The warn state for issues the PR closes that were not verified. */
 const OTHER_ISSUES = 'other-issues';
 
-/** `result`, turned into at least a warn when the body closes issues this run did not verify. */
+/** `result`, turned into at least a warn when the body or a commit closes issues this run did not verify. */
 function withUncheckedIssues(result: PreflightCheck, uncheckedIssues: readonly string[]): PreflightCheck {
   if (uncheckedIssues.length === 0) return result;
   const isOpen = result.status === 'warn' || result.status === 'fail';
@@ -344,7 +344,7 @@ function withUncheckedIssues(result: PreflightCheck, uncheckedIssues: readonly s
   return {
     id: result.id,
     status: isOpen ? result.status : 'warn',
-    summary: `${result.summary}; the body also closes ${uncheckedIssues.join(', ')}, not checked here: look for competing work there by hand`,
+    summary: `${result.summary}; the body or a commit also closes ${uncheckedIssues.join(', ')}, not checked here: look for competing work there by hand`,
     details: {
       ...result.details,
       uncheckedIssues,
