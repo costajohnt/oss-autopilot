@@ -12,7 +12,7 @@ import {
   banNote,
   derivePolicy,
   effectivePolicy,
-  linkedPolicyDocs,
+  policyDocsToRead,
   policyField,
   quote,
   readingToKeep,
@@ -250,11 +250,12 @@ interface ExtraDocs {
 }
 
 /**
- * The PR templates and the README-linked docs. A failed read leaves its doc out
+ * The PR templates, the AI policy (`contributing` is the text of CONTRIBUTING,
+ * which may link to it) and the README-linked docs. A failed read leaves its doc out
  * and marks the set incomplete. Only the template read throws, and only on a
  * rate-limit or auth error (`fetchPRTemplate`).
  */
-export async function readExtraDocs(repoSlug: string): Promise<ExtraDocs> {
+export async function readExtraDocs(repoSlug: string, contributing = ''): Promise<ExtraDocs> {
   const { owner, repo } = splitRepo(repoSlug);
   const octokit = getOctokit(requireGitHubToken());
   const [template, readme] = await Promise.all([
@@ -262,7 +263,7 @@ export async function readExtraDocs(repoSlug: string): Promise<ExtraDocs> {
     readmeText(octokit, owner, repo),
   ]);
   const linked = await Promise.all(
-    linkedPolicyDocs(readme ?? '', repoSlug).map(async (file) => ({
+    policyDocsToRead(readme ?? '', contributing, repoSlug).map(async (file) => ({
       file,
       content: await docText(octokit, owner, repo, file),
     })),
@@ -276,14 +277,14 @@ export async function readExtraDocs(repoSlug: string): Promise<ExtraDocs> {
 }
 
 /**
- * Docs beyond scout's CONTRIBUTING: the PR template and up to two
- * contribution-guide docs the README links to in the same repo. At most 4 reads
- * (README, the templates, 2 linked docs). Best effort: a failed
+ * Docs beyond scout's CONTRIBUTING: the PR template and up to two of the AI
+ * policy and the contribution guides in the same repo. At most 4 reads
+ * (README, the templates, 2 docs). Best effort: a failed
  * read leaves docs out and never fails the vet.
  */
-async function extraPolicyDocs(repoSlug: string): Promise<ExtraDocs> {
+async function extraPolicyDocs(repoSlug: string, contributing: string | undefined): Promise<ExtraDocs> {
   try {
-    return await readExtraDocs(repoSlug);
+    return await readExtraDocs(repoSlug, contributing);
   } catch (error) {
     warn('vet', `Could not read the PR template and linked docs of ${repoSlug}: ${errorMessage(error)}`);
     return { docs: [], complete: false };
@@ -296,7 +297,7 @@ async function extraPolicyDocs(repoSlug: string): Promise<ExtraDocs> {
  */
 async function recordedPolicyFields(candidate: ScoutCandidate): Promise<Partial<VetOutput>> {
   const repo = candidate.issue.repo;
-  const extra = await extraPolicyDocs(repo);
+  const extra = await extraPolicyDocs(repo, candidate.vettingResult.contributionGuidelines?.rawContent);
   const derived = vetPolicy(candidate, extra.docs);
   if (derived) await recordVetPolicies([{ repo, policy: derived }], { fillOnly: !extra.complete });
   // Show what was kept: a partial reading adds only a ban or a caution to a stored record.

@@ -254,8 +254,9 @@ Only "Run it" permits running the command, and only the exact text shown. If the
    - `Makefile` with `fmt` or `format` target → `make fmt` or `make format` (project-wide by design; no file list)
    - `Cargo.toml` → `cargo fmt` (project-wide by design; no file list)
    - `.oxfmtrc.json*` or `oxfmt` in devDependencies → `npx --no-install oxfmt {changed files}`
-   - `[tool.black]` in `pyproject.toml`, or a `black` pre-commit hook or CI step → `black {changed files}`
-   - else `[tool.ruff.format]` in `pyproject.toml`, `[format]` in `ruff.toml` / `.ruff.toml`, or a `ruff-format` pre-commit hook or `ruff format` CI step → `ruff format {changed files}`. `[tool.ruff]` alone means the project only lints with ruff: do not format.
+   - a `black` pre-commit hook or CI step → `black {changed files}`
+   - else `[tool.ruff.format]` in `pyproject.toml`, `[format]` in `ruff.toml` / `.ruff.toml`, a `ruff-format` pre-commit hook, or `ruff format` in a local hook, a CI step or a format script under `scripts/` → `ruff format {changed files}`. `[tool.ruff]` alone means the project only lints with ruff: do not format.
+   - else `[tool.black]` in `pyproject.toml` → `black {changed files}`. Projects that moved to ruff often leave this table behind, so it comes last.
    - `go.mod` → `gofmt -w {changed files}`
 
    **If reading or parsing any config file fails** (malformed JSON, permission error, etc.), log a warning ("Could not parse {file}: {error}") and continue to the next detection strategy. Do not treat a parse failure as "no tooling detected."

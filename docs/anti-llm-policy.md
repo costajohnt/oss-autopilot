@@ -1,6 +1,6 @@
 # Anti-LLM Policy Detection
 
-When OSS Autopilot vets an issue it reads the repository's `CONTRIBUTING.md`, its PR template and up to two contribution guides the README links to. If a sentence says the project does not accept AI- or LLM-generated contributions, `vet` records an unreviewed ban and recommends **skip**: the entire workflow is AI-assisted, so such a project is incompatible however healthy its score looks.
+When OSS Autopilot vets an issue it reads the repository's `CONTRIBUTING.md`, its PR template and up to two more docs: the AI policy that `CONTRIBUTING.md` or the README links to (or `AI_POLICY.md` when neither links to one), then contribution guides the README links to. If a sentence says the project does not accept AI- or LLM-generated contributions, `vet` records an unreviewed ban and recommends **skip**: the entire workflow is AI-assisted, so such a project is incompatible however healthy its score looks.
 
 A ban read from the docs can be a misreading, so until you review it:
 
@@ -22,8 +22,11 @@ A sentence is left out when it:
 - denies the ban: *"We do not reject AI contributions."*
 - sets a condition: *"Unreviewed AI-generated code is forbidden"*, *"do not submit AI-generated code that you do not understand"*.
 - is about something other than code: *"Do not use AI to write replies to maintainers"*, *"AI-generated images are not accepted"*.
-- covers one directory or one issue label only.
-- refuses work written *entirely* by AI while the same document welcomes AI-assisted work.
+- covers one directory, one issue label, or large or unsolicited changes only.
+- is about who sends the work or how you talk to people: *"We do not accept contributions from AI agents"*, *"do not use AI to respond to reviewers"*.
+- refuses work written *entirely* by AI while the same document welcomes AI-assisted work or asks to disclose it.
+- is in a document that says AI may be used to help write code.
+- is one box of a pick-one list (*"No AI was used"* beside *"AI-assisted"*). In a PR template that reads as a disclosure request.
 
 Other examples that do **not** match (and shouldn't):
 

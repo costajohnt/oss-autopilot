@@ -310,10 +310,15 @@ export function derivePolicy(docs: readonly PolicyDoc[], now: Date = new Date())
   };
 }
 
-/** Markdown link targets: `[text](target)`. */
-const MD_LINK = /\]\(\s*<?([^\s)>]+)/g;
+/** Markdown link targets: `[text](target)` and `[ref]: target`. */
+const MD_LINK = /\](?:\(|: )\s*<?([^\s)>]+)/g;
 const POLICY_DOC_PATH =
-  /(?:^|\/)(?:[^/]*[-_])?(?:contribut|guideline|ai[-_]?(?:policy|usage|use)\b|llm)[^/]*\.(?:md|markdown|rst|txt)$/i;
+  /(?:^|\/)(?:[^/]*[-_])?(?:contribut|guideline|(?:gen)?ai[-_]?(?:policy|usage|use)(?![a-z])|llm)[^/]*\.(?:md|markdown|rst|txt)$/i;
+/** Of those, the ones about AI: `AI_POLICY.md`, `docs/AI-USAGE.md`, `ai-policy/README.md`, `GENAI_GUIDELINES.md`. */
+const AI_DOC = /(?:^|[/_-])(?:(?:gen)?ai|llms?)[-_]?(?:policy|usage|use|guid|contribut)/i;
+/** Where a policy nothing links to usually is. */
+const DEFAULT_AI_DOC = 'AI_POLICY.md';
+const MAX_LINKED_DOCS = 2;
 /** A folder guide: `docs/contributing/README.md`, `docs/ai-policy/index.md`. */
 const POLICY_DOC_FOLDER = /(?:^|\/)(?:contribut|guideline|ai[-_]?policy)[^/]*\/(?:readme|index)\.md$/i;
 /** Names that match the words but are not guides: the llms.txt site index, a contributors list. */
@@ -327,7 +332,7 @@ const SCOUT_READ = new Set(['contributing.md', '.github/contributing.md', 'docs/
  * the same repo). Links to other sites, other repos or outside the repo root
  * are dropped, as are the CONTRIBUTING paths scout reads anyway.
  */
-export function linkedPolicyDocs(readme: string, repo: string, max = 2): string[] {
+export function linkedPolicyDocs(readme: string, repo: string, max = MAX_LINKED_DOCS): string[] {
   const escaped = repo.replaceAll('.', '\\.');
   const sameRepo = new RegExp(String.raw`^https?://github\.com/${escaped}/blob/[^/]+/`, 'i');
   const paths = new Set<string>();
@@ -336,6 +341,17 @@ export function linkedPolicyDocs(readme: string, repo: string, max = 2): string[
     if (path !== null) paths.add(path);
   }
   return [...paths].slice(0, max);
+}
+
+/**
+ * The up to two docs to read beside CONTRIBUTING and the PR template: the AI
+ * policy that CONTRIBUTING or the README links to, or `AI_POLICY.md` when
+ * neither links to one, then the README's other guides.
+ */
+export function policyDocsToRead(readme: string, contributing: string, repo: string): string[] {
+  const linkedAiDocs = linkedPolicyDocs(`${contributing}\n${readme}`, repo, Infinity).filter((p) => AI_DOC.test(p));
+  const aiDocs = linkedAiDocs.length > 0 ? linkedAiDocs : [DEFAULT_AI_DOC];
+  return [...new Set([...aiDocs, ...linkedPolicyDocs(readme, repo)])].slice(0, MAX_LINKED_DOCS);
 }
 
 /** The repo path a link target names when it looks like a contribution doc, else null. */

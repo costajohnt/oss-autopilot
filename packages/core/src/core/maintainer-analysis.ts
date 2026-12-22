@@ -272,16 +272,17 @@ export function hasHumanCheckQuestion(commentBody: string): boolean {
 const FENCED_CODE = /```[\s\S]*?(?:```|$)/g;
 /** Asking for something to be done. "adds" and "added" report it instead. */
 const ACT = 'add|adding|attach|attaching|include|provide|post|share|upload|write|writing|give|supply|put';
-/** The writer's own plan or thanks: "I'll add tests", "thanks for adding tests". */
-const NOT_ASKED_OF_AUTHOR = String.raw`(?<!\b(?:i|i'll|we'll|i will|we will|i can|i could|let me|i'd|for|by|when|while|after) )`;
+/** The writer's own plan, thanks or a remark: "I'll add tests", "thanks for adding tests", "makes writing tests easier". */
+const NOT_ASKED_OF_AUTHOR = String.raw`(?<!\b(?:i|i'll|we'll|i will|we will|i can|i could|let me|i'd|for|by|when|while|after|make|makes|making) )`;
 const LACKING =
   'needs?|want|missing|lacks?|requires?|could use|should have|(?:make sure|ensure) there (?:is|are)|(?:like|love|good|great|nice|helpful) to (?:see|have|get)|(?:can|could) (?:i|we) (?:get|have|see)|do you have';
 /** Words after which the topic is no longer what is asked for: "add the padding shown in the screenshot". */
 const NOT_THE_OBJECT =
   'shown|shows?|from|per|because|since|so|but|if|when|which|that|where|while|after|before|once|see|run|running|pass|passing|failing|as|like|than|via|not|no';
 
+/** A lone dash ends the phrase: "add a docstring - test looks weird". */
 function objectGap(stop = ''): string {
-  return String.raw`(?:(?!(?:${NOT_THE_OBJECT}${stop})\b)[\w'./@#-]+,? ){0,5}?`;
+  return String.raw`(?:(?!-+ |(?:${NOT_THE_OBJECT}${stop})\b)[\w'./@#-]+,? ){0,5}?`;
 }
 
 /** The ways a sentence can ask for `topic`; `verbs` are the request verbs only this topic takes. */

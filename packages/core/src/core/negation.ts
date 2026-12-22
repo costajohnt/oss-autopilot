@@ -5,15 +5,16 @@
  */
 
 /** A word that does not start a new clause, for the gap of {@link negated}. */
-export const SAME_CLAUSE = String.raw`(?!(?:and|but)\b)\w+`;
+export const SAME_CLAUSE = String.raw`(?!(?:and|but)\b)[\w-]+`;
 
 /**
  * `keyword` within a few words after a negation: "do not require a CLA", "no
  * need to be assigned". "without" is not a negation here: "merged without a
  * signed CLA" states the rule. `gapWord` is what may stand in between: pass
  * {@link SAME_CLAUSE} where "not accepted and will be closed" must keep "closed".
+ * A gap word may have a hyphen: "no AI-assistance label is required".
  */
-export function negated(keyword: string, gapWord = String.raw`\w+`): RegExp {
+export function negated(keyword: string, gapWord = String.raw`[\w-]+`): RegExp {
   return new RegExp(String.raw`(?:\bno|\bnot|n't)\s+(?:${gapWord}\s+){0,3}?${keyword}`, 'gi');
 }
 

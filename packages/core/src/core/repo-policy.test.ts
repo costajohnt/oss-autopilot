@@ -10,6 +10,7 @@ import {
   isUnreadable,
   isUserReviewed,
   linkedPolicyDocs,
+  policyDocsToRead,
   quote,
   readingToKeep,
   storedBans,
@@ -261,6 +262,33 @@ describe('linkedPolicyDocs', () => {
       'docs/contributing/README.md',
       'docs/dev_guidelines.rst',
     ]);
+  });
+});
+
+describe('policyDocsToRead (#2216)', () => {
+  it.each([
+    ['[AI](AI_POLICY.md)', 'AI_POLICY.md'],
+    ['See our [policy][ai].\n\n[ai]: ./docs/AI-USAGE.md', 'docs/AI-USAGE.md'],
+    ['[AI](AI_USAGE_POLICY.md#scope)', 'AI_USAGE_POLICY.md'],
+    ['[AI](GENAI_GUIDELINES.md)', 'GENAI_GUIDELINES.md'],
+  ])('puts the AI policy CONTRIBUTING links to first: %s', (contributing, path) => {
+    const readme = '[a](docs/contributing-guide.md) [b](docs/guidelines.md)';
+    expect(policyDocsToRead(readme, contributing, 'owner/repo')).toEqual([path, 'docs/contributing-guide.md']);
+  });
+
+  it('does not take product docs about LLMs for a policy', () => {
+    const product = '[s](docs/llm-setup.md) [p](docs/llm-providers.md)';
+    expect(policyDocsToRead(`[c](docs/contributing-guide.md) ${product}`, '', 'owner/repo')).toEqual([
+      'AI_POLICY.md',
+      'docs/contributing-guide.md',
+    ]);
+    expect(policyDocsToRead(`${product} [a](docs/AI_POLICY.md)`, '', 'owner/repo')[0]).toBe('docs/AI_POLICY.md');
+  });
+
+  it('tries AI_POLICY.md when nothing links to an AI policy, and never reads more than two', () => {
+    expect(policyDocsToRead('', '[style](docs/guidelines.md)', 'owner/repo')).toEqual(['AI_POLICY.md']);
+    const readme = '[a](docs/contributing-guide.md) [b](docs/guidelines.md)';
+    expect(policyDocsToRead(readme, '', 'owner/repo')).toEqual(['AI_POLICY.md', 'docs/contributing-guide.md']);
   });
 });
 

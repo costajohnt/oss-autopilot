@@ -96,6 +96,11 @@ export const MAINTAINER_REQUESTS: readonly LabeledRequest[] = [
   [[TESTS], 'Would you mind writing a test?'],
   [[], 'We still need to test this on Windows.'],
 
+  // Real comments quoted in the review of #2216. Two soft asks it names are still missed: a
+  // test "that ... would cover both branches", and "they should be added in a first commit".
+  [[], 'This could help make writing future tests more robust.'],
+  [[DOCS], 'Can you add a small docstring - test looks weird'],
+
   // Several at once, and a mention beside an ask
   [[DEMO, TESTS], 'Please add a screenshot and unit tests for the changes.'],
   [[TESTS], 'The screenshot shows the bug is gone. Please add a test so it stays that way.'],

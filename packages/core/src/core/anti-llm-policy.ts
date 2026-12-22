@@ -44,6 +44,8 @@ import {
   disclosureAsk,
   isTemplateDisclosure,
   isWelcomingAI,
+  isWelcomingAICode,
+  pickOneNoAIBoxes,
   type AIDisclosureCategory,
   type AntiLLMCategory,
 } from './ai-policy-patterns.js';
@@ -93,9 +95,19 @@ interface Sentence {
   at: number;
 }
 
-/** `text` as the ban and disclosure patterns read it: no emphasis, straight quotes, wrapped lines joined, single spaces. */
+/** `[text](target)` and `[text][ref]`. Bounded, so a run of brackets stays linear. */
+const LINK = /\[([^[\]\n]{1,200})\](?:\([^()\s]{1,500}\)|\[[^[\]\n]{0,100}\])/g;
+/** `"generative AI"`: the quotes say nothing about the rule. */
+const QUOTED_AI = /["'“‘]((?:generative )?(?:AI|LLMs?))["'”’]/gi;
+
+/**
+ * `text` as the ban and disclosure patterns read it: links as their text, no
+ * emphasis, straight quotes, wrapped lines joined, single spaces.
+ */
 function policyText(text: string): string {
   return joinWrappedLines(normalizeText(text))
+    .replaceAll(LINK, '$1')
+    .replaceAll(QUOTED_AI, '$1')
     .replaceAll(/[*_]+/g, (run: string, at: number, whole: string) => {
       const isInsideWord = /\w/.test(whole[at - 1] ?? ' ') && /\w/.test(whole[at + run.length] ?? ' ');
       return isInsideWord ? run : '';
@@ -136,10 +148,15 @@ export function scanForAntiLLMPolicy(text: string): AntiLLMScanResult {
   const whole = policyText(text);
   const sentences = sentencesOf(whole);
   const { matches, add } = matchCollector<AntiLLMCategory>(whole);
-  const isWelcoming = sentences.some((sentence) => isWelcomingAI(sentence.text));
+  if (sentences.some((sentence) => isWelcomingAICode(sentence.text))) return { matched: false, matches };
+  const isWelcoming = sentences.some(
+    ({ text: sentence }, at) =>
+      isWelcomingAI(sentence) || disclosureAsk(sentence, sentences[at - 1]?.text ?? '') !== null,
+  );
+  const alternatives = pickOneNoAIBoxes(whole);
 
   for (const { text: sentence, at } of sentences) {
-    if (isWelcoming && ENTIRELY.test(sentence)) continue;
+    if ((isWelcoming && ENTIRELY.test(sentence)) || alternatives.has(sentence)) continue;
     for (const { category, index, length } of bansIn(sentence)) {
       add(category, sentence.slice(index, index + length), at + index);
     }
@@ -388,6 +405,8 @@ export function scanAIDisclosureRequirement(
     const ask = hits.every(({ hit }) => hit === null) ? askAt(sentences, index, options.isPrTemplate === true) : null;
     if (ask) add(ask, sentence.trim(), at);
   }
+  const [pickOne] = options.isPrTemplate ? pickOneNoAIBoxes(whole) : [];
+  if (pickOne !== undefined) add('recommended', pickOne.trim(), whole.indexOf(pickOne));
 
   return { matched: matches.length > 0, matches };
 }

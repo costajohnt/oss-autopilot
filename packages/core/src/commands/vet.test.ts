@@ -119,6 +119,29 @@ describe('runVet: PR template and README-linked docs (#2013)', () => {
     expect(getContent.mock.calls.map(([arg]) => (arg as { path: string }).path)).toEqual(['docs/ai-policy.md']);
   });
 
+  it.each([
+    ['CONTRIBUTING links to it', 'See our [AI rules](docs/AI_USAGE.md).', 'docs/AI_USAGE.md'],
+    ['nothing links to it', 'Thanks for contributing.', 'AI_POLICY.md'],
+  ])('reads a ban from the AI policy when %s (#2216)', async (_name, rawContent, policyPath) => {
+    getContent.mockImplementation(({ path }: { path: string }) =>
+      path === policyPath ? Promise.resolve(fileResponse('No AI-generated code.')) : Promise.reject(notFound),
+    );
+    const getReadme = vi
+      .fn()
+      .mockResolvedValue(fileResponse('[a](docs/contributing-guide.md) [b](docs/guidelines.md)'));
+    mockOctokit.value = { repos: { getContent, getReadme } };
+    mockVetIssue.mockResolvedValue(policyCandidate(rawContent));
+
+    const result = await runVet({ issueUrl: TEST_ISSUE_URL });
+
+    expect(result.policy).toMatchObject({ aiPolicy: 'banned', reviewedByUser: false });
+    // Still two docs at most beside the README and the templates.
+    expect(getContent.mock.calls.map(([arg]) => (arg as { path: string }).path)).toEqual([
+      policyPath,
+      'docs/contributing-guide.md',
+    ]);
+  });
+
   it('still vets, from scout alone, when those reads fail', async () => {
     mockFetchPRTemplate.mockRejectedValue(new Error('rate limited'));
     mockVetIssue.mockResolvedValue(policyCandidate('Comment on the issue and get assigned before opening a PR.'));

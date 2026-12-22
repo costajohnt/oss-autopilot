@@ -12,6 +12,10 @@ interface PolicySentence {
   /** The issue the sentence is from, or `made up`. */
   from: string;
   expected: AiPolicy;
+  /** What the sentence is; `expected` is how the scan must read it. A conditional ban has no reading of its own. */
+  label?: 'ban' | 'conditional' | 'disclosure' | 'allowed' | 'unrelated';
+  /** Where the text differs from the source it is quoted from. */
+  note?: string;
   text: string;
   /** Default CONTRIBUTING.md; a PR template is read more strictly. */
   file?: string;
@@ -38,6 +42,11 @@ describe('labelled AI policy sentences (#2131, #2194)', () => {
     expect(changed).toEqual([]);
   });
 
+  it('expects a ban for exactly the sentences labelled as one', () => {
+    const wrong = SENTENCES.filter((s) => s.label && (s.label === 'ban') !== (s.expected === 'banned'));
+    expect(wrong).toEqual([]);
+  });
+
   it('points the excerpt at the rule, also behind emphasis and wrapped lines', () => {
     const filler = 'This project welcomes patches from everyone.\n\n'.repeat(5);
     const { matches } = scanForAntiLLMPolicy(
@@ -57,6 +66,12 @@ describe('the scans stay linear on hostile text', () => {
     ['spaces', `no AI${' '.repeat(200_000)}x`],
     ['blank lines', `AI${'\n'.repeat(200_000)}`],
     ['open parentheses', 'AI tools ('.repeat(20_000)],
+    ['open brackets', '['.repeat(200_000)],
+    ['repeated links', '[a](b'.repeat(40_000)],
+    ['repeated lists of makers', 'code created by, documented by, or '.repeat(6000)],
+    ['repeated including clauses', 'AI code, including '.repeat(10_000)],
+    ['repeated tools', 'using tools such as AI that write '.repeat(6000)],
+    ['dotted words', `AI code in ${'a.'.repeat(100_000)}`],
   ])('%s', (_name, text) => {
     const started = performance.now();
     scanForAntiLLMPolicy(text);

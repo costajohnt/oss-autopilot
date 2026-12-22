@@ -210,12 +210,72 @@ describe('detectFormatters: ruff, black and oxfmt', () => {
       expect(detectFormatters('/repo').formatters).toEqual([]);
     });
 
+    const BLACK_TABLE = { 'pyproject.toml': '[tool.black]\nline-length = 88' };
+    const HOOKS = '.pre-commit-config.yaml';
+
     it.each([
-      ['a pre-commit hook', { '.pre-commit-config.yaml': '- id: ruff\n- id: black' }, '.pre-commit-config.yaml'],
-      ['its own table', { 'pyproject.toml': '[tool.ruff.format]\n[tool.black]' }, 'pyproject.toml'],
-    ])('prefers black when it is configured by %s', (_name, files, configPath) => {
+      ['its hook', '- id: ruff\n- id: black'],
+      ['its hook beside a ruff-format hook', '- id: ruff-format\n- id: black'],
+      ['its hook, indented by sample-config', '-   repo: x\n    hooks:\n    -   id: black'],
+      ['a local hook', '- id: our-style\n  entry: uv run black\n  language: system'],
+    ])('prefers black when pre-commit runs it: %s', (_name, hooks) => {
+      mockFileSystem({ [HOOKS]: hooks, 'pyproject.toml': '[tool.ruff.format]' });
+      expect(detectFormatters('/repo').formatters).toMatchObject([{ name: 'black', configPath: HOOKS }]);
+    });
+
+    it.each([
+      ['its table', { 'pyproject.toml': '[tool.ruff.format]\n[tool.black]' }, 'pyproject.toml'],
+      ['its hook', { ...BLACK_TABLE, [HOOKS]: '- id: ruff-format' }, HOOKS],
+      ['its hook, indented by sample-config', { ...BLACK_TABLE, [HOOKS]: '    -   id: ruff-format' }, HOOKS],
+      [
+        'a local hook',
+        { ...BLACK_TABLE, [HOOKS]: '- id: local-ruff-format\n  entry: uv run ruff format\n  language: system' },
+        HOOKS,
+      ],
+    ])('prefers ruff over a leftover [tool.black] table: %s (#2216)', (_name, files, configPath) => {
       mockFileSystem(files);
-      expect(detectFormatters('/repo').formatters).toMatchObject([{ name: 'black', configPath }]);
+      expect(detectFormatters('/repo').formatters).toMatchObject([{ name: 'ruff', configPath }]);
+    });
+
+    it('prefers a ruff format CI step over a leftover [tool.black] table (#2216)', () => {
+      mockWorkflow('- run: ruff format --check .', BLACK_TABLE);
+      expect(detectFormatters('/repo').formatters).toMatchObject([{ name: 'ruff', configPath: CI_WORKFLOW }]);
+    });
+
+    it.each([
+      'black mypkg tests',
+      'black -l 100 .',
+      'uv run --frozen black src',
+      'pip install -e . && black --check .',
+    ])('prefers black when CI runs "%s"', (command) => {
+      mockWorkflow(`- run: ${command}`, { 'pyproject.toml': '[tool.black]\n[tool.ruff.format]' });
+      expect(detectFormatters('/repo').formatters).toMatchObject([{ name: 'black', configPath: CI_WORKFLOW }]);
+    });
+
+    it.each([
+      ['a hook that searches for the word', { [HOOKS]: '- id: x\n  entry: grep -r black' }],
+      ['a script named after it', { [HOOKS]: '- id: x\n  entry: python tools/no-black' }],
+      [
+        'installing it',
+        { '.github/workflows': true as const, [CI_WORKFLOW]: '- name: Install black\n  run: pip install black ruff' },
+      ],
+      ['asking its version', { '.github/workflows': true as const, [CI_WORKFLOW]: '- run: black --version' }],
+    ])('does not read %s as running black', (_name, files) => {
+      mockFileSystem({ ...files, 'pyproject.toml': '[tool.ruff.format]' });
+      mockedFs.readdirSync.mockReturnValue(['ci.yml'] as never);
+      expect(detectFormatters('/repo').formatters).toMatchObject([{ name: 'ruff', configPath: 'pyproject.toml' }]);
+    });
+
+    it('keeps [tool.black] when ruff only lints', () => {
+      mockFileSystem({ ...BLACK_TABLE, [HOOKS]: '- id: ruff\n- id: blacken-docs' });
+      expect(detectFormatters('/repo').formatters).toMatchObject([{ name: 'black', configPath: 'pyproject.toml' }]);
+    });
+
+    it('finds ruff format in a format script (#2216)', () => {
+      const script = 'scripts/format_backend.sh';
+      mockFileSystem({ '/repo/scripts': true, [script]: 'python -m ruff format src' });
+      mockedFs.readdirSync.mockReturnValue(['format_backend.sh', 'release.sh'] as never);
+      expect(detectFormatters('/repo').formatters).toMatchObject([{ name: 'ruff', configPath: script }]);
     });
 
     it('detects black from a CI step', () => {

@@ -231,13 +231,13 @@ function configText(repoPath: string, fileName: string): string {
 
 const WORKFLOW_DIR = path.join('.github', 'workflows');
 
-/** The repo's GitHub Actions workflow files, relative to its root. */
-function workflowFiles(repoPath: string): string[] {
-  const dir = path.join(repoPath, WORKFLOW_DIR);
+/** The files of `folder` whose name matches, relative to the repo root. */
+function filesIn(repoPath: string, folder: string, name: RegExp): string[] {
+  const dir = path.join(repoPath, folder);
   if (!fs.existsSync(dir)) return [];
   try {
     const names = fs.readdirSync(dir);
-    return names.filter((name) => /\.ya?ml$/.test(name)).map((name) => path.join(WORKFLOW_DIR, name));
+    return names.filter((file) => name.test(file)).map((file) => path.join(folder, file));
   } catch (err) {
     debug(MODULE, `Failed to list ${dir}: ${errorMessage(err)}`);
     return [];
@@ -246,31 +246,54 @@ function workflowFiles(repoPath: string): string[] {
 
 const PRE_COMMIT_CONFIGS = ['.pre-commit-config.yaml', '.pre-commit-config.yml'];
 
-/**
- * The file that shows a Python formatter is in use: its TOML table, else a
- * pre-commit hook, else a CI step. Undefined when nothing does.
- */
-function formatterEvidence(
-  repoPath: string,
-  signs: { tables: Array<{ file: string; table: string }>; hook: RegExp; command: RegExp },
-): string | undefined {
-  const table = signs.tables.find((t) => configText(repoPath, t.file).split('\n').includes(t.table));
-  if (table) return table.file;
-  const hookFile = PRE_COMMIT_CONFIGS.find((file) => signs.hook.test(configText(repoPath, file)));
-  return hookFile ?? workflowFiles(repoPath).find((file) => signs.command.test(configText(repoPath, file)));
+/** The first of `files` with a line one of `signs` matches. */
+function fileWith(repoPath: string, files: readonly string[], signs: readonly RegExp[]): string | undefined {
+  return files.find((file) => signs.some((sign) => sign.test(configText(repoPath, file))));
 }
 
+/** The first file with its TOML table. */
+function fileWithTable(repoPath: string, tables: ReadonlyArray<{ file: string; table: string }>): string | undefined {
+  return tables.find((t) => configText(repoPath, t.file).split('\n').includes(t.table))?.file;
+}
+
+const BLACK_HOOK = /^(?:-\s+)?id:\s+["']?black(?:-jupyter)?["']?$/m;
+/** What may stand before a tool's name when it is run: `uv run`, `python -m`. */
+const RUNNER = String.raw`(?:(?:uv|poetry|pdm|hatch|pipenv|pipx) run (?:-\S+ )*|uvx |python3? -m )?`;
+/** A local hook: `entry: uv run black`. Not `entry: grep -r black`. */
+const BLACK_ENTRY = new RegExp(String.raw`^entry:\s+["']?${RUNNER}black(?=[\s"']|$)`, 'm');
+/** `black .`, `run: black mypkg tests`, `pip install x && black -l 100 src`. Not `pip install black`. */
+const BLACK_COMMAND = new RegExp(
+  String.raw`(?:^(?:- )?(?:run: ["']?)?|&& )${RUNNER}black (?!--?(?:version|help|V|h)\b)[\w./-]|\bblack (?:--(?!version|help)|\.)|\bpsf/black@`,
+  'm',
+);
+const RUFF_HOOK = /^(?:-\s+)?id:\s+["']?ruff-format["']?$/m;
+// The action takes the subcommand as `args`, a few lines down in the same step.
+const RUFF_COMMAND =
+  /\bruff format\b|\bruff-action@[^\n]{0,100}\n(?:(?!- |args:)[^\n]{0,200}\n){0,8}args: ["']?format\b/;
+const RUFF_TABLES = [
+  { file: 'pyproject.toml', table: '[tool.ruff.format]' },
+  { file: 'ruff.toml', table: '[format]' },
+  { file: '.ruff.toml', table: '[format]' },
+];
+
 /**
- * black when it is configured, else ruff when something shows `ruff format`
- * is run. A `[tool.ruff]` table alone only says the project lints with ruff
- * (#2195).
+ * black when a hook or CI step runs it, else ruff when something shows `ruff
+ * format` is used, else black for a `[tool.black]` table: projects that moved
+ * to ruff often leave that table behind. A `[tool.ruff]` table alone only says
+ * the project lints with ruff (#2195).
  */
 function detectPythonFormatter(repoPath: string): DetectedFormatter | undefined {
-  const black = formatterEvidence(repoPath, {
-    tables: [{ file: 'pyproject.toml', table: '[tool.black]' }],
-    hook: /^(?:- )?id: ["']?black(?:-jupyter)?["']?$/m,
-    command: /\bblack (?:--(?!version)|\.|src\b)|\bpsf\/black@/,
-  });
+  const workflows = filesIn(repoPath, WORKFLOW_DIR, /\.ya?ml$/);
+  const ruff =
+    fileWithTable(repoPath, RUFF_TABLES) ??
+    fileWith(repoPath, PRE_COMMIT_CONFIGS, [RUFF_HOOK, RUFF_COMMAND]) ??
+    fileWith(repoPath, workflows, [RUFF_COMMAND]) ??
+    fileWith(repoPath, filesIn(repoPath, 'scripts', /format|lint/i), [RUFF_COMMAND]);
+  const blackInUse =
+    fileWith(repoPath, PRE_COMMIT_CONFIGS, [BLACK_HOOK, BLACK_ENTRY, BLACK_COMMAND]) ??
+    fileWith(repoPath, workflows, [BLACK_COMMAND]);
+  const blackTable = ruff ? undefined : fileWithTable(repoPath, [{ file: 'pyproject.toml', table: '[tool.black]' }]);
+  const black = blackInUse ?? blackTable;
   if (black) {
     return {
       name: 'black',
@@ -280,16 +303,6 @@ function detectPythonFormatter(repoPath: string): DetectedFormatter | undefined 
       supportsFileArgs: true,
     };
   }
-  const ruff = formatterEvidence(repoPath, {
-    tables: [
-      { file: 'pyproject.toml', table: '[tool.ruff.format]' },
-      { file: 'ruff.toml', table: '[format]' },
-      { file: '.ruff.toml', table: '[format]' },
-    ],
-    hook: /^(?:- )?id: ["']?ruff-format["']?$/m,
-    // The action takes the subcommand as `args`, a few lines down in the same step.
-    command: /\bruff format\b|\bruff-action@[^\n]{0,100}\n(?:(?!- |args:)[^\n]{0,200}\n){0,8}args: ["']?format\b/,
-  });
   if (!ruff) return undefined;
   return {
     name: 'ruff',
