@@ -225,6 +225,9 @@ export default tseslint.config(
       // unicorn 80: wants trailing optional params folded into one options
       // object, which rewrites working signatures and every call site.
       'unicorn/prefer-options-parameter': 'off',
+      // unicorn 81: wants every escaped emoji and invisible character in a
+      // named constant. The escapes here are CLI symbols and test inputs.
+      'unicorn/no-magic-escape-sequences': 'off',
     },
   },
   {
