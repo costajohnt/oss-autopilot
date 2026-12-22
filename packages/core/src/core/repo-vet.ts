@@ -27,12 +27,13 @@ export interface RepoVetInput {
   createdAt: string;
   /** Number of commits to the default branch in the last 30 days. */
   commitsLast30Days: number;
-  /** Per-PR `createdAt → mergedAt` durations in days, for the last 90
-   * days of merged PRs. Used to derive avg / median merge time. */
+  /** Per-PR `createdAt → mergedAt` durations in days, for the merged PRs
+   * among `openedCount90Days`. Used to derive avg / median merge time. */
   prMergeTimesDays: number[];
-  /** Count of merges in the last 90 days. */
+  /** How many of `openedCount90Days` have merged. */
   mergedCount90Days: number;
-  /** Count of opened PRs in the last 90 days. Used for merge rate. */
+  /** PRs people opened in the last 90 days, whatever became of them: still
+   * open ones count, bots' do not (#2168). Used for merge rate. */
   openedCount90Days: number;
   /** ISO-8601 timestamp of the most recent commit on the default branch. */
   lastCommitISO: string | null;

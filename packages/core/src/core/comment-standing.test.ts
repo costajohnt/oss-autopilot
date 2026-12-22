@@ -32,7 +32,7 @@ function signals(overrides: Partial<PRSignals> = {}): PRSignals {
     comments: [],
     reviews: [],
     reviewComments: [],
-    ciStatus: { status: 'passing', failingCheckNames: [], failingCheckConclusions: new Map() },
+    ciStatus: { status: 'passing', failingCheckNames: [], failingChecks: [] },
     ...overrides,
   };
 }
@@ -223,6 +223,7 @@ function graphqlNode(authorAssociation: string | null): Parameters<typeof normal
       ],
     },
     reviewThreads: { totalCount: 0, nodes: [] },
+    forcePushes: { pageInfo: { hasPreviousPage: false }, nodes: [] },
     commits: { nodes: [] },
   };
 }
@@ -230,8 +231,8 @@ function graphqlNode(authorAssociation: string | null): Parameters<typeof normal
 async function assembleFromGraphql(authorAssociation: string | null) {
   const outcome = normalizePRNode(graphqlNode(authorAssociation));
   if (outcome.kind !== 'ok') throw new Error('expected the node to normalize');
-  const { hasMergeConflict, commitInfo, ...data } = outcome.data;
-  return assembleFetchedPR(signals({ ...data, hasMergeConflict: hasMergeConflict === true }), CONFIG, commitInfo);
+  const { hasMergeConflict, branchHistory, ...data } = outcome.data;
+  return assembleFetchedPR(signals({ ...data, hasMergeConflict: hasMergeConflict === true }), CONFIG, branchHistory);
 }
 
 describe('GraphQL transport carries the association to the same rule (#1921)', () => {

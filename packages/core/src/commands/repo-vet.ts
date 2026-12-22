@@ -12,6 +12,7 @@
  */
 
 import { getOctokit, getStateManager, requireGitHubToken } from '../core/index.js';
+import { isBotAuthor } from '../core/comment-utils.js';
 import { errorMessage, getHttpStatusCode, isRateLimitOrAuthError } from '../core/errors.js';
 import { warn } from '../core/logger.js';
 import { validateRepoIdentifier } from './validation.js';
@@ -181,41 +182,62 @@ function resolvePolicy(repoSlug: string, docs: PolicyDoc[]): RepoPolicy | null {
   }
 }
 
-interface ClosedPR {
+/** The merge rate covers PRs opened in this many days. */
+const PR_WINDOW_DAYS = 90;
+const PRS_PER_PAGE = 100;
+/** A repo that opens more than 1,000 PRs in 90 days is judged on its newest 1,000. */
+const MAX_PR_PAGES = 10;
+
+interface RecentPR {
   created_at: string;
   merged_at: string | null;
-  updated_at: string;
+  user?: { login: string; type?: string } | null;
 }
 
-function summarizePRMerges(
-  prs: ClosedPR[],
-  windowDays: number,
-  now: Date,
-): { prMergeTimesDays: number[]; mergedCount: number; openedCount: number } {
-  const cutoff = now.getTime() - windowDays * DAY_MS;
-  const prMergeTimesDays: number[] = [];
-  let mergedCount = 0;
-  let openedCount = 0;
-
-  for (const pr of prs) {
-    const createdAt = new Date(pr.created_at).getTime();
-    if (createdAt >= cutoff) openedCount += 1;
-
-    if (pr.merged_at) {
-      const mergedAt = new Date(pr.merged_at).getTime();
-      if (mergedAt >= cutoff) {
-        mergedCount += 1;
-        const days = (mergedAt - createdAt) / DAY_MS;
-        if (Number.isFinite(days) && days >= 0) prMergeTimesDays.push(days);
-      }
-    }
+/**
+ * Every PR opened since `cutoff`, open ones included, newest first (#2168).
+ * `isTruncated` when the page cap was reached before the cutoff.
+ */
+async function listPRsOpenedSince(
+  octokit: ReturnType<typeof getOctokit>,
+  owner: string,
+  repo: string,
+  cutoff: number,
+): Promise<{ prs: RecentPR[]; isTruncated: boolean }> {
+  const prs: RecentPR[] = [];
+  for (let page = 1; page <= MAX_PR_PAGES; page++) {
+    const { data } = await octokit.pulls.list({
+      owner,
+      repo,
+      page,
+      state: 'all',
+      sort: 'created',
+      direction: 'desc',
+      per_page: PRS_PER_PAGE,
+    });
+    const inWindow = data.filter((pr) => Date.parse(pr.created_at) >= cutoff);
+    prs.push(...inWindow);
+    if (data.length < PRS_PER_PAGE || inWindow.length < data.length) return { prs, isTruncated: false };
   }
-  return { prMergeTimesDays, mergedCount, openedCount };
+  return { prs, isTruncated: true };
+}
+
+/** What became of the PRs people opened; bots' PRs say nothing about how yours will fare. */
+function summarizePRs(prs: RecentPR[]): { prMergeTimesDays: number[]; mergedCount: number; openedCount: number } {
+  const byPeople = prs.filter((pr) => !isBotAuthor(pr.user?.login ?? '', pr.user?.type));
+  const merged = byPeople.filter((pr) => pr.merged_at);
+  return {
+    openedCount: byPeople.length,
+    mergedCount: merged.length,
+    prMergeTimesDays: merged
+      .map((pr) => (Date.parse(pr.merged_at ?? '') - Date.parse(pr.created_at)) / DAY_MS)
+      .filter((days) => Number.isFinite(days) && days >= 0),
+  };
 }
 
 interface CommitEntry {
   commit: { author?: { date?: string } | null };
-  author?: { login?: string } | null;
+  author?: { login?: string; type?: string } | null;
 }
 
 function summarizeCommits(
@@ -236,7 +258,8 @@ function summarizeCommits(
 
     if (lastCommitMs === null || ts > lastCommitMs) lastCommitMs = ts;
     if (ts >= cutoff30) commitsLast30Days += 1;
-    if (ts >= cutoff90 && c.author?.login) contributors90.add(c.author.login);
+    const login = c.author?.login;
+    if (login && ts >= cutoff90 && !isBotAuthor(login, c.author?.type)) contributors90.add(login);
   }
 
   return {
@@ -265,9 +288,9 @@ export async function runRepoVet(options: { repo: string }): Promise<RepoVetOutp
   // has no releases" from "couldn't check releases" (#1373).
   let releasesIncomplete = false;
 
-  const [repoMetaResp, closedPRsResp, commitsResp, releasesResp, communityHealthSummary] = await Promise.all([
+  const [repoMetaResp, recentPRs, commitsResp, releasesResp, communityHealthSummary] = await Promise.all([
     octokit.repos.get({ owner, repo }),
-    octokit.pulls.list({ owner, repo, state: 'closed', sort: 'updated', direction: 'desc', per_page: 100 }),
+    listPRsOpenedSince(octokit, owner, repo, now.getTime() - PR_WINDOW_DAYS * DAY_MS),
     octokit.repos.listCommits({ owner, repo, per_page: 100 }),
     octokit.repos.listReleases({ owner, repo, per_page: 1 }).catch((err: unknown) => {
       // Rate-limit / auth failures must abort the run, same as every
@@ -288,12 +311,14 @@ export async function runRepoVet(options: { repo: string }): Promise<RepoVetOutp
     checkCommunityHealth(octokit, owner, repo),
   ]);
 
-  const prs: ClosedPR[] = closedPRsResp.data.map((p) => ({
-    created_at: p.created_at,
-    merged_at: p.merged_at,
-    updated_at: p.updated_at,
-  }));
-  const { prMergeTimesDays, mergedCount, openedCount } = summarizePRMerges(prs, 90, now);
+  const { prMergeTimesDays, mergedCount, openedCount } = summarizePRs(recentPRs.prs);
+  const coveredSince = recentPRs.isTruncated ? recentPRs.prs.at(-1)?.created_at : undefined;
+  if (coveredSince) {
+    warn(
+      MODULE,
+      `PR list for ${owner}/${repo} cut short at ${recentPRs.prs.length} PRs: merge rate covers ${coveredSince} onwards`,
+    );
+  }
   const commitSummary = summarizeCommits(commitsResp.data, now);
 
   const releases = releasesResp.data;
@@ -331,7 +356,8 @@ export async function runRepoVet(options: { repo: string }): Promise<RepoVetOutp
   // incomplete flag, releasesIncomplete deliberately does NOT alter the
   // rubric score — the score reflects the fetched signals as-is and the
   // flag tells consumers which signal was unverified.
-  const { repo: repoMeta, communityHealth, maintainerActivity, ...rest } = result;
+  // `mergeRate.incomplete` says the PR list was cut short (#2168).
+  const { repo: repoMeta, communityHealth, maintainerActivity, mergeRate, ...rest } = result;
 
   // #1465: name both repo scores in one envelope. `rubricScore` is the fresh
   // health score computed above; `historyScore` is the user's cached
@@ -346,6 +372,7 @@ export async function runRepoVet(options: { repo: string }): Promise<RepoVetOutp
     repoMeta,
     communityHealth: { ...communityHealth, incomplete: communityHealthSummary.incomplete },
     maintainerActivity: { ...maintainerActivity, releasesIncomplete },
+    mergeRate: { ...mergeRate, incomplete: recentPRs.isTruncated, ...(coveredSince && { coveredSince }) },
     ...rest,
     ...(historyScore !== undefined && { historyScore }),
     ...policyField(policy),

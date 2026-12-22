@@ -36,39 +36,56 @@ export function isBotAuthor(author: string, userType?: string | null): boolean {
   );
 }
 
+/** What a maintainer thanks for: a closed list, so "thanks for the tests that still fail" is no match. */
+const THANKED_FOR = [
+  '(?:the |your |this |these |all the |all your )?(?:quick |nice |great )?' +
+    '(?:prs?|pull requests?|patch|fix(?:es)?|updates?|changes?|contributions?|work|help|effort|report|reminder|ping|' +
+    'heads up|review|feedback|info|clarification|explanation|patience|response|reply)',
+  '(?:fixing|updating|doing|handling|catching|working on|looking into) (?:this|that|it)',
+  'picking (?:this|that|it) up',
+  'contributing',
+  'this',
+].join('|');
+
+const WHEN = '(?: (?:soon|shortly|later|today|tomorrow|this week|asap))?';
+
+/**
+ * The phrases that make a comment an acknowledgment, as {@link significantWords}
+ * spells them ("we'll" is "we ll", "/approve" is "approve"). An approval or a
+ * merge note asks nothing of the contributor.
+ */
+const ACK_PHRASES = [
+  `(?:many )?(?:thanks|thank you|thx)(?: (?:so much|very much|a lot|again|all|everyone))?(?: for (?:${THANKED_FOR}))?`,
+  '(?:this |it |that |all )?(?:looks|looking) (?:good|great)(?: to me)?(?: now)?',
+  'lgtm',
+  'noted',
+  'got it',
+  'approved?',
+  'approving',
+  'merging',
+  'merged',
+  `(?:(?:i|we) )?(?:ll|will) (?:review|check|look|look at|look into|get to|merge|take a look(?: at)?)(?: (?:it|this|that))?${WHEN}`,
+].join('|');
+
+/** Words that may stand beside an acknowledgment phrase but do not make one on their own. */
+const ACK_FILLERS = String.raw`great|nice|awesome|perfect|(?:great|nice|good) (?:work|job|catch)|ship it|\+1`;
+
+const ACKNOWLEDGMENT = new RegExp(
+  `^(?:(?:${ACK_FILLERS}) )*(?:${ACK_PHRASES})(?: (?:and )?(?:${ACK_FILLERS}|${ACK_PHRASES}))*$`,
+);
+
 /**
  * Detect short acknowledgment comments that don't need code or a status change.
  * Such a comment does not mark the PR as needing attention, so a thanks-only
  * comment never reaches pr-responder's `appreciation` rule (#1852 follow-up).
- * Returns true only when: no question mark, no request word, matches an acknowledgment keyword, and under 100 chars.
+ * Returns true only when the whole comment is made of acknowledgment phrases
+ * (@mentions, emoji and punctuation aside), has no question mark, and is at
+ * most 100 characters. Anything else in it may be a request (#1916, #2140).
  * Conservative -- missing a real acknowledgment (false negative) is safer than suppressing a substantive response (false positive).
  */
 export function isAcknowledgmentComment(body: string): boolean {
-  if (!body || body.length > 100) return false;
-  if (body.includes('?')) return false;
-
-  const lower = body.toLowerCase();
-  // "Thanks! Please rebase and I'll merge." is a request, not an acknowledgment (#1916).
-  // Bare "fix", "update" and "change" are left out: they are nouns in pure thanks
-  // ("Thanks for the fix!", "Thanks for the update!").
-  if (/\b(?:please|pls|but|however|just|needs?|should|must|rebase|squash|add|remove)\b/.test(lower)) {
-    return false;
-  }
-  const ackKeywords = [
-    'thanks',
-    'thank you',
-    'lgtm',
-    'looks good',
-    'will review',
-    "we'll review",
-    "we'll get to this",
-    'noted',
-    'got it',
-    'will look',
-    'will check',
-  ];
-
-  return ackKeywords.some((kw) => lower.includes(kw));
+  if (!body || body.length > 100 || body.includes('?')) return false;
+  return ACKNOWLEDGMENT.test(significantWords(body.replaceAll(/@[\w-]+/g, ' ')));
 }
 
 /**

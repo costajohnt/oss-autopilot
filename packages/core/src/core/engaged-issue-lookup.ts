@@ -24,8 +24,8 @@
  */
 
 import type { Octokit } from '@octokit/rest';
-import { errorMessage, isRateLimitOrAuthError } from './errors.js';
-import { chunk, isGraphqlRateLimited } from './pr-graphql.js';
+import { errorMessage, isGraphqlRateLimited, isRateLimitOrAuthError } from './errors.js';
+import { chunk } from './pr-graphql.js';
 
 /** Issues per aliased GraphQL query. */
 export const ENGAGED_LOOKUP_BATCH_SIZE = 50;

@@ -12,7 +12,7 @@ vi.mock('./concurrency.js', async () => ({
 }));
 
 import { buildBatchQuery, normalizePRNode, batchFetchPRDetails, BATCH_SIZE, type PRRef } from './pr-graphql.js';
-import { assembleFetchedPR, type PRSignals, type AssemblyConfig } from './pr-assembly.js';
+import { assembleFetchedPR, type PRSignals, type AssemblyConfig, type BranchHistory } from './pr-assembly.js';
 import { computeCIStatus } from './ci-analysis.js';
 import { latestActivityAt } from './daily-logic.js';
 import { classifyAttentionBucket } from './pr-attention.js';
@@ -23,6 +23,11 @@ const CONFIG: AssemblyConfig = {
   dormantThresholdDays: 30,
   approachingDormantDays: 25,
 };
+
+/** A branch known only by its HEAD commit, authored by the contributor. */
+const headOnly = (authorDate: string): BranchHistory => ({
+  commits: [{ authorDate, authorLogin: 'contributor', isMerge: false }],
+});
 
 const ref = (owner: string, repo: string, number: number): PRRef => ({
   owner,
@@ -47,6 +52,7 @@ function makeNode(overrides: Record<string, unknown> = {}): any {
     comments: { totalCount: 0, nodes: [] },
     reviews: { totalCount: 0, nodes: [] },
     reviewThreads: { totalCount: 0, nodes: [] },
+    forcePushes: { pageInfo: { hasPreviousPage: false }, nodes: [] },
     commits: {
       nodes: [
         {
@@ -133,7 +139,14 @@ describe('normalizePRNode', () => {
         commit_id: null,
       },
     ]);
-    expect(d.commitInfo).toEqual({ date: '2026-02-06T00:00:00Z', author: 'contributor' });
+    expect(d.branchHistory.commits).toEqual([
+      expect.objectContaining({
+        sha: 'abc123',
+        authorDate: '2026-02-06T00:00:00Z',
+        authorLogin: 'contributor',
+        isMerge: false,
+      }),
+    ]);
     expect(d.headSha).toBe('abc123');
   });
 
@@ -287,14 +300,19 @@ describe('normalizePRNode', () => {
             },
           },
           {
-            __typename: 'HeadRefForcePushedEvent',
-            createdAt: '2026-02-05T00:00:00Z',
-            actor: { login: 'maintainer', __typename: 'User' },
-          },
-          {
             __typename: 'LabeledEvent',
             createdAt: '2026-02-06T00:00:00Z',
             actor: { login: 'labeler', __typename: 'Bot' },
+          },
+        ],
+      },
+      forcePushes: {
+        pageInfo: { hasPreviousPage: false },
+        nodes: [
+          {
+            __typename: 'HeadRefForcePushedEvent',
+            createdAt: '2026-02-05T00:00:00Z',
+            actor: { login: 'maintainer', __typename: 'User' },
           },
         ],
       },
@@ -308,9 +326,11 @@ describe('normalizePRNode', () => {
     expect(outcome.data.activityEvents).toEqual([
       { login: 'maintainer', at: '2026-02-02T00:00:00Z', isPush: true },
       { login: undefined, at: '2026-02-03T00:00:00Z', isPush: true },
-      { login: 'maintainer', type: 'User', at: '2026-02-05T00:00:00Z', isPush: true },
       { login: 'labeler[bot]', type: 'Bot', at: '2026-02-06T00:00:00Z', isPush: false },
+      { login: 'maintainer', type: 'User', at: '2026-02-05T00:00:00Z', isPush: true },
     ]);
+    expect(outcome.data.branchHistory.forcePushes).toEqual([{ at: '2026-02-05T00:00:00Z', beforeSha: undefined }]);
+    expect(outcome.data.branchHistory.hasOlderForcePushes).toBe(false);
   });
 
   it("sees commits pushed by a maintainer's GitHub App (sooperset/mcp-atlassian#1597 shape)", () => {
@@ -370,8 +390,23 @@ describe('normalizePRNode', () => {
 
   it('requests timeline items and author associations in the batch query', () => {
     const { query } = buildBatchQuery([ref('o', 'r', 1)]);
-    expect(query).toContain('timelineItems(last: 50, itemTypes: [PULL_REQUEST_COMMIT, HEAD_REF_FORCE_PUSHED_EVENT');
+    expect(query).toContain('timelineItems(last: 50, itemTypes: [PULL_REQUEST_COMMIT, REVIEW_REQUESTED_EVENT');
     expect(query).toContain('authorAssociation');
+  });
+
+  it('requests force-pushes in their own window, so a busy branch cannot push them out', () => {
+    const { query } = buildBatchQuery([ref('o', 'r', 1)]);
+    expect(query).toContain('forcePushes: timelineItems(last: 20, itemTypes: [HEAD_REF_FORCE_PUSHED_EVENT])');
+    expect(query).toContain('pageInfo { hasPreviousPage }');
+    expect(query.match(/HEAD_REF_FORCE_PUSHED_EVENT/g)).toHaveLength(1);
+  });
+
+  it.each([
+    ['dropped by a field error', null],
+    ['listed without its page info', { pageInfo: null, nodes: [] }],
+  ])('sends the PR to REST when the force-push window is %s', (_label, forcePushes) => {
+    // Without the window a rebase would read as an answer to a comment; REST lists every force-push.
+    expect(normalizePRNode(makeNode({ forcePushes })).kind).toBe('missing');
   });
 
   it('signals overflow when any connection exceeds its cap', () => {
@@ -759,7 +794,7 @@ async function assembleFromGraphQL(node: any) {
     reviewComments: d.reviewComments,
     ciStatus: d.ciStatus,
   };
-  return assembleFetchedPR(signals, CONFIG, async () => d.commitInfo);
+  return assembleFetchedPR(signals, CONFIG, async () => d.branchHistory);
 }
 
 describe('GraphQL vs REST status parity', () => {
@@ -840,10 +875,7 @@ describe('GraphQL vs REST status parity', () => {
         { state: 'success', statuses: [] },
       ),
     };
-    const prRest = await assembleFetchedPR(restSignals, CONFIG, async () => ({
-      date: '2026-02-04T00:00:00Z',
-      author: 'contributor',
-    }));
+    const prRest = await assembleFetchedPR(restSignals, CONFIG, async () => headOnly('2026-02-04T00:00:00Z'));
 
     expect(prGraphql).toEqual(prRest);
     expect(prGraphql.status).toBe('needs_addressing');
@@ -953,7 +985,7 @@ describe('GraphQL vs REST status parity: bot reviews', () => {
     reviewComments: [],
     ciStatus: computeCIStatus([], { state: 'success', statuses: [] }),
   };
-  const commit = { date: '2026-02-04T00:00:00Z', author: 'contributor' };
+  const commit = headOnly('2026-02-04T00:00:00Z');
 
   it('does not treat a PR approved only by a bot as approved', async () => {
     const node = makeNode({ title: 'PR', reviews: { totalCount: 1, nodes: [botGraphQL] } });
@@ -1148,12 +1180,12 @@ describe('assembleFetchedPR commit date for PRs without human comments', () => {
       { state: 'success', statuses: [] },
     ),
   };
-  const commit = { date: '2026-02-04T00:00:00Z', author: 'contributor' };
+  const commit = headOnly('2026-02-04T00:00:00Z');
 
   it('records a commit it already has, so latestActivityAt ignores updatedAt-only bumps', async () => {
     const pr = await assembleFetchedPR(signals, CONFIG, commit);
-    expect(pr.latestCommitDate).toBe(commit.date);
-    expect(latestActivityAt(pr)).toBe(commit.date);
+    expect(pr.latestCommitDate).toBe('2026-02-04T00:00:00Z');
+    expect(latestActivityAt(pr)).toBe('2026-02-04T00:00:00Z');
   });
 
   it('still skips the lazy REST fetch when status does not need the commit, with the same status', async () => {
@@ -1196,12 +1228,112 @@ describe('assembleFetchedPR with an environment approval gate', () => {
         ),
       },
       CONFIG,
-      { date: '2026-01-01T00:00:00Z', author: 'contributor' },
+      headOnly('2026-01-01T00:00:00Z'),
     );
 
     expect(pr.status).toBe('waiting_on_maintainer');
     expect(pr.ciStatus).not.toBe('passing');
     expect(pr.daysSinceActivity).toBeGreaterThan(3);
     expect(classifyAttentionBucket(pr)).not.toBe('stuck_ci');
+  });
+});
+
+/** A force-push on day `day` that replaced the HEAD `beforeOid`, whose parent was `base`. */
+const forcePushOnBase = (day: number, beforeOid: string) => ({
+  __typename: 'HeadRefForcePushedEvent',
+  createdAt: `2026-02-0${day}T00:00:00Z`,
+  actor: { login: 'contributor' },
+  beforeCommit: { oid: beforeOid, parents: { nodes: [{ oid: 'base' }] } },
+});
+
+describe('GraphQL branch history (#2135)', () => {
+  const actor = { email: null, user: { login: 'contributor' } };
+  const commitNode = (oid: string, day: number, parents: string[], committedDay = day) => ({
+    oid,
+    author: actor,
+    committer: actor,
+    authoredDate: `2026-02-0${day}T00:00:00Z`,
+    committedDate: `2026-02-0${committedDay}T00:00:00Z`,
+    parents: { nodes: parents.map((parent) => ({ oid: parent })) },
+  });
+  const timelineCommit = (commit: ReturnType<typeof commitNode>) => ({ commit, __typename: 'PullRequestCommit' });
+  const headOf = (commit: ReturnType<typeof commitNode>) => ({
+    nodes: [{ commit: { ...commit, status: null, statusCheckRollup: null } }],
+  });
+  const reviewed = commitNode('reviewed', 2, ['base']);
+  const changeRequest = {
+    author: { login: 'maintainer' },
+    body: '',
+    databaseId: 6,
+    state: 'CHANGES_REQUESTED',
+    submittedAt: '2026-02-03T00:00:00Z',
+    commit: { oid: 'reviewed', parents: { nodes: [{ oid: 'base' }] } },
+  };
+
+  it('asks for both parents of each commit and for the HEAD a force-push replaced', () => {
+    const { query } = buildBatchQuery([ref('o', 'r', 1)]);
+    expect(query.match(/parents\(first: 2\)/g)).toHaveLength(2);
+    expect(query).toContain('beforeCommit { oid parents(first: 1)');
+  });
+
+  it('a merge of the base branch leaves the change request open', async () => {
+    const merge = commitNode('merge', 4, ['reviewed', 'main']);
+    const pr = await assembleFromGraphQL(
+      makeNode({
+        commits: headOf(merge),
+        reviews: { nodes: [changeRequest], totalCount: 1 },
+        timelineItems: { nodes: [timelineCommit(reviewed), timelineCommit(merge)] },
+      }),
+    );
+    expect(pr.actionReasons).toContain('needs_changes');
+  });
+
+  it('finds the fix under a merge, wherever HEAD sits in the timeline', async () => {
+    const fix = commitNode('fix', 4, ['reviewed']);
+    const merge = commitNode('merge', 5, ['fix', 'main']);
+    const node = makeNode({
+      commits: headOf(merge),
+      reviews: { nodes: [changeRequest], totalCount: 1 },
+      timelineItems: { nodes: [timelineCommit(reviewed), timelineCommit(merge), timelineCommit(fix)] },
+    });
+    const outcome = normalizePRNode(node);
+    if (outcome.kind !== 'ok') throw new Error('expected ok');
+    expect(outcome.data.branchHistory.commits.map((c) => c.sha)).toEqual(['reviewed', 'fix', 'merge']);
+    const pr = await assembleFromGraphQL(node);
+    expect(pr.waitReason).toBe('changes_addressed');
+  });
+
+  const plainComment = {
+    totalCount: 1,
+    nodes: [{ author: { login: 'maintainer' }, body: 'This misses a case.', createdAt: '2026-02-03T00:00:00Z' }],
+  };
+
+  it('a rebase after a plain comment leaves it unanswered', async () => {
+    const rebased = commitNode('rebased', 2, ['newbase'], 4);
+    const pr = await assembleFromGraphQL(
+      makeNode({
+        commits: headOf(rebased),
+        comments: plainComment,
+        timelineItems: { nodes: [timelineCommit(rebased)] },
+        forcePushes: { pageInfo: { hasPreviousPage: false }, nodes: [forcePushOnBase(4, 'reviewed')] },
+      }),
+    );
+    expect(pr.actionReason).toBe('needs_response');
+  });
+
+  it('a rewrite after a plain comment leaves it unanswered when the first force-push after it was not fetched', async () => {
+    // The window holds only the newest force-pushes, all later than the comment:
+    // the one that replaced the commented-on HEAD is unknown, so the amend
+    // cannot be told from a rebase and the author date keeps the comment open.
+    const amended = commitNode('amended', 2, ['base'], 5);
+    const pr = await assembleFromGraphQL(
+      makeNode({
+        commits: headOf(amended),
+        comments: plainComment,
+        timelineItems: { nodes: [timelineCommit(amended)] },
+        forcePushes: { pageInfo: { hasPreviousPage: true }, nodes: [forcePushOnBase(5, 'amended-once')] },
+      }),
+    );
+    expect(pr.actionReason).toBe('needs_response');
   });
 });

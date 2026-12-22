@@ -27,6 +27,12 @@ const reviewed = (...reasons: ActionReason[]) => ({
   lastMaintainerActivityAt: '2026-01-10T10:00:00Z',
 });
 
+// A maintainer with private membership shows as CONTRIBUTOR: needs_response, but no activity time.
+const asked = (createdAt: string) => ({
+  ...needing('needs_response', 'failing_ci'),
+  lastMaintainerComment: { createdAt, author: 'private-member', body: 'Can you split this?' },
+});
+
 describe('shelveReasonsOf (#1922)', () => {
   it('is every action reason while the PR needs addressing, none otherwise', () => {
     expect(shelveReasonsOf(needing('failing_ci', 'merge_conflict'))).toEqual(['failing_ci', 'merge_conflict']);
@@ -84,6 +90,15 @@ describe('shouldAutoUnshelve (#1922)', () => {
     // The maintainer acting again after the shelve resurfaces it.
     const again = { ...reviewed('needs_changes'), lastMaintainerActivityAt: '2026-01-10T12:00:00Z' };
     expect(shouldAutoUnshelve(again, shelvedAt)).toBe(true);
+  });
+
+  it('unshelves for an unanswered comment that maintainer activity leaves out (#2134)', () => {
+    expect(shouldAutoUnshelve(asked('2026-01-11T00:00:00Z'), shelvedWith(['failing_ci']))).toBe(true);
+    // Asked before the shelve: the user saw it and shelved anyway.
+    expect(shouldAutoUnshelve(asked(before), shelvedWith(['failing_ci']))).toBe(false);
+    // The later of the two times counts.
+    const engagedSince = { ...asked(before), lastMaintainerActivityAt: '2026-01-11T00:00:00Z' };
+    expect(shouldAutoUnshelve(engagedSince, shelvedWith(['failing_ci']))).toBe(true);
   });
 
   it('never unshelves a PR that does not need addressing', () => {
