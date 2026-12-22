@@ -461,8 +461,10 @@ function wrapTool<A>(
       const { degradedCause, hardInitWarning } = init;
       // PR/issue titles and branch-ref names are written by strangers, and
       // an arbitrary MCP host never sees the plugin's injection-awareness
-      // block: fence them in every tool result (#1931), as resources.ts and
-      // prompts.ts already do (#1455).
+      // block: fence them in every tool result (#1931). The same walk runs on
+      // every resource payload (`resourceContent` in resources.ts) and on the
+      // data the prompts interpolate (prompts.ts), so no surface is left to
+      // fence by hand (#1455, #2144).
       data = fenceTitlesDeep(data);
       // What happened to the user's state (#2183), as in the CLI's JSON
       // envelope: on every result that can carry it, cleared by `startup`.
@@ -570,13 +572,21 @@ export function registerTools(server: McpServer): void {
           .describe(
             `Maximum number of issues to return (default: ${DEFAULT_SEARCH_RESULTS}, max: ${MAX_SEARCH_RESULTS}). Must be a positive integer.`,
           ),
+        // The CLI's `--full` (#2147): without it each call runs one discovery
+        // strategy in rotation, which is not what an interactive search wants.
+        full: z
+          .boolean()
+          .optional()
+          .describe(
+            'Run every enabled discovery strategy in this one search (merged-PR repos, preferred orgs, starred, broad, maintained) instead of one strategy per call in rotation. More API calls; can take a few minutes.',
+          ),
       }),
       // Not read-only: records the issues it showed and the search rotation in state.
       annotations: { readOnlyHint: false, destructiveHint: false },
     },
-    wrapTool((args: { maxResults?: number }) => {
+    wrapTool((args: { maxResults?: number; full?: boolean }) => {
       const maxResults = args.maxResults ?? DEFAULT_SEARCH_RESULTS;
-      return runSearch({ maxResults });
+      return runSearch({ maxResults, ...(args.full !== undefined && { full: args.full }) });
     }),
   );
 
@@ -709,7 +719,7 @@ export function registerTools(server: McpServer): void {
     'track',
     {
       description:
-        'Inspect a pull request: read-only metadata lookup (repo, number, title). Despite the name, nothing is tracked or persisted — in v2, PRs are discovered automatically on each daily run. Use `daily` or `status` for ongoing monitoring.',
+        'Inspect a pull request: read-only lookup of repo, number, title, and the CI state of its head commit (ciStatus, failingCheckNames, and the ciCategorization the daily digest computes). Despite the name, nothing is tracked or persisted — in v2, PRs are discovered automatically on each daily run. Use `daily` or `status` for ongoing monitoring.',
       inputSchema: z.object({
         prUrl: githubPrUrlSchema.describe(
           'Full GitHub PR URL to fetch metadata for (e.g. https://github.com/owner/repo/pull/123)',
@@ -989,7 +999,14 @@ export function registerTools(server: McpServer): void {
     {
       description: `Run OSS Autopilot setup to configure preferences like languages, interests, and contribution goals. ${MCP_REFUSED_SETTINGS} cannot be set here: the user sets them in a terminal.`,
       inputSchema: z.object({
-        reset: z.boolean().optional().describe('If true, reset all preferences to defaults before running setup'),
+        // `runSetup` reads `reset` only to skip its "setup already complete"
+        // early return (#2146): nothing is restored to a default.
+        reset: z
+          .boolean()
+          .optional()
+          .describe(
+            'If true, return the setup prompts again even when setup was already completed. Existing values are kept and nothing is restored to a default; change a value with `set`.',
+          ),
         set: z
           .array(z.string())
           .optional()

@@ -10,10 +10,10 @@
 Before anything else, pick a name for this session and keep it for the whole run; work claims (`work claim --session`) carry it so another session, here or on another machine, can say "handled in session X". Two sessions started in the same minute must not collide, so the name carries seconds and a random suffix:
 
 ```bash
-sessionName="$(hostname -s)/$(date -u +%Y%m%dT%H%M%S)-$(printf '%04x' "$RANDOM")"
+echo "$(hostname -s)/$(date -u +%Y%m%dT%H%M%S)-$(printf '%04x' "$RANDOM")"
 ```
 
-Store it as `sessionName` (e.g. `air/20261102T120733-3f9a`). Never reuse a name from a previous run.
+Store the printed value as `sessionName` (e.g. `air/20261102T120733-3f9a`); a shell variable would not survive to the next Bash call (#2163). Never reuse a name from a previous run.
 
 ---
 

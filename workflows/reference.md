@@ -549,6 +549,96 @@ This principle applies across all agents (`pr-responder`, `pre-commit-reviewer`,
 
 ---
 
+## Rebase Push Protocol
+
+The one procedure for pushing a rebased PR branch. Every workflow and agent that rebases points here instead of restating the steps (#2160, #2161). `<branch>` is the PR branch, `origin` the remote that holds it (the user's fork), `upstream/<base>` the PR's base branch, `<number>` the PR number and `<owner/repo>` the repository the PR is open against.
+
+**Names.** `<branch>` and `<base>` are the PR's `headRefName` and `baseRefName`: names other people chose, in repositories other people control. Before either goes into a command, check that it consists of letters, digits, `.`, `_`, `/` and `-` and does not start with `-` or `/` (the CLI's `BRANCH_NAME_PATTERN`, #2174). A name that fails the check goes in no command, quoted or not: report it and stop. The blocks below quote every name and name the branch they act on, so they never rebase or push whatever happens to be checked out.
+
+**Approval.** A rebase is run locally without asking: it replays existing commits and changes nothing on GitHub. Pushing it is a force-push under the user's identity, and SECURITY.md keeps a human in the loop on every state-changing GitHub call, so a rebase is pushed only when both hold:
+
+1. **No active review on the PR.** `reviewDecision` from `gh pr view <number> --repo <owner/repo> --json reviewDecision` is not `CHANGES_REQUESTED`, and `data.reviews` from `comments <pr-url> --include-own --json` has no review by someone other than the user (`reviewDecision` stays empty on repos that require no review, so a review in `data.reviews` counts even then). With an active review the branch gets new commits on top, never a rebase; report it as Tier 2. A lookup that fails, or returns `success: false` or a truncated list, is not a clean result: no rebase and no push until it succeeds. The check is run before step 0 and again right before step 3 (a review can arrive while the branch sits rebased locally, or while the user is asked).
+2. **The user approved pushing this PR's branch**, by PR and branch name, in this session (one `AskUserQuestion` may cover up to three rebased PRs; a PR not named in an answered question is not approved). Selecting "Work through all issues" approves the local rebases, not the pushes. An agent without the `AskUserQuestion` tool (the general-purpose agents Phase A dispatches) cannot ask, so it runs steps 0 to 2, reports the saved tip, and leaves the push to the main session; `pr-health-checker` has the tool and asks per push itself.
+
+**Steps.** Four Bash calls, one fenced block each, in this order, from inside the clone (the working directory resets between Bash calls, so start each call with `cd "<clone path>" &&`; `git -C` is not enough, the blocks run several git commands). Every block prints a line starting with `STOP:` and exits non-zero when it must not continue: report that line, do not run the next block, and never do by hand what the block refused. Any other non-zero exit stops the attempt the same way. Step 1 saves the remote tip in a git ref, `refs/oss-autopilot/pre-rebase/<branch>`, because shell variables do not survive between Bash calls and the push may happen in a later turn or a later session. Enter at step 0 both when the branch is behind and when that ref exists: after a local rebase the branch is not behind, and the ref is the only trace of a push still pending.
+
+0. **Preconditions.** A shallow clone rebases a squashed history and brings back files upstream deleted, a dirty tree makes git refuse half-way, and a branch checked out in another worktree would leave the rebase to act on whatever is checked out here.
+   ```bash
+   # Rebase Push Protocol, step 0: preconditions
+   git rev-parse --git-dir >/dev/null 2>&1 || { echo "STOP: not inside the clone; cd into it first"; exit 1; }
+   [ "$(git rev-parse --is-shallow-repository)" = false ] || git fetch --unshallow origin || { echo "STOP: shallow clone, and git fetch --unshallow origin failed"; exit 1; }
+   [ "$(git rev-parse --is-shallow-repository)" = false ] || { echo "STOP: still a shallow clone after --unshallow"; exit 1; }
+   git diff --quiet && git diff --cached --quiet || { echo "STOP: uncommitted changes in the working tree; commit or stash them first"; exit 1; }
+   git switch "<branch>" || { echo "STOP: cannot check out <branch> here (no such local branch, or it is checked out in another worktree)"; exit 1; }
+   ```
+1. **Record the remote tip.** Fetch both remotes (a failed fetch must not leave the comparison running against a stale ref), confirm `origin/<branch>` is the PR head GitHub reports (otherwise `origin` is not the fork the PR comes from, or GitHub could not be read), then save the tip only when the local branch contains every remote commit.
+   ```bash
+   # Rebase Push Protocol, step 1: record the remote tip
+   git fetch origin "<branch>" && git fetch upstream "<base>" || { echo "STOP: fetch failed; nothing compared, nothing saved"; exit 1; }
+   git rev-parse --verify --quiet "refs/remotes/origin/<branch>" >/dev/null || { echo "STOP: origin has no branch <branch> (deleted, or origin is not the fork)"; exit 1; }
+   git rev-parse --verify --quiet "refs/remotes/upstream/<base>" >/dev/null || { echo "STOP: the fetch did not update refs/remotes/upstream/<base> (check the upstream remote's fetch refspec)"; exit 1; }
+   [ "$(git rev-parse "refs/remotes/origin/<branch>")" = "$(gh pr view <number> --repo "<owner/repo>" --json headRefOid --jq .headRefOid)" ] || { echo "STOP: origin/<branch> is not the head of PR #<number> (wrong remote, or GitHub could not be read)"; exit 1; }
+   saved="refs/oss-autopilot/pre-rebase/<branch>"
+   if ! git merge-base --is-ancestor "refs/remotes/origin/<branch>" "refs/heads/<branch>" && git merge-base --is-ancestor "refs/heads/<branch>" "refs/remotes/origin/<branch>"; then
+     # Only behind (tested first: after an aborted rebase a saved ref is stale, not a sign of a local rebase).
+     git update-ref -d "$saved"
+     git switch "<branch>" && git merge --ff-only "refs/remotes/origin/<branch>" || { echo "STOP: fast-forward to origin/<branch> failed"; exit 1; }
+     echo "fast-forwarded <branch> to origin/<branch>"
+   fi
+   if git merge-base --is-ancestor "refs/remotes/origin/<branch>" "refs/heads/<branch>"; then
+     git update-ref "$saved" "refs/remotes/origin/<branch>" || { echo "STOP: could not save the remote tip in $saved"; exit 1; }
+     echo "saved remote tip $(git rev-parse "$saved")"
+     echo "local commits not on GitHub (the push publishes them too): $(git rev-list --count "refs/remotes/origin/<branch>..refs/heads/<branch>")"
+   elif [ "$(git rev-parse --verify --quiet "$saved")" = "$(git rev-parse "refs/remotes/origin/<branch>")" ]; then
+     # An earlier run rebased and did not push. Compare by patch, without the upstream commits the rebase brought in.
+     # A merge commit on the remote has no patch to compare and may carry its own change (step 2 is skipped here), so any merge there stops.
+     merges=$(git rev-list --merges "refs/remotes/origin/<branch>" "^refs/heads/<branch>" "^refs/remotes/upstream/<base>") || { echo "STOP: could not list the remote's merge commits"; exit 1; }
+     [ -z "$merges" ] || { git log --merges --oneline "refs/remotes/origin/<branch>" "^refs/heads/<branch>" "^refs/remotes/upstream/<base>"; echo "STOP: the remote carries merge commits the local branch does not; do not push"; exit 1; }
+     diff=$(git log --cherry-pick --left-right --no-merges --format='%m %h %s' "refs/remotes/origin/<branch>...refs/heads/<branch>" "^refs/remotes/upstream/<base>") || { echo "STOP: could not compare the remote and local branches"; exit 1; }
+     printf '%s\n' "$diff"
+     if printf '%s\n' "$diff" | grep -q '^<'; then echo "STOP: the remote has commits (lines starting with <) the local branch does not carry; do not push"; exit 1; fi
+     echo "retry: the only difference from the saved tip is the local rebase; lines starting with > are local commits the push also publishes (name them in the approval). Skip step 2."
+   else
+     if git rev-parse --verify --quiet "$saved" >/dev/null; then
+       git log --oneline "$saved..refs/remotes/origin/<branch>"
+       echo "STOP: someone pushed to <branch> after the saved tip (the commits above); the user decides how to fold them in. Never rebase over commits the user has not seen."; exit 1
+     fi
+     git log --oneline --left-right "refs/remotes/origin/<branch>...refs/heads/<branch>"
+     echo "STOP: no saved tip, and the local <branch> neither contains nor is contained in origin/<branch> (< remote only, > local only, above): it was rebased outside the protocol, or someone pushed. The user decides; nothing is pushed from this state."; exit 1
+   fi
+   ```
+   Report the saved tip and the count of local commits not on GitHub (or the `>` lines of a retry): they go into the approval question ("also pushes N local commits not on GitHub"). After either `STOP:` the user decides: fold the remote commits in (cherry-pick, or redo the rebase on top of them), or confirm that the local branch is the intended result (a rebase done outside the protocol). Only once the user confirms the local branch holds everything from the remote, refresh the saved tip and run step 1 again; its retry case then checks by patch, and stops on a merge commit, so a wrong confirmation is still caught:
+   ```bash
+   # Rebase Push Protocol, refresh after the user folded in the remote commits
+   git fetch origin "<branch>" && git update-ref "refs/oss-autopilot/pre-rebase/<branch>" "refs/remotes/origin/<branch>"
+   ```
+   Never refresh the ref on your own: it records the user's statement that the remote commits are now in the branch.
+2. **Rebase**, naming the branch. A merge commit on the branch is flattened by the rebase, and a change made in the merge itself (a maintainer resolving a conflict, or editing while merging) is lost with it, so any merge commit stops the attempt; the user decides. Every other failure (a conflict, a dirty tree, the branch held by another worktree) exits non-zero: abort and stop, nothing to push.
+   ```bash
+   # Rebase Push Protocol, step 2: rebase
+   merges=$(git rev-list --merges --count "refs/remotes/upstream/<base>..refs/heads/<branch>") || { echo "STOP: could not count merge commits on <branch>"; exit 1; }
+   [ "$merges" = 0 ] || { git log --merges --oneline "refs/remotes/upstream/<base>..refs/heads/<branch>"; echo "STOP: <branch> carries $merges merge commit(s); a rebase flattens them and drops any change made in the merge itself"; exit 1; }
+   git rebase "refs/remotes/upstream/<base>" "<branch>" || { git rebase --abort 2>/dev/null; echo "STOP: rebase of <branch> did not complete (conflict, uncommitted changes, or the branch is checked out elsewhere); aborted, nothing to push"; exit 1; }
+   ```
+   The saved ref stays after a stop, so step 1 recognises the branch on the next run (Tier 2 when it was a conflict: report the conflicting files).
+3. **Push with the saved tip as the lease, with no fetch in between.** First repeat the review check from the Approval section (`reviewDecision`, and `data.reviews` by others from `comments <pr-url> --include-own --json`, both lookups succeeding); the block repeats the `reviewDecision` half itself and refuses to push when the lookup fails. `Everything up-to-date` means nothing was pushed (wrong clone or branch): the block treats it as a failure.
+   ```bash
+   # Rebase Push Protocol, step 3: push
+   decision=$(gh pr view <number> --repo "<owner/repo>" --json reviewDecision --jq .reviewDecision) || { echo "STOP: review lookup failed; no push"; exit 1; }
+   [ "$decision" != CHANGES_REQUESTED ] || { echo "STOP: the PR has changes requested; new commits on top, no force-push"; exit 1; }
+   expected=$(git rev-parse --verify --quiet "refs/oss-autopilot/pre-rebase/<branch>") || { echo "STOP: no saved tip for <branch>; start again at step 0, never guess a lease"; exit 1; }
+   out=$(git push --force-with-lease="<branch>:$expected" origin "<branch>" 2>&1); rc=$?
+   printf '%s\n' "$out"
+   [ "$rc" = 0 ] || { echo "STOP: push failed (exit $rc); a stale-info rejection means someone pushed after step 1: start again at step 0, never retry with a bare lease or --force"; exit 1; }
+   case "$out" in *"Everything up-to-date"*) echo "STOP: nothing was pushed (wrong clone or branch); the saved tip stays"; exit 1;; esac
+   git update-ref -d "refs/oss-autopilot/pre-rebase/<branch>"
+   ```
+   The saved ref is deleted only after a push that moved the remote.
+
+**Why the saved tip is required.** A bare lease (or `--force-with-lease=<branch>` with no value) compares the remote with the local tracking ref, and a fetch just before the push refreshes that ref, so the lease always passes and the push erases whatever landed in between, including a maintainer's commit (#2160, reproduced). The lease protects only when it names the remote state the rebase was built on. A test in the core package (`rebase-push-protocol.test.ts`) runs the four blocks above with bash against throwaway repositories (a maintainer pushing before and during, a merge with its own change, a retry with and without a local commit, a shallow clone, a second worktree, a dirty tree) and fails when a commit from either side could be lost without a `STOP:` and a non-zero exit; edit the blocks and that test together.
+
+---
+
 ## Claim Verification Protocol
 
 Before reporting that a maintainer ask was addressed, that a tool passed, or that code behaves a certain way, verify the claim against actual evidence. The applicable rules:

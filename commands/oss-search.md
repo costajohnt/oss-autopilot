@@ -6,7 +6,7 @@ allowed-tools: Bash, Read, Write, Edit, Glob, Grep, Task, AskUserQuestion, mcp__
 
 # OSS Issue Search
 
-This command searches for new open source issues to contribute to by delegating to the `@oss-scout/core` package (via the CLI's `search` command). With `--full`, scout runs every phase in one search (merged-PR repos + open-PR repos → orgs → starred → broad → maintained; without it, one phase per search in rotation) with built-in rate-limit budgeting, skip-list dedup, spam filtering, and vetting — there is no reason for this skill to duplicate any of that logic (#929).
+This command searches for new open source issues to contribute to by delegating to the `@oss-scout/core` package (via the CLI's `search` command, or `features` for bigger work in repos the user already contributed to, #2147). With `--full`, scout runs every phase in one search (merged-PR repos + open-PR repos → orgs → starred → broad → maintained; without it, one phase per search in rotation) with built-in rate-limit budgeting, skip-list dedup, spam filtering, and vetting — there is no reason for this skill to duplicate any of that logic (#929).
 
 > **Input validation:** See "AskUserQuestion Validation Protocol" in `workflows/reference.md`.
 
@@ -50,6 +50,16 @@ fi
 ```
 
 If the output contains `CLI_BUILD_FAILED` (helper exit code 2), the bundle is missing or stale and could not be rebuilt — **stop** and show the build error, whose `BUILD_FAILED:` line states the fix (reinstall the plugin for a marketplace install; `cd "${CLAUDE_PLUGIN_ROOT}" && pnpm install --frozen-lockfile --ignore-scripts && pnpm --filter @oss-autopilot/core run bundle` for a source checkout). Do NOT run the search against a stale bundle. Exit codes 0 (current) and 1 (rebuilt) are both fine — proceed.
+
+### Pick the Search Kind (#2147)
+
+Two searches exist. The second finds larger work in repos where the user's PRs already merged; repeat work in known repos merges far more often than work in new ones, so these are the better leads, and nothing used to offer it. Use AskUserQuestion:
+
+- "New issues across GitHub (Recommended)" — "Every discovery strategy in one search: merged-PR repos, preferred orgs, starred, broad, maintained"
+- "Bigger work in repos you know" — "Feature-scoped issues in repos with 3+ merged PRs, split into quick wins and bigger bets (`features`)"
+- "Done for now"
+
+"New issues across GitHub" → **Dispatch Scout Search**. "Bigger work in repos you know" → **Dispatch Features Search**. Both continue at **Present Results**.
 
 ### Dispatch Scout Search
 
@@ -101,6 +111,17 @@ Task(general-purpose, "Run the CLI search command and return the raw JSON output
 Add `data.noResultsMessage` or `data.rateLimitWarning` when present: it names any search phase that failed. A retry starts from the next rotation position, not the same one. When no phase completed (each one failed, for example with a timeout, or none had anything to search) and scout does not blame rate limits, the search returns `success: false` instead and a retry covers the same slice.
 
 Use AskUserQuestion: "Retry" / "Done for now".
+
+### Dispatch Features Search
+
+```
+Task(general-purpose, "Run the CLI features command and return the raw JSON output verbatim:
+  ```bash
+  GITHUB_TOKEN=$(gh auth token) node \"${CLAUDE_PLUGIN_ROOT}/packages/core/dist/cli.bundle.cjs\" features 10 --json
+  ```")
+```
+
+Check `success` as in step 1 above. `data.quickWins` and `data.biggerBets` hold candidates in the same shape as `search` (step 2 above) plus `horizon: "quick-win" | "bigger-bet"`; `data.anchorRepos` lists the repos that qualified, and `data.rateLimitWarning` means rate limits cut the search short. When both buckets are empty, `data.message` says why (no anchor repos yet, or no open feature work in them): show it and offer "New issues across GitHub" / "Done for now". Otherwise normalize the candidates as in step 3, present them under **Present Results** as two groups, "### Quick wins" and "### Bigger bets", each entry prefixed with its repo, and continue at **Batch Vet Flow**. `features` does not yet apply the skip list (tracked in scout) and `vet` does not read it either, so an issue the user skipped before can come back here as a recommendation: say so when presenting these results, and let the user skip it again (`skip-add`) rather than vetting it twice.
 
 ## Present Results
 
@@ -203,7 +224,7 @@ Use AskUserQuestion:
 - Offer: "Start working on this issue" / "Pick a different one" / "Done for now"
 - Record score: `searchRoundScores.push(score)` → **Diminishing Returns Check**
 
-**"Search again":** Route back to **Run Search** (scout's internal state tracks the skip list across rounds; no manual repo-exclusion bookkeeping required here).
+**"Search again":** Route back to **Run Search**, which asks for the search kind again (scout's internal state tracks the skip list across rounds; no manual repo-exclusion bookkeeping required here).
 
 ## Diminishing Returns Check
 
@@ -218,6 +239,7 @@ dropPercent = (previousAvg - currentAvg) / previousAvg * 100
 Use AskUserQuestion (if `availableCount >= 5` and advisory shown, place list option first with "(Recommended)"):
 - "Pick from your issue list ({availableCount} ready)" (if available) — "Start working on a vetted issue"
 - "Search for new issues" — "Run another search round"
+- "Bigger work in repos you know" — "Feature-scoped issues in repos where your PRs merged (`features`)" → **Dispatch Features Search**
 - "Done for now" — end this command; return to parent `/oss` session if applicable
 
 **When the user selects any issue and starts implementing**, set:

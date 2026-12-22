@@ -68,7 +68,12 @@ const WAIT_DISPLAY: Record<WaitReason, { label: string; description: (pr: Fetche
   },
   pending_merge: {
     label: '[Waiting on Maintainer]',
-    description: () => 'Approved and CI passes — waiting for merge',
+    // The status tree reaches pending_merge with CI passing or unknown; an
+    // unknown status (no checks reported, or the lookup failed) is not a pass.
+    description: (pr) =>
+      pr.ciStatus === 'passing'
+        ? 'Approved and CI passes — waiting for merge'
+        : 'Approved, CI status unknown — waiting for merge',
   },
   changes_addressed: {
     label: '[Waiting on Maintainer]',

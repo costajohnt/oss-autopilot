@@ -545,9 +545,15 @@ export async function getCIStatus(octokit: Octokit, owner: string, repo: string,
 
     const result = computeCIStatus(allCheckRuns, combinedStatus);
     // The check runs could not be read (already logged above), so a clean
-    // combined status proves nothing about them. A failing or pending result
-    // stands: no check run could have turned it into a pass (#1918).
-    return checkRuns === null && result.status === 'passing' ? unknownCIStatus() : result;
+    // combined status proves nothing about them, and neither does an empty
+    // one: with no legacy statuses (the common case) the result is already
+    // unknown, and without the reason it reads as "no CI configured". A
+    // failing or pending result stands: no check run could have turned it
+    // into a pass (#1918). The unknown result says why, so a consumer can
+    // tell it from "no CI" (#2164).
+    return checkRuns === null && (result.status === 'passing' || result.status === 'unknown')
+      ? { ...unknownCIStatus(), lookupError: 'the check runs could not be read' }
+      : result;
   } catch (error) {
     const statusCode = getHttpStatusCode(error);
 
@@ -557,9 +563,10 @@ export async function getCIStatus(octokit: Octokit, owner: string, repo: string,
     if (statusCode === 404) {
       // Repo might not have CI configured, this is normal
       debug('pr-monitor', `CI check 404 for ${owner}/${repo} (no CI configured)`);
-    } else {
-      warn('pr-monitor', `Failed to check CI for ${owner}/${repo}@${sha.slice(0, 7)}: ${errorMessage(error)}`);
+      return unknownCIStatus();
     }
-    return unknownCIStatus();
+    const reason = errorMessage(error);
+    warn('pr-monitor', `Failed to check CI for ${owner}/${repo}@${sha.slice(0, 7)}: ${reason}`);
+    return { ...unknownCIStatus(), lookupError: reason };
   }
 }
