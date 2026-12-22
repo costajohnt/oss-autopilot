@@ -922,7 +922,13 @@ describe('runPrPreflight: issues a commit message closes (#2226)', () => {
     git(ctx.clone, ['remote', 'remove', 'upstream']);
     git(ctx.clone, ['fetch', '-q', 'origin']);
 
-    const data = await runPrPreflight({ issue: ISSUE_URL, dir: ctx.clone, fetch: false, local: true });
+    const data = await runPrPreflight({
+      issue: ISSUE_URL,
+      base: 'main',
+      dir: ctx.clone,
+      fetch: false,
+      local: true,
+    });
 
     expect(data).toMatchObject({ repo: 'up/proj', remoteRepo: 'me/proj', ahead: 2 });
     expect(competing(data)?.details?.uncheckedIssues).toBeUndefined();
