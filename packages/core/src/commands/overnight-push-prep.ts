@@ -496,7 +496,9 @@ export async function runOvernightPushPrep(options: OvernightPushPrepOptions): P
       return notPushed('failed', entry, `${what} failed: ${errorMessage(err)}`, target, ref);
     }
     try {
-      git(source.repo, ['push', '--no-follow-tags', '--', pushUrl, `refs/heads/${entry.branch}:${ref}`]);
+      const refspec = `refs/heads/${entry.branch}:${ref}`;
+      // The private repo is bare, so it has to be named.
+      git(source.repo, ['push', '--no-follow-tags', '--', pushUrl, refspec], GIT_TIMEOUT_MS, { GIT_DIR: source.repo });
     } catch (err) {
       return isNonFastForward(err)
         ? skip(

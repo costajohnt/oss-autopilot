@@ -29,6 +29,7 @@ import {
   runPost,
   runClaim,
   DEFAULT_CLAIM_MESSAGE,
+  planPrCreate,
   runPrCreate,
   runConfig,
   runInit,
@@ -76,6 +77,7 @@ import {
   mcpRefusedSettings,
   mcpSettableKeys,
   requireApproval,
+  type Preview,
 } from './trust-boundary.js';
 
 // ── GitHub URL validation (#1053) ─────────────────────────────────────
@@ -115,14 +117,17 @@ const KNOWN_CONFIG_KEYS = mcpSettableKeys([...new Set([...getSetupKeys(), ...get
 const MCP_REFUSED_SETTINGS = mcpRefusedSettings().join(', ');
 const configKeySchema = KNOWN_CONFIG_KEYS.length > 0 ? z.enum(KNOWN_CONFIG_KEYS as [string, ...string[]]) : z.string(); // defensive: if the registry is empty, fall back to the old shape
 
-/** One check the user agreed to for `pr-create`, with the summary they saw (#2085). */
-const acceptedCheckSchema = z.object({
-  key: z
-    .string()
-    .regex(/^[a-z-]+:[a-z-]+$/, 'Must be <id>:<state>, e.g. competing-work:at-risk')
-    .describe('The check key as a refusal prints it in brackets, e.g. repo-cap:warn'),
-  summary: z.string().describe('The summary of that check the user agreed to; shown on the form'),
-});
+/** One check the user agreed to for `pr-create`: the key only, since the form shows the check's own summary (#2145). */
+const acceptedKeySchema = z
+  .string()
+  .regex(/^[a-z-]+:[a-z-]+$/, 'Must be <id>:<state>, e.g. competing-work:at-risk')
+  .describe('The check key as a refusal prints it in brackets, e.g. repo-cap:at-cap');
+
+/** Text an approval form shows on a line of its own: a line break could add a line that looks like the form's (#2145). */
+const singleLineSchema = z
+  .string()
+  .min(1)
+  .regex(/^[^\r\n]*$/, 'Must be a single line');
 
 /** One-shot Gist persistence activation (memoized per process, #1368). */
 let gistInitPromise: Promise<void> | null = null;
@@ -311,6 +316,46 @@ export async function reloadExternalState(options: { force?: boolean } = {}): Pr
  */
 function runBody<T>(fn: () => Promise<T>): Promise<T> {
   return getStateManager().runMutation(fn);
+}
+
+type PrCreateOptions = Parameters<typeof planPrCreate>[0];
+
+/** A check's status on the approval form: an open one got there only because the caller passed its keys. */
+const statusLabel = (status: string) => (status === 'warn' || status === 'fail' ? `${status}, accepted` : status);
+
+/**
+ * The `pr-create` approval form. The checks run here, and the form shows their own summaries next to the exact
+ * title and body: nothing on it is the caller's account of what a check found (#2145). Throws when they do not pass.
+ */
+async function prCreateForm(options: PrCreateOptions): Promise<Preview> {
+  const degradedCause = await ensureGistInit();
+  await reloadExternalState();
+  const plan = await runBody(() => planPrCreate(options));
+  // Git's resolved path, not the argument: a symlink can lead to a directory whose name has a line break.
+  if (!singleLineSchema.safeParse(plan.dir).success) {
+    throw new Error(`The checkout is at ${JSON.stringify(plan.dir)}. Must be a single line`);
+  }
+  // The caps and the policy come from local state: say when that may be old or incomplete.
+  const staleness = getStateManager().getStateStaleness();
+  const warnings = [
+    degradedCause ? gistWarningText(degradedCause) : unknownPersistenceModeWarning(),
+    staleness ? `The caps and policy come from ${staleness.source} state: ${staleness.reason}` : null,
+  ].filter((warning) => warning !== null);
+  const text = [
+    `Open this ${options.draft ? 'draft ' : ''}pull request in ${plan.repo} under your GitHub account?`,
+    `Base: ${plan.base}`,
+    `Head: ${plan.pin} (checked out in ${plan.dir})`,
+    `Issue: ${plan.issueUrl ?? 'none'}`,
+    'Checks:',
+    ...plan.checks.map((c) => `  [${statusLabel(c.status)}] ${c.id}: ${c.summary.replaceAll(/\s+/g, ' ')}`),
+    `Template: ${plan.templateNote?.replaceAll(/\s+/g, ' ') ?? 'none given'}`,
+    ...warnings.map((warning) => `Warning: ${warning.replaceAll(/\s+/g, ' ')}`),
+    '',
+    framed('title', options.title),
+    '',
+    framed('body', options.body),
+  ].join('\n');
+  return { text, pin: plan.pin };
 }
 
 /** Standard MCP text content result. */
@@ -785,41 +830,48 @@ export function registerTools(server: McpServer): void {
   );
 
   /** The `pr-create` tool's arguments: the core options, with `repo` and `base` required so the form shows them. */
-  type PrCreateArgs = Omit<Parameters<typeof runPrCreate>[0], 'draft' | 'repo' | 'base' | 'accept'> & {
+  type PrCreateArgs = Omit<PrCreateOptions, 'draft' | 'repo' | 'base' | 'pin'> & {
     repo: string;
     base: string;
     draft?: boolean;
-    /** Each accepted check with the summary the user agreed to; only the key reaches core. */
-    accept?: Array<z.infer<typeof acceptedCheckSchema>>;
   };
+  const prCreateOptions = (args: PrCreateArgs): PrCreateOptions => ({ ...args, draft: args.draft === true });
 
   // pr-create — Open a PR after the preflight checks (#2085: destructive; opens a PR under the user's identity)
   server.registerTool(
     'pr-create',
     {
       description:
-        "Open a pull request after running the PR preflight checks on this exact title and body. WARNING: opens a public PR under the authenticated user's identity. Irreversible (the PR can only be closed, not un-opened). Do not call without explicit user confirmation. Nothing is created when a check fails, when a warn is not in `accept`, when a GitHub read fails, or when the pushed branch is not the checked commit; the error names the reason. `repo` must be the repository the checks resolve. The server shows the user the repo, base, issue, head, draft state, accepted checks, title and body, and creates the PR only after they approve; refused when the host cannot show that form, and in unattended runs.",
+        "Open a pull request after running the PR preflight checks on this exact title and body. WARNING: opens a public PR under the authenticated user's identity. Irreversible (the PR can only be closed, not un-opened). Do not call without explicit user confirmation. Nothing is created when a check fails, when a warn is not in `accept`, when a GitHub read fails, or when the pushed branch is not the checked commit; the error names the reason. `repo` must be the repository the checks resolve. The server runs the checks first and refuses if they do not pass; then it shows the user the repo, base, issue, head and commit, draft state, every check with its own result, the title and the body, and creates the PR only after they approve; refused when the host cannot show that form, and in unattended runs.",
       inputSchema: z.object({
-        dir: z.string().min(1).describe('Local clone or worktree with the head branch checked out'),
+        dir: singleLineSchema.describe('Local clone or worktree with the head branch checked out'),
         repo: z
           .string()
           .regex(/^[\w.-]+\/[\w.-]+$/, 'Repository must be in `owner/repo` format')
           .describe('The repository the PR is opened in; refused when the checks resolve another'),
-        base: z.string().min(1).describe('Branch the PR targets'),
-        issue: z.string().optional().describe('Issue URL, or an issue number in the upstream repository'),
-        head: z.string().min(1).describe('The PR head: <fork-owner>:<branch>, or <branch> in the same repo'),
-        title: z.string().min(1).describe('The PR title'),
+        base: singleLineSchema.describe('Branch the PR targets'),
+        issue: singleLineSchema
+          .optional()
+          .describe('Issue URL, or an issue number in the upstream repository; default: the issue the body closes'),
+        head: singleLineSchema
+          .optional()
+          .describe(
+            'The PR head: <fork-owner>:<branch>, or <branch> in the same repo; default: the checked-out branch in the repo origin points at',
+          ),
+        title: singleLineSchema.describe('The PR title'),
         body: z.string().describe('The PR body'),
         template: z
           .string()
           .optional()
-          .describe("The repo's PR template; body lines copied from it are not a description"),
+          .describe(
+            "The repo's PR template the body was written from; its lines are not a description. Only lines the repo's own templates have count, and the form says how many did",
+          ),
         draft: z.boolean().optional().describe('Open the PR as a draft, which may keep a WIP title'),
         accept: z
-          .array(acceptedCheckSchema)
+          .array(acceptedKeySchema)
           .optional()
           .describe(
-            'Checks the user agreed to: any warn, and a competing-work fail only by its exact verdict (competing-work:taken)',
+            'Keys of the checks the user agreed to: any warn, and a competing-work fail only by its exact verdict (competing-work:taken). A key no current check needs is refused',
           ),
       }),
       annotations: { readOnlyHint: false, destructiveHint: true, openWorldHint: true },
@@ -827,23 +879,9 @@ export function registerTools(server: McpServer): void {
     requireApproval(
       hostCapabilities,
       'create a pull request',
-      'oss-autopilot pr-create --head <head> --title-file <path> --body-file <path> [--draft] [--accept <keys>]',
-      (args: PrCreateArgs) =>
-        [
-          `Open this ${args.draft === true ? 'draft ' : ''}pull request in ${args.repo} under your GitHub account?`,
-          `Base: ${args.base}`,
-          `Head: ${args.head} (checked out in ${args.dir})`,
-          `Issue: ${args.issue ?? 'none'}`,
-          `Accepted checks: ${args.accept?.length ? '' : 'none'}`,
-          ...(args.accept ?? []).map((a) => `  ${a.key}: ${a.summary}`),
-          '',
-          framed('title', args.title),
-          '',
-          framed('body', args.body),
-        ].join('\n'),
-      wrapTool((args: PrCreateArgs) =>
-        runPrCreate({ ...args, draft: args.draft === true, accept: args.accept?.map((a) => a.key) }),
-      ),
+      'oss-autopilot pr-create --title-file <path> --expect-title-sha256 <hex> --body-file <path> --expect-body-sha256 <hex> [--draft] [--accept <keys>]',
+      (args: PrCreateArgs) => prCreateForm(prCreateOptions(args)),
+      (args: PrCreateArgs, pin) => wrapTool(runPrCreate)({ ...prCreateOptions(args), pin }),
     ),
   );
 

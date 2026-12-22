@@ -288,12 +288,12 @@ export function prBodyText(body: string): string {
 }
 
 const ISSUE_URL_REF = String.raw`https?:\/\/github\.com\/([\w.-]+\/[\w.-]+)\/issues\/(\d+)`;
-const ISSUE_REF = String.raw`(?:${ISSUE_URL_REF}|([\w.-]+\/[\w.-]+)?#(\d+))`;
+const ISSUE_REF = String.raw`(?:${ISSUE_URL_REF}|(?:([\w.-]+\/[\w.-]+)?#|gh-)(\d+))`;
 
 /**
  * GitHub's closing keyword (close, closes, closed, fix, fixes, fixed, resolve,
  * resolves, resolved; any case), an optional colon, then one ref: `#12`,
- * `owner/repo#12` or an issue URL, bare or as the text of a Markdown link
+ * `GH-12`, `owner/repo#12` or an issue URL, bare or as the text of a Markdown link
  * (#2195). Each ref needs its own keyword, as on GitHub, so `Fixes #1, #2`
  * closes only #1. Groups 1-4 are the link text's ref, 5-6 the issue the link
  * points at, 7-10 the bare ref.
@@ -303,7 +303,7 @@ const CLOSING_REF_RE = new RegExp(
   'gi',
 );
 
-/** One closing reference: `repo` is the `owner/repo` the text names, null for a bare `#N`. */
+/** One closing reference: `repo` is the `owner/repo` the text or its issue link names, null for a bare `#N`. */
 export interface ClosingRef {
   repo: string | null;
   number: number;

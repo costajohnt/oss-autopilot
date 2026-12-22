@@ -43,9 +43,11 @@ interface PrCreateCliOptions {
   json?: boolean;
   dir?: string;
   base?: string;
-  head: string;
+  head?: string;
   titleFile: string;
   bodyFile: string;
+  expectTitleSha256: string;
+  expectBodySha256: string;
   templateFile?: string;
   draft?: boolean;
   allowScriptMismatch?: boolean;
@@ -1869,8 +1871,12 @@ export const commands: CLICommandDef[] = [
               if (data.template) {
                 console.log(`\nPR template found at: ${data.source}\n`);
                 console.log(data.template);
+                if (data.error) console.error(`\nWarning: ${data.error}`);
               } else if (data.error) {
                 console.error(`\nWarning: Could not check for PR template: ${data.error}`);
+              } else if (data.templates.length > 0) {
+                console.log('\nThis repository has no default PR template; pick one of these when it fits:');
+                for (const t of data.templates) console.log(`\n--- ${t.source}\n${t.template}`);
               } else {
                 console.log('\nNo PR template found for this repository.');
               }
@@ -2006,12 +2012,23 @@ export const commands: CLICommandDef[] = [
         .description(
           'Run the PR preflight checks on the staged title and body, then open the PR with exactly that title, body and draft value; nothing is created on a failed check',
         )
-        .requiredOption('--head <head>', 'The PR head: <fork-owner>:<branch>, or <branch> in the same repo')
+        .option(
+          '--head <head>',
+          'The PR head: <fork-owner>:<branch>, or <branch> in the same repo (default: the checked-out branch in the repo origin points at)',
+        )
         .requiredOption('--title-file <path>', 'Staged PR title (a file in the draft directory)')
         .requiredOption('--body-file <path>', 'Staged PR body (a file in the draft directory)')
+        .requiredOption(
+          '--expect-title-sha256 <hex>',
+          'The sha256 `draft show` returned for the title the user approved; nothing is created when the file changed since',
+        )
+        .requiredOption(
+          '--expect-body-sha256 <hex>',
+          'The sha256 `draft show` returned for the body the user approved; nothing is created when the file changed since',
+        )
         .option(
           '--template-file <path>',
-          "The repo's PR template (a file in the draft directory); body lines copied from it are not a description",
+          "The repo's PR template (a file in the draft directory); body lines copied from it are not a description, as far as the repo's own templates have them",
         )
         .option('--dir <path>', 'Local clone or worktree with the head branch checked out (default: current directory)')
         .option('--base <branch>', 'Branch the PR will target (default: the upstream default branch)')
@@ -2019,21 +2036,27 @@ export const commands: CLICommandDef[] = [
         .option('--allow-script-mismatch', ALLOW_SCRIPT_MISMATCH_HELP)
         .option(
           '--accept <keys>',
-          'Comma-separated <id>:<state> keys the user agreed to, as a refusal prints them in brackets (repo-cap:warn, competing-work:at-risk); a competing-work fail only by its exact verdict',
+          "Comma-separated <id>:<state> keys the user agreed to: each check's acceptKeys, as a refusal prints them in brackets (repo-cap:at-cap, repo-policy:cla, competing-work:at-risk); a competing-work fail only by its exact verdict",
         )
         .option('--json', 'Output as JSON')
         .action(async (issue: string | undefined, options: PrCreateCliOptions) => {
           const { PrCreateOutputSchema } = await import('./formatters/json.js');
           const { runPrCreate, printPrCreate } = await import('./commands/pr-create.js');
-          const { readDraft } = await import('./commands/draft.js');
+          const { assertSha256, readDraft } = await import('./commands/draft.js');
+          /** The staged text, only when it is still what the user approved (#2145). */
+          const approved = (file: string, sha256: string, flag: string) => {
+            const { content } = readDraft(file);
+            assertSha256(content, sha256, flag);
+            return content;
+          };
           const run = async () =>
             runPrCreate({
               issue,
               dir: options.dir,
               base: options.base,
               head: options.head,
-              title: readDraft(options.titleFile).content,
-              body: readDraft(options.bodyFile).content,
+              title: approved(options.titleFile, options.expectTitleSha256, '--expect-title-sha256'),
+              body: approved(options.bodyFile, options.expectBodySha256, '--expect-body-sha256'),
               template: options.templateFile === undefined ? undefined : readDraft(options.templateFile).content,
               draft: options.draft === true,
               allowScriptMismatch: options.allowScriptMismatch === true,

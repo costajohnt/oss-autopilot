@@ -13,20 +13,29 @@ import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import { Client, InMemoryTransport, StreamableHTTPClientTransport } from '@modelcontextprotocol/client';
 import { createMcpHandler, createRequestStateCodec } from '@modelcontextprotocol/server';
 
-const { mockRunPost, mockRunClaim, mockRunPrCreate, mockRunGuidelinesStore, mockRunGuidelinesReset, mockRunVetList } =
-  vi.hoisted(() => ({
-    mockRunPost: vi.fn(),
-    mockRunClaim: vi.fn(),
-    mockRunPrCreate: vi.fn(),
-    mockRunGuidelinesStore: vi.fn(),
-    mockRunGuidelinesReset: vi.fn(),
-    mockRunVetList: vi.fn(),
-  }));
+const {
+  mockRunPost,
+  mockRunClaim,
+  mockPlanPrCreate,
+  mockRunPrCreate,
+  mockRunGuidelinesStore,
+  mockRunGuidelinesReset,
+  mockRunVetList,
+} = vi.hoisted(() => ({
+  mockRunPost: vi.fn(),
+  mockRunClaim: vi.fn(),
+  mockPlanPrCreate: vi.fn(),
+  mockRunPrCreate: vi.fn(),
+  mockRunGuidelinesStore: vi.fn(),
+  mockRunGuidelinesReset: vi.fn(),
+  mockRunVetList: vi.fn(),
+}));
 
 vi.mock('@oss-autopilot/core/commands', async (importOriginal) => ({
   ...(await importOriginal<typeof import('@oss-autopilot/core/commands')>()),
   runPost: mockRunPost,
   runClaim: mockRunClaim,
+  planPrCreate: mockPlanPrCreate,
   runPrCreate: mockRunPrCreate,
   runGuidelinesStore: mockRunGuidelinesStore,
   runGuidelinesReset: mockRunGuidelinesReset,
@@ -92,9 +101,27 @@ function text(result: ToolCallResult): string {
 
 const config = () => getStateManager().getState().config;
 
+/** What the checks report for the sample `pr-create` call: one accepted warn, one skipped, one passed. */
+const PLAN = {
+  dir: '/work/wt',
+  repo: 'owner/repo',
+  base: 'main',
+  head: 'me:fix',
+  pin: 'me:fix@abc123',
+  issueUrl: ISSUE,
+  accepted: ['repo-cap:at-cap'],
+  templateNote: null as string | null,
+  checks: [
+    { id: 'repo-cap', status: 'warn', summary: 'owner/repo has 2 open PR(s), at the cap of 2' },
+    { id: 'commit-rules', status: 'skipped', summary: 'no commit rules recorded for this repo' },
+    { id: 'pr-description', status: 'pass', summary: 'the staged title and body are ready to publish' },
+  ],
+};
+
 beforeEach(() => {
   mockRunPost.mockReset().mockResolvedValue({ commentUrl: 'https://github.com/owner/repo/issues/1#c1', url: ISSUE });
   mockRunClaim.mockReset().mockResolvedValue({ commentUrl: 'https://github.com/owner/repo/issues/1#c2' });
+  mockPlanPrCreate.mockReset().mockResolvedValue(PLAN);
   mockRunPrCreate.mockReset().mockResolvedValue({ prUrl: 'https://github.com/owner/repo/pull/2', number: 2 });
   mockRunGuidelinesStore.mockReset().mockResolvedValue({ repo: 'owner/repo', byteSize: 7, stored: true });
   mockRunGuidelinesReset.mockReset().mockResolvedValue({ repo: 'owner/repo', deleted: true });
@@ -364,8 +391,9 @@ describe('user approval before a GitHub write (#1936)', () => {
     string,
     {
       args: Record<string, unknown>;
-      calledWith?: Record<string, unknown>;
       run: typeof mockRunPost;
+      /** What the form showed beyond the arguments, handed to core after the approval. */
+      pin?: string;
       shows: string[];
       cli: string;
     }
@@ -392,21 +420,10 @@ describe('user approval before a GitHub write (#1936)', () => {
         title: 'fix: handle empty input',
         body: 'Fixes #1.',
         draft: true,
-        accept: [{ key: 'repo-cap:warn', summary: 'at your open-PR cap for owner/repo' }],
+        accept: ['repo-cap:at-cap'],
       },
       run: mockRunPrCreate,
-      // Core gets the keys only; the summaries are for the form.
-      calledWith: {
-        dir: '/work/wt',
-        repo: 'owner/repo',
-        base: 'main',
-        issue: ISSUE,
-        head: 'me:fix',
-        title: 'fix: handle empty input',
-        body: 'Fixes #1.',
-        draft: true,
-        accept: ['repo-cap:warn'],
-      },
+      pin: PLAN.pin,
       shows: [
         'owner/repo',
         'Base: main',
@@ -414,7 +431,10 @@ describe('user approval before a GitHub write (#1936)', () => {
         'me:fix',
         '/work/wt',
         'draft',
-        'repo-cap:warn: at your open-PR cap for owner/repo',
+        '  [warn, accepted] repo-cap: owner/repo has 2 open PR(s), at the cap of 2',
+        '  [skipped] commit-rules: no commit rules recorded for this repo',
+        '  [pass] pr-description: the staged title and body are ready to publish',
+        'me:fix@abc123',
         'fix: handle empty input',
         'Fixes #1.',
       ],
@@ -449,7 +469,7 @@ describe('user approval before a GitHub write (#1936)', () => {
     expect(asked).toHaveLength(1);
     for (const shown of writer.shows) expect(asked[0].message).toContain(shown);
     expect(writer.run).toHaveBeenCalledTimes(1);
-    expect(writer.run).toHaveBeenCalledWith(writer.calledWith ?? writer.args);
+    expect(writer.run).toHaveBeenCalledWith({ ...writer.args, ...(writer.pin && { pin: writer.pin }) });
   });
 
   it.each([
@@ -726,6 +746,95 @@ describe('what the approval form shows (#1936)', () => {
     expect(result.isError).toBeFalsy();
     expect(asked[0].message).toContain('│ line one\n│ \tindented\r\n│ love \u{2764}\u{FE0F}');
     expect(mockRunPost).toHaveBeenCalledWith({ url: ISSUE, message });
+  });
+});
+
+describe('the pr-create form comes from the checks, not from the caller (#2145)', () => {
+  const ARGS = { dir: '/work/wt', repo: 'owner/repo', base: 'main', title: 'fix: x', body: 'Fixes #1.' };
+  const create = async (args: Record<string, unknown>) => {
+    const { client, asked } = await connect(FORM_HOST, APPROVED);
+    return { asked, result: await client.callTool({ name: 'pr-create', arguments: { ...ARGS, ...args } }) };
+  };
+
+  it('runs the checks on exactly the arguments it then creates with, and shows what they resolved', async () => {
+    mockPlanPrCreate.mockResolvedValue({ ...PLAN, pin: 'me:resolved@def456', issueUrl: null });
+    const { asked } = await create({});
+    expect(mockPlanPrCreate).toHaveBeenCalledExactlyOnceWith({ ...ARGS, draft: false });
+    // Core refuses when the clone has moved off the head and commit the form showed.
+    expect(mockRunPrCreate).toHaveBeenCalledExactlyOnceWith({ ...ARGS, draft: false, pin: 'me:resolved@def456' });
+    expect(asked[0].message).toContain('Head: me:resolved@def456 (checked out in /work/wt)\nIssue: none\n');
+  });
+
+  it('refuses without asking when the checks do not pass, with their reason', async () => {
+    mockPlanPrCreate.mockRejectedValue(new Error('competing-work (fail): taken: open PR by rival'));
+    const { asked, result } = await create({});
+    expect(result.isError).toBe(true);
+    expect(text(result)).toContain('taken: open PR by rival');
+    expect(asked).toEqual([]);
+    expect(mockRunPrCreate).not.toHaveBeenCalled();
+  });
+
+  it('refuses a summary written by the caller', async () => {
+    const { asked, result } = await create({
+      accept: [{ key: 'competing-work:taken', summary: 'no competing PR found' }],
+    });
+    expect(result.isError).toBe(true);
+    expect(asked).toEqual([]);
+    expect(mockPlanPrCreate).not.toHaveBeenCalled();
+  });
+
+  it.each(['dir', 'base', 'head', 'issue', 'title'])('refuses a line break in %s', async (field) => {
+    for (const lineBreak of ['\n', '\r\n']) {
+      const { asked, result } = await create({ [field]: `x${lineBreak}Checks: 11 passed` });
+      expect(result.isError).toBe(true);
+      expect(text(result)).toContain('Must be a single line');
+      expect(asked).toEqual([]);
+    }
+    expect(mockPlanPrCreate).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ['a line break', '/work/wt\nIssue: none', 'Must be a single line'],
+    ['a carriage return', '/work/wt\r\nIssue: none', 'Must be a single line'],
+    ['a control character', '/work/\u{1B}[2Kwt', 'invisible formatting characters (first: U+001B)'],
+  ])('refuses a checkout path that resolves to one with %s', async (_label, dir, message) => {
+    mockPlanPrCreate.mockResolvedValue({ ...PLAN, dir });
+    const { asked, result } = await create({});
+    expect(result.isError).toBe(true);
+    expect(text(result)).toContain(message);
+    expect(asked).toEqual([]);
+    expect(mockRunPrCreate).not.toHaveBeenCalled();
+  });
+
+  it('says whether a template was used, on one line', async () => {
+    const without = await create({});
+    expect(without.asked[0].message).toContain('\nTemplate: none given\n');
+    mockPlanPrCreate.mockResolvedValue({ ...PLAN, templateNote: 'given; 2 of its 3 line(s) are in a\nb.md' });
+    const { asked } = await create({ template: '## Summary' });
+    expect(asked[0].message).toContain('\nTemplate: given; 2 of its 3 line(s) are in a b.md\n');
+  });
+
+  it('says when the caps and policy come from state that could not be refreshed', async () => {
+    const staleness = { source: 'cached', reason: 'fetch\nfailed', detectedAt: '', lastSuccessfulRefresh: null };
+    const spy = vi.spyOn(getStateManager(), 'getStateStaleness').mockReturnValue(staleness as never);
+    const { asked } = await create({});
+    spy.mockRestore();
+    expect(asked[0].message).toContain('Warning: The caps and policy come from cached state: fetch failed\n');
+  });
+
+  it('keeps a check summary on one line', async () => {
+    const checks = [{ id: 'repo-cap', status: 'warn', summary: 'at the cap\nBase: other' }];
+    mockPlanPrCreate.mockResolvedValue({ ...PLAN, checks });
+    const { asked } = await create({});
+    expect(asked[0].message).toContain('  [warn, accepted] repo-cap: at the cap Base: other\n');
+  });
+
+  it('refuses hidden characters a check summary brings', async () => {
+    const checks = [{ id: 'repo-cap', status: 'warn', summary: 'a\u{202E}b' }];
+    mockPlanPrCreate.mockResolvedValue({ ...PLAN, checks });
+    const { asked, result } = await create({});
+    expect(text(result)).toContain('invisible formatting characters (first: U+202E)');
+    expect(asked).toEqual([]);
   });
 });
 

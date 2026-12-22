@@ -959,6 +959,7 @@ const PrPreflightCheckSchema = z.object({
   status: z.enum(['pass', 'warn', 'fail', 'skipped']),
   summary: z.string(),
   details: z.record(z.string(), z.unknown()).optional(),
+  acceptKeys: z.array(z.string()).optional(),
 });
 
 /** `pr-preflight` (#1952). A later check is one more `checks` entry, so the shape does not change. */
@@ -969,6 +970,7 @@ export const PrPreflightOutputSchema = z.object({
   issueUrl: z.string().nullable(),
   branch: z.string().nullable(),
   remote: z.string().nullable(),
+  remoteRepo: z.string().nullable(),
   base: z.string().nullable(),
   mergeBase: z.string().nullable(),
   ahead: z.number().int().nonnegative().nullable(),
@@ -988,6 +990,8 @@ export const PrCreateOutputSchema = z.object({
   verdict: z.enum(['pass', 'warn', 'fail']),
   accepted: z.array(z.string()),
   checks: z.array(PrPreflightCheckSchema),
+  templateNote: z.string().nullable(),
+  recordWarning: z.string().optional(),
 });
 
 const ForkOwnBranchSchema = z.object({ name: z.string(), prStates: z.array(z.string()) });
@@ -1331,9 +1335,12 @@ export const MoveOutputSchema = z.object({
   gistSyncWarning: z.string().optional(),
 });
 
+const PRTemplateSchema = z.object({ source: z.string(), template: z.string() });
+
 export const PRTemplateOutputSchema = z.object({
   template: z.string().nullable(),
   source: z.string().nullable(),
+  templates: z.array(PRTemplateSchema),
   error: z.string().optional(),
 });
 

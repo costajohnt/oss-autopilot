@@ -19,7 +19,7 @@ import { validateRepoIdentifier } from './validation.js';
 import { computeRepoVet, type RepoVetInput, type RepoVetResult } from '../core/repo-vet.js';
 import type { RepoVetOutput } from '../formatters/json.js';
 import { derivePolicy, effectivePolicy, policyField, type PolicyDoc, type RepoPolicy } from '../core/repo-policy.js';
-import { decodeBase64 } from '../core/pr-template.js';
+import { decodeBase64, fetchPRTemplate, type PRTemplateResult } from '../core/pr-template.js';
 
 const MODULE = 'repo-vet';
 
@@ -30,10 +30,6 @@ const COMMUNITY_HEALTH_PATHS = [
   // prefer the .github/ folder convention.
   { key: 'hasContributing', candidates: ['CONTRIBUTING.md', '.github/CONTRIBUTING.md'] },
   { key: 'hasIssueTemplates', candidates: ['.github/ISSUE_TEMPLATE'] },
-  {
-    key: 'hasPRTemplate',
-    candidates: ['.github/pull_request_template.md', 'pull_request_template.md', 'PULL_REQUEST_TEMPLATE.md'],
-  },
   { key: 'hasCodeOfConduct', candidates: ['CODE_OF_CONDUCT.md', '.github/CODE_OF_CONDUCT.md'] },
 ] as const;
 
@@ -58,6 +54,23 @@ export async function probePath(
     if (status === 404) return null;
     throw err;
   }
+}
+
+/** The repo's PR templates, from the same lookup `pr-template` and `vet` use (#2133), and whether that is all of them. */
+async function readTemplates(
+  octokit: ReturnType<typeof getOctokit>,
+  owner: string,
+  repo: string,
+): Promise<{ docs: PolicyDoc[]; isComplete: boolean }> {
+  let result: PRTemplateResult;
+  try {
+    result = await fetchPRTemplate(octokit, owner, repo);
+  } catch (err) {
+    warn(MODULE, `PR template read for ${owner}/${repo} failed: ${errorMessage(err)}`);
+    return { docs: [], isComplete: false };
+  }
+  const docs = result.templates.map((t) => ({ file: t.source, content: t.template }));
+  return { docs, isComplete: result.error === undefined };
 }
 
 /**
@@ -86,11 +99,11 @@ async function checkCommunityHealth(
   const out: Record<string, boolean> = {
     hasContributing: false,
     hasIssueTemplates: false,
-    hasPRTemplate: false,
     hasCodeOfConduct: false,
   };
   let incomplete = false;
   const found: Partial<Record<string, PolicyDoc>> = {};
+  const reading = readTemplates(octokit, owner, repo);
   await Promise.all(
     COMMUNITY_HEALTH_PATHS.map(async ({ key, candidates }) => {
       let sawError = false;
@@ -120,15 +133,15 @@ async function checkCommunityHealth(
       if (sawError) incomplete = true;
     }),
   );
+  const templates = await reading;
+  if (!templates.isComplete) incomplete = true;
   return {
     hasContributing: out.hasContributing,
     hasIssueTemplates: out.hasIssueTemplates,
-    hasPRTemplate: out.hasPRTemplate,
+    hasPRTemplate: templates.docs.length > 0,
     hasCodeOfConduct: out.hasCodeOfConduct,
     // Fixed order, whichever probe finished first.
-    docs: [found.hasContributing, found.hasPRTemplate].filter(
-      (d): d is PolicyDoc => d !== undefined && d.content !== '',
-    ),
+    docs: [found.hasContributing, ...templates.docs].filter((d): d is PolicyDoc => d !== undefined && d.content !== ''),
     incomplete,
   };
 }

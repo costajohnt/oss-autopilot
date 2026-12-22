@@ -999,7 +999,7 @@ export const AgentStateSchema = z
 
     /**
      * PRs the tool opened in the last 24 hours (#1911), recorded by
-     * `work release --pr <url>` right after `gh pr create`, so the pacing
+     * `pr-create` (and `work release --pr <url>`), so the pacing
      * caps count a PR before the next `daily` picks it up. Pruned to the
      * window on every write. Optional; the root schema is passthrough, so an
      * older client keeps the list when it saves.
