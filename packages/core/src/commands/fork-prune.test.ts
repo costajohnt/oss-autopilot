@@ -17,17 +17,21 @@ import {
   FORK_PRUNE_SUMMARY_FILE,
   SCOPE_COMMAND,
   cachedForkPruneLine,
+  printForkPrune,
   referencedRepos,
   runForkPrune,
 } from './fork-prune.js';
 
 const LOGIN = 'me';
 
-function state(overrides: { keepForks?: string[]; activeIssues?: unknown[] } = {}) {
+function state(
+  overrides: { keepForks?: string[]; activeIssues?: unknown[]; workClaims?: unknown[]; lastOvernight?: unknown } = {},
+) {
   return {
     config: { keepForks: overrides.keepForks ?? [] },
     activeIssues: overrides.activeIssues ?? [],
-    workClaims: [],
+    workClaims: overrides.workClaims ?? [],
+    lastOvernight: overrides.lastOvernight,
   };
 }
 
@@ -58,6 +62,7 @@ beforeEach(() => {
 
 afterEach(() => {
   vi.unstubAllEnvs();
+  vi.restoreAllMocks();
   fs.rmSync(path.join(getDataDir(), FORK_PRUNE_SUMMARY_FILE), { force: true });
 });
 
@@ -91,6 +96,71 @@ describe('fork-prune dry run (#1912)', () => {
     const out = await runForkPrune();
     expect(out.prunable).toBe(0);
     expect([...referencedRepos(state({ activeIssues: [issue] }) as never)]).toEqual(['up/done']);
+  });
+
+  it.each([
+    ['a work claim', { workClaims: [{ url: 'https://github.com/up/done/issues/4' }] }],
+    ['a prepared overnight branch', { lastOvernight: { prepared: [{ url: 'https://github.com/up/done/issues/5' }] } }],
+  ])('keeps a fork whose parent has %s in local state (#2186)', async (_name, overrides) => {
+    expect([...referencedRepos(state(overrides) as never)]).toEqual(['up/done']);
+    use(world());
+    mockGetState.mockReturnValue(state(overrides));
+    const out = await runForkPrune();
+    expect(out.prunable).toBe(0);
+  });
+
+  it('honours keepForks and claimed issues stored under a parent name from before a rename (#2129)', async () => {
+    for (const overrides of [
+      { keepForks: ['old-owner/old-name'] },
+      { activeIssues: [{ url: 'https://github.com/old-owner/old-name/issues/1', status: 'claimed' }] },
+    ]) {
+      use(world({ renames: { 'old-owner/old-name': 'up/done' } }));
+      mockGetState.mockReturnValue(state(overrides));
+      const out = await runForkPrune();
+      expect(out.prunable).toBe(0);
+      expect(out.unresolvedKeepForks).toBeUndefined();
+    }
+  });
+
+  it('reports names GitHub does not know, and keeps them in the match', async () => {
+    use(world({ missingRepos: ['gone/repo', 'up/done'] }));
+    const issue = { url: 'https://github.com/gone/repo/issues/1', status: 'claimed' };
+    mockGetState.mockReturnValue(state({ keepForks: ['up/done', 'not a name'], activeIssues: [issue] }));
+    const out = await runForkPrune();
+    expect(out.unresolvedKeepForks).toEqual(['up/done', 'not a name']);
+    expect(out.unresolvedReferences).toEqual(['gone/repo']);
+    expect(out.forks.find((f) => f.repo === 'me/done')?.reasons).toEqual(['on keepForks']);
+  });
+
+  it('lists the branches of a prunable fork with their tips and why they are safe', async () => {
+    use(world());
+    const out = await runForkPrune();
+    expect(out.forks.find((f) => f.repo === 'me/done')?.safeBranches).toEqual([
+      { name: 'fix', tipOid: 'fix-tip', why: 'PR merged at this tip' },
+    ]);
+    const lines: string[] = [];
+    vi.spyOn(console, 'log').mockImplementation((line: string) => {
+      lines.push(line);
+    });
+    printForkPrune(out);
+    expect(lines).toContain('      safe: fix @ fix-tip: PR merged at this tip');
+  });
+
+  it('counts forks kept by a failed compare, so the user knows to run again', async () => {
+    use(
+      world({
+        forks: [
+          { repo: 'me/x', parent: 'up/x', branches: [{ name: 'main', author: 'maintainer', compareStatus: 502 }] },
+        ],
+      }),
+    );
+    const out = await runForkPrune();
+    const lines: string[] = [];
+    vi.spyOn(console, 'log').mockImplementation((line: string) => {
+      lines.push(line);
+    });
+    printForkPrune(out);
+    expect(lines).toContain('1 fork(s) kept because they could not be compared with the parent; run again later');
   });
 
   it('caches the count for the daily digest line', async () => {
@@ -144,6 +214,85 @@ describe('fork-prune --apply (#1912)', () => {
     const out = await runForkPrune({ apply: true, expect: reviewed });
     expect(out.deleted).toEqual([]);
     expect(out.error).toContain(SCOPE_COMMAND);
+  });
+
+  it.each([
+    ['a secondary rate limit', 'You have exceeded a secondary rate limit'],
+    ['an organization policy', 'Organization policy forbids deleting repositories'],
+  ])('reports a delete refused with 403 for %s with GitHub message (#2129)', async (_name, message) => {
+    const w = world({ deleteStatus: 403, deleteMessage: message });
+    const reviewed = await digest(w);
+    use(w);
+    const out = await runForkPrune({ apply: true, expect: reviewed });
+    expect(out.error).toContain(`stopped at me/done: HTTP 403: ${message}`);
+    // The scope hint only for a refused delete that is not a rate limit.
+    expect(out.error?.includes(SCOPE_COMMAND)).toBe(!message.includes('rate limit'));
+  });
+
+  it('does not blame the token scope for a 403 on a read before the delete (#2129)', async () => {
+    const w = world();
+    const reviewed = await digest(w);
+    const octokit = use(w);
+    octokit.repos.get.mockRejectedValue(Object.assign(new Error('Resource not accessible'), { status: 403 }));
+    const out = await runForkPrune({ apply: true, expect: reviewed });
+    expect(out.error).toBe('stopped at me/done: HTTP 403: Resource not accessible');
+    expect(octokit.repos.delete).not.toHaveBeenCalled();
+  });
+
+  it('refuses while a keepForks entry names no repository GitHub knows (#2129)', async () => {
+    const w = world({ missingRepos: ['me/typo'] });
+    mockGetState.mockReturnValue(state({ keepForks: ['me/typo'] }));
+    const reviewed = await digest(w);
+    const octokit = use(w);
+    await expect(runForkPrune({ apply: true, expect: reviewed })).rejects.toThrow(/keepForks names a repository/);
+    expect(octokit.repos.delete).not.toHaveBeenCalled();
+  });
+
+  it('refuses when a branch of a reviewed fork moved since the dry run (#2128)', async () => {
+    const w = world();
+    const reviewed = await digest(w);
+    const fix = w.forks.find((f) => f.repo === 'me/done')?.branches[0];
+    if (fix) {
+      fix.oid = 'pushed-later';
+      fix.prs = [{ state: 'MERGED', headOid: 'pushed-later' }];
+    }
+    const octokit = use(w);
+    await expect(runForkPrune({ apply: true, expect: reviewed })).rejects.toThrow(/changed since the dry run/);
+    expect(octokit.repos.delete).not.toHaveBeenCalled();
+  });
+
+  it('skips a fork that gained a branch the parent lacks between the scan and its delete (#2128)', async () => {
+    const w = world();
+    const reviewed = await digest(w);
+    let listings = 0;
+    w.onQuery = (query, current) => {
+      if (!query.startsWith('query($owner: String!, $name: String!) {')) return;
+      listings += 1;
+      const done = current.forks.find((f) => f.repo === 'me/done');
+      if (listings === 1 && done) done.branches.push({ name: 'agent/x', author: 'claude', aheadOfParent: 1 });
+    };
+    const octokit = use(w);
+    const out = await runForkPrune({ apply: true, expect: reviewed });
+    expect(out.skipped).toEqual([
+      { repo: 'me/done', reasons: ['branch agent/x has commits the parent does not have'] },
+    ]);
+    expect(octokit.repos.delete).not.toHaveBeenCalled();
+  });
+
+  it('skips a fork whose branch moved after its re-check, right before the delete (#2128 review)', async () => {
+    const w = world();
+    const reviewed = await digest(w);
+    let listings = 0;
+    w.onQuery = (query, current) => {
+      if (!query.startsWith('query($owner: String!, $name: String!) {')) return;
+      listings += 1;
+      const fix = current.forks.find((f) => f.repo === 'me/done')?.branches[0];
+      if (listings === 2 && fix) fix.oid = 'pushed-during-check';
+    };
+    const octokit = use(w);
+    const out = await runForkPrune({ apply: true, expect: reviewed });
+    expect(out.skipped).toEqual([{ repo: 'me/done', reasons: ['its branches changed while it was checked'] }]);
+    expect(octokit.repos.delete).not.toHaveBeenCalled();
   });
 
   it('is refused in an unattended run', async () => {
@@ -222,7 +371,7 @@ describe('fork-prune --apply (#1912)', () => {
     });
     expect(out.deleted).toEqual(['me/done']);
     expect(printed).toEqual(['me/done']);
-    expect(out.error).toBe('stopped at me/done2: HTTP 500');
+    expect(out.error).toBe('stopped at me/done2: HTTP 500: HTTP 500');
     expect(octokit.repos.delete).toHaveBeenCalledTimes(2);
     expect(cachedForkPruneLine()).toMatch(/^🍴 2 forks prunable/);
   });

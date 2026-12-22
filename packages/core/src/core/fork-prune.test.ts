@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import {
   CountingGraphQL,
   evaluateAll,
@@ -7,7 +7,9 @@ import {
   fetchForks,
   fetchOpenPRHeadRepos,
   isOwnTip,
+  UNCHECKED_PARENT,
   type BranchPRs,
+  type CompareAPI,
   type ForkBranch,
   type ForkFacts,
   type PruneContext,
@@ -24,6 +26,7 @@ function branch(name: string, overrides: Partial<ForkBranch> = {}): ForkBranch {
     tipCommitterLogin: 'maintainer',
     tipCommittedAt: '2025-12-01T00:00:00Z',
     openPRs: 0,
+    parentCheck: { inParent: true },
     ...overrides,
   };
 }
@@ -31,7 +34,10 @@ function branch(name: string, overrides: Partial<ForkBranch> = {}): ForkBranch {
 const FORK: ForkFacts = {
   repo: 'me/proj',
   parent: 'up/proj',
+  parentDefaultBranch: 'main',
   isFork: true,
+  releaseCount: 0,
+  tagReasons: [],
   createdAt: '2026-01-01T00:00:00Z',
   openPRsToFork: 0,
   branchCount: 1,
@@ -87,7 +93,8 @@ describe('evaluateFork: the five keep conditions (#1912)', () => {
     ]);
   });
 
-  it('2. keeps a fork an open PR targets', () => {
+  it('2. keeps a fork an open PR targets, from the first one (#2186)', () => {
+    expect(evaluateFork({ ...FORK, openPRsToFork: 1 }, CTX).reasons).toEqual(['1 open PR(s) target this fork']);
     expect(evaluateFork({ ...FORK, openPRsToFork: 2 }, CTX).reasons).toEqual(['2 open PR(s) target this fork']);
   });
 
@@ -140,6 +147,22 @@ describe('evaluateFork: the five keep conditions (#1912)', () => {
     expect(evaluateFork(withOwnBranch(), { ...CTX, branchPRs: prs }).verdict).toBe('KEEP');
   });
 
+  it('3. does not count an open or closed-unmerged PR of the tip commit as done (#2186)', () => {
+    for (const state of ['OPEN', 'CLOSED']) {
+      const prs = prsForFix({ prs: [], tipPRs: [{ state, baseRepo: 'up/proj', headOid: null }] });
+      expect(evaluateFork(withOwnBranch(), { ...CTX, branchPRs: prs }).reasons).toEqual([
+        'branch fix holds your commits that no PR finished',
+      ]);
+    }
+  });
+
+  it('3. does not match an unknown tip with a PR whose head commit is unknown (#2186)', () => {
+    const prs = prsForFix({ prs: [toParent('CLOSED', null)], tipPRs: [] });
+    expect(evaluateFork(withOwnBranch({ tipOid: null }), { ...CTX, branchPRs: prs }).reasons).toEqual([
+      'branch fix holds your commits that no PR finished',
+    ]);
+  });
+
   it('4. keeps a fork local state refers to, by the fork or its parent', () => {
     expect(evaluateFork(FORK, { ...CTX, referencedRepos: new Set(['up/proj']) }).verdict).toBe('KEEP');
     expect(evaluateFork(FORK, { ...CTX, referencedRepos: new Set(['me/proj']) }).verdict).toBe('KEEP');
@@ -182,6 +205,40 @@ describe('evaluateFork: the five keep conditions (#1912)', () => {
     expect(evaluateFork({ ...FORK, hasAllBranches: false }, CTX).reasons).toEqual([
       'not all of its branches could be read',
     ]);
+  });
+
+  it('6. keeps a fork whose branch of someone else was not compared with the parent, or is not in it (#2128)', () => {
+    const uncompared = { ...FORK, branches: [branch('main', { parentCheck: null })] };
+    expect(evaluateFork(uncompared, CTX).reasons).toEqual([UNCHECKED_PARENT]);
+    const missing = { inParent: false as const, reason: 'branch main has commits the parent does not have' };
+    const notInParent = { ...FORK, branches: [branch('main', { parentCheck: missing })] };
+    expect(evaluateFork(notInParent, CTX).reasons).toEqual(['branch main has commits the parent does not have']);
+  });
+
+  it('6. needs no parent comparison for a branch whose PR finished at this tip', () => {
+    const fork = { ...FORK, branches: [branch('main', { parentCheck: null })] };
+    const prs = new Map([['me/proj#main', { prs: [toParent('MERGED', 'main-tip')], tipPRs: [] }]]);
+    expect(evaluateFork(fork, { ...CTX, branchPRs: prs })).toMatchObject({
+      verdict: 'PRUNE',
+      safeBranches: [{ name: 'main', tipOid: 'main-tip', why: 'PR merged at this tip' }],
+    });
+  });
+
+  it('7. keeps a fork with a release, tags not compared yet, or a tag the parent lacks (#2129)', () => {
+    expect(evaluateFork({ ...FORK, releaseCount: 2 }, CTX).reasons).toEqual(['2 release(s) published on this fork']);
+    expect(evaluateFork({ ...FORK, tagReasons: null }, CTX).reasons).toEqual([UNCHECKED_PARENT]);
+    const tag = '1 tag(s) the parent does not have: v1-patched';
+    expect(evaluateFork({ ...FORK, tagReasons: [tag] }, CTX).reasons).toEqual([tag]);
+  });
+
+  it('lists every branch of a prunable fork with its tip and why it is safe, and none for a kept one', () => {
+    const fork = withOwnBranch();
+    const prs = prsForFix({ prs: [toParent('CLOSED', 'fix-tip')], tipPRs: [] });
+    expect(evaluateFork(fork, { ...CTX, branchPRs: prs }).safeBranches).toEqual([
+      { name: 'main', tipOid: 'main-tip', why: 'in parent' },
+      { name: 'fix', tipOid: 'fix-tip', why: 'PR closed at this tip' },
+    ]);
+    expect(evaluateFork(fork, CTX).safeBranches).toEqual([]);
   });
 });
 
@@ -283,16 +340,27 @@ describe('the GraphQL reads', () => {
         { repo: 'me/mine', parent: 'up/mine', branches: [{ name: 'wip', author: LOGIN }] },
       ],
     };
-    const gql = new CountingGraphQL(fakeOctokit(w).graphql as never);
+    const octokit = fakeOctokit(w);
+    const gql = new CountingGraphQL(octokit.graphql as never);
     const { login, forks } = await fetchForks(gql);
-    const verdicts = await evaluateAll(gql, forks, { ...CTX, branchPRs: await fetchBranchPRs(gql, forks, login) });
+    const ctx = { ...CTX, branchPRs: await fetchBranchPRs(gql, forks, login) };
+    const verdicts = await evaluateAll(gql, octokit.repos as never, forks, ctx);
     expect(verdicts.map((v) => [v.repo, v.reasons])).toEqual([
       ['me/clean', []],
       ['me/theirs', ['branch shared is the head of an open PR (any account)']],
       ['me/mine', ['branch wip holds your commits that no PR finished']],
     ]);
-    // One fork page, one own-branch PR lookup, then 1 + 2 open-PR pages for the two forks nothing else kept.
-    expect(gql.requests).toBe(5);
+    // One fork page, one own-branch PR lookup, 1 + 2 open-PR pages for the two forks nothing else kept,
+    // then one tag page for the one fork still prunable.
+    expect(gql.requests).toBe(6);
+    // Only me/clean's branch was compared with the parent.
+    expect(octokit.repos.compareCommitsWithBasehead).toHaveBeenCalledTimes(1);
+    expect(octokit.repos.compareCommitsWithBasehead).toHaveBeenCalledWith({
+      owner: 'up',
+      repo: 'clean',
+      basehead: 'main...main-tip',
+      per_page: 1,
+    });
   });
 
   it('looks up PRs for a tip committed after the fork was created, never for an older inherited one', async () => {
@@ -327,10 +395,13 @@ describe('the GraphQL reads', () => {
           current.forks[0].branches.push({ name: 'new', author: 'other', prs: [{ state: 'OPEN' }] });
         }
       };
-      const gql = new CountingGraphQL(fakeOctokit(w).graphql as never);
+      const octokit = fakeOctokit(w);
+      const gql = new CountingGraphQL(octokit.graphql as never);
       const { forks } = await fetchForks(gql);
-      const [verdict] = await evaluateAll(gql, forks, CTX);
-      expect(verdict.reasons).toEqual(['its branches were not checked for open PRs']);
+      const [verdict] = await evaluateAll(gql, octokit.repos as never, forks, CTX);
+      expect(verdict.reasons).toEqual(['its branches were not checked for open PRs', UNCHECKED_PARENT]);
+      // The parent comparison decides nothing once the open-PR check could not finish.
+      expect(octokit.repos.compareCommitsWithBasehead).not.toHaveBeenCalled();
     }
   });
 
@@ -340,5 +411,170 @@ describe('the GraphQL reads', () => {
     const repos = await fetchOpenPRHeadRepos(gql);
     expect(repos.size).toBe(150);
     expect(repos.has('me/repo-149')).toBe(true);
+  });
+});
+
+/** Verdict for the one fork of `w`, run through the whole scan. */
+async function verdictOf(w: FakeWorld, rest?: CompareAPI) {
+  const octokit = fakeOctokit(w);
+  const gql = new CountingGraphQL(octokit.graphql as never);
+  const { login, forks } = await fetchForks(gql);
+  const ctx = { ...CTX, branchPRs: await fetchBranchPRs(gql, forks, login) };
+  const [verdict] = await evaluateAll(gql, rest ?? (octokit.repos as never), forks, ctx);
+  return { verdict, octokit };
+}
+
+describe('the parent comparison (#2128)', () => {
+  // A cloud agent session pushed this branch; its commits are linked to another account, and no PR was opened.
+  const agentBranch = { name: 'agent/fix', author: 'claude', committedAt: '2026-03-01T00:00:00Z' };
+
+  it('keeps a fork whose branch by another account has commits the parent does not have', async () => {
+    const { verdict } = await verdictOf(
+      oneFork({
+        branches: [
+          { name: 'main', author: 'maintainer' },
+          { ...agentBranch, aheadOfParent: 3 },
+        ],
+      }),
+    );
+    expect(verdict).toMatchObject({
+      verdict: 'KEEP',
+      reasons: ['branch agent/fix has commits the parent does not have'],
+    });
+  });
+
+  it('keeps a fork where someone else committed on top of your unsubmitted commits', async () => {
+    const onTop = { name: 'fix', author: 'reviewer', committedAt: '2026-04-01T00:00:00Z', aheadOfParent: 4 };
+    const { verdict } = await verdictOf(oneFork({ branches: [onTop] }));
+    expect(verdict.reasons).toEqual(['branch fix has commits the parent does not have']);
+  });
+
+  it('prunes when every tip is in the parent, and says why for each branch', async () => {
+    const { verdict, octokit } = await verdictOf(
+      oneFork({ branches: [{ name: 'main', author: 'maintainer' }, agentBranch] }),
+    );
+    expect(verdict).toMatchObject({
+      verdict: 'PRUNE',
+      safeBranches: [
+        { name: 'main', tipOid: 'main-tip', why: 'in parent' },
+        { name: 'agent/fix', tipOid: 'agent/fix-tip', why: 'in parent' },
+      ],
+    });
+    expect(octokit.repos.compareCommitsWithBasehead).toHaveBeenCalledTimes(2);
+  });
+
+  it("falls back to the parent's branch of the same name, and keeps when that is missing too", async () => {
+    const release = { name: 'release-1', author: 'maintainer', aheadOfParent: 9 };
+    const kept = await verdictOf(oneFork({ branches: [release] }));
+    expect(kept.verdict.reasons).toEqual(['branch release-1 has commits the parent does not have']);
+    const pruned = await verdictOf(oneFork({ branches: [{ ...release, inParentSameName: true }] }));
+    expect(pruned.verdict.safeBranches).toEqual([{ name: 'release-1', tipOid: 'release-1-tip', why: 'in parent' }]);
+    expect(pruned.octokit.repos.compareCommitsWithBasehead.mock.calls.map(([args]) => args.basehead)).toEqual([
+      'main...release-1-tip',
+      'release-1...release-1-tip',
+    ]);
+  });
+
+  it('keeps a fork whose compare fails, and stops comparing its other branches', async () => {
+    const branches = [
+      { name: 'a', author: 'maintainer', compareStatus: 502 },
+      { name: 'b', author: 'maintainer' },
+    ];
+    const { verdict, octokit } = await verdictOf(oneFork({ branches }));
+    expect(verdict.reasons).toEqual(['branch a could not be compared with the parent: HTTP 502: HTTP 502']);
+    expect(octokit.repos.compareCommitsWithBasehead).toHaveBeenCalledTimes(1);
+  });
+
+  it('keeps a fork whose parent has no default branch to compare with', async () => {
+    const { verdict, octokit } = await verdictOf(oneFork({ parentDefaultBranch: null }));
+    expect(verdict.reasons).toEqual([
+      'branch main could not be compared with the parent: its tip or the parent default branch is unknown',
+    ]);
+    expect(octokit.repos.compareCommitsWithBasehead).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ['ahead with no commit counted', { status: 'ahead', ahead_by: 0 }],
+    ['diverged', { status: 'diverged', ahead_by: 0 }],
+    ['no ahead_by', { status: 'behind' }],
+    ['a string ahead_by', { status: 'behind', ahead_by: '0' }],
+    ['an empty answer', {}],
+  ])('keeps a fork when the compare answer is %s', async (_name, data) => {
+    const rest = { compareCommitsWithBasehead: vi.fn().mockResolvedValue({ data }) };
+    const { verdict } = await verdictOf(oneFork({}), rest as never);
+    expect(verdict.reasons).toEqual(['branch main has commits the parent does not have']);
+  });
+
+  it.each(['behind', 'identical'])('prunes when the compare says %s with no commit ahead', async (status) => {
+    const rest = { compareCommitsWithBasehead: vi.fn().mockResolvedValue({ data: { status, ahead_by: 0 } }) };
+    const { verdict } = await verdictOf(oneFork({}), rest as never);
+    expect(verdict.verdict).toBe('PRUNE');
+  });
+});
+
+describe('the parent comparison never takes a hex branch name as a base (#2128 review)', () => {
+  it('keeps a fork whose hex-named branch is not in the parent default branch', async () => {
+    const hex = { name: 'deadbeef', author: 'maintainer', aheadOfParent: 1, inParentSameName: true };
+    const { verdict, octokit } = await verdictOf(oneFork({ branches: [hex] }));
+    expect(verdict.reasons).toEqual(['branch deadbeef has commits the parent does not have']);
+    expect(octokit.repos.compareCommitsWithBasehead.mock.calls.map(([args]) => args.basehead)).toEqual([
+      'main...deadbeef-tip',
+    ]);
+  });
+});
+
+describe('releases and tags (#2129)', () => {
+  it('keeps a fork whose tag list claims a next page with no cursor', async () => {
+    const octokit = fakeOctokit(oneFork({ tags: [{ name: 'v1' }] }));
+    const answer = octokit.graphql.getMockImplementation();
+    octokit.graphql.mockImplementation(async (query: string, vars?: Record<string, unknown>) => {
+      const data = await answer?.(query, vars);
+      if (query.includes('refs/tags/')) {
+        const { repository } = data as { repository: { refs: { pageInfo: object } } };
+        repository.refs.pageInfo = { hasNextPage: true, endCursor: null };
+      }
+      return data;
+    });
+    const gql = new CountingGraphQL(octokit.graphql as never);
+    const { forks } = await fetchForks(gql);
+    const [verdict] = await evaluateAll(gql, octokit.repos as never, forks, CTX);
+    expect(verdict.reasons).toEqual(['not all of its tags could be read']);
+  });
+
+  it('keeps a fork with a release', async () => {
+    const { verdict } = await verdictOf(oneFork({ releases: 1 }));
+    expect(verdict.reasons).toEqual(['1 release(s) published on this fork']);
+  });
+
+  it('prunes a fork whose tags are all in the parent, across pages and batches', async () => {
+    const tags = Array.from({ length: 120 }, (_, i) => ({ name: `v${i}` }));
+    const { verdict } = await verdictOf(oneFork({ tags }));
+    expect(verdict.verdict).toBe('PRUNE');
+  });
+
+  it('keeps a fork with a tag the parent does not have, on a later page', async () => {
+    const tags = Array.from({ length: 120 }, (_, i) => ({ name: `v${i}`, inParent: i !== 110 }));
+    const { verdict } = await verdictOf(oneFork({ tags }));
+    expect(verdict.reasons).toEqual(['1 tag(s) the parent does not have: v110']);
+  });
+
+  it('names at most five missing tags', async () => {
+    const tags = Array.from({ length: 7 }, (_, i) => ({ name: `p${i}`, inParent: false }));
+    const { verdict } = await verdictOf(oneFork({ tags }));
+    expect(verdict.reasons).toEqual(['7 tag(s) the parent does not have: p0, p1, p2, p3, p4 and 2 more']);
+  });
+
+  it('keeps a fork whose tags could not be read', async () => {
+    const { verdict } = await verdictOf(oneFork({ tags: [{ name: 'v1' }], brokenTags: true }));
+    expect(verdict.reasons).toEqual(['not all of its tags could be read']);
+  });
+
+  it('keeps a fork whose parent could not be read for its tags', async () => {
+    const w = oneFork({ tags: [{ name: 'v1' }] });
+    w.onQuery = (query, current) => {
+      if (query.includes('ref(qualifiedName: $t')) current.forks[0].parent = 'gone/proj';
+    };
+    const { verdict } = await verdictOf(w);
+    expect(verdict.reasons).toEqual(['its tags could not be compared with the parent']);
   });
 });

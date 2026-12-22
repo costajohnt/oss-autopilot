@@ -4,7 +4,10 @@
  *
  * Dry run by default. `--apply` needs `--expect <digest>` from a dry run and
  * refuses when the prunable set computed now has a different digest, so it
- * deletes exactly the set the user reviewed. Right before each delete it
+ * deletes exactly the set the user reviewed; the digest covers every branch
+ * tip of those forks, so a branch pushed to after the review changes it.
+ * `--apply` is also refused while a `keepForks` entry names no repository
+ * GitHub knows. Right before each delete it
  * re-evaluates that fork from fresh reads and skips it if it is no longer
  * prunable, then re-reads the repository over REST and deletes it only when
  * GitHub still says it is a fork the user owns. Never in an unattended run,
@@ -21,13 +24,16 @@ import {
   ConfigurationError,
   ValidationError,
   assertAttended,
-  errorMessage,
+  describeError,
   getHttpStatusCode,
+  isRateLimitError,
 } from '../core/errors.js';
 import { getDataDir } from '../core/paths.js';
 import {
   CountingGraphQL,
   UNCHECKED_OPEN_PRS,
+  UNCHECKED_PARENT,
+  COMPARE_FAILED,
   evaluateAll,
   fetchBranchPRs,
   fetchFork,
@@ -53,8 +59,12 @@ export interface ForkPruneOutput {
   forks: ForkVerdict[];
   prunable: number;
   kept: number;
-  /** SHA-256 of the sorted prunable fork names; pass it to `--apply --expect`. */
+  /** Fingerprint of the prunable forks and their branch tips; pass it to `--apply --expect`. */
   setDigest: string;
+  /** `keepForks` entries GitHub knows no repository by; `--apply` is refused while there are any. */
+  unresolvedKeepForks?: string[];
+  /** Repos local state refers to that GitHub knows no repository by (deleted, or not visible to this token). */
+  unresolvedReferences?: string[];
   /** The command that deletes exactly this set; dry run with at least one prunable fork only. */
   applyCommand?: string;
   /** GraphQL requests the scan made. */
@@ -87,40 +97,113 @@ export function referencedRepos(state: Readonly<AgentState>): Set<string> {
   return repos;
 }
 
-/** A fingerprint of the prunable set that ignores order: the XOR of each lowercase name's SHA-256, then hashed with the count. */
+/**
+ * A fingerprint of the prunable set that ignores order: the XOR of the
+ * SHA-256 of each fork's lowercase name and of each of its branches with its
+ * tip, then hashed with the count. A branch moved, added or removed after the
+ * dry run changes it (#2128). Every hashed string is distinct (branch entries
+ * carry NUL, which no fork or branch name can), so none cancels another.
+ */
 export function setDigest(verdicts: readonly ForkVerdict[]): string {
-  const names = verdicts.filter((v) => v.verdict === 'PRUNE').map((v) => v.repo.toLowerCase());
+  const pruned = verdicts.filter((v) => v.verdict === 'PRUNE');
+  const entries = pruned.flatMap((v) => {
+    const repo = v.repo.toLowerCase();
+    return [repo, ...v.safeBranches.map((branch) => `${repo}\0${branch.name}\0${branch.tipOid ?? ''}`)];
+  });
   const combined = Buffer.alloc(32);
-  for (const name of names) {
-    const hash = createHash('sha256').update(name).digest();
+  for (const entry of entries) {
+    const hash = createHash('sha256').update(entry).digest();
     for (const [i, byte] of hash.entries()) combined[i] ^= byte;
   }
-  return createHash('sha256').update(combined).update(String(names.length)).digest('hex');
+  return createHash('sha256').update(combined).update(String(pruned.length)).digest('hex');
+}
+
+const REPO_NAME = /^[\w.-]+\/[\w.-]+$/;
+
+/**
+ * Stored `owner/repo` names resolved to the name GitHub uses now, cached for
+ * one run (#2129). A REST read follows a rename or transfer, so a stored name
+ * still matches the fork's parent after the parent moved.
+ */
+export class RepoNames {
+  private readonly cache = new Map<string, string | null>();
+  constructor(private readonly octokit: Octokit) {}
+
+  /** The current lowercase name, or null when GitHub knows no such repository (404). Throws on any other failure. */
+  private async current(stored: string): Promise<string | null> {
+    const key = stored.toLowerCase();
+    const cached = this.cache.get(key);
+    if (cached !== undefined) return cached;
+    let resolved: string | null = null;
+    if (REPO_NAME.test(stored)) {
+      const [owner, repo] = stored.split('/', 2);
+      try {
+        const { data } = await this.octokit.repos.get({ owner, repo });
+        resolved = data.full_name.toLowerCase();
+      } catch (error) {
+        if (getHttpStatusCode(error) !== 404) throw error;
+      }
+    }
+    this.cache.set(key, resolved);
+    return resolved;
+  }
+
+  /** The lowercase stored names and their current names; `unresolved` holds the stored names GitHub does not know. */
+  async resolve(stored: Iterable<string>): Promise<{ names: Set<string>; unresolved: string[] }> {
+    const names = new Set<string>();
+    const unresolved: string[] = [];
+    for (const name of stored) {
+      names.add(name.toLowerCase());
+      const current = await this.current(name);
+      if (current === null) unresolved.push(name);
+      else names.add(current);
+    }
+    return { names, unresolved };
+  }
+}
+
+interface Context {
+  ctx: PruneContext;
+  unresolvedKeepForks: string[];
+  unresolvedReferences: string[];
 }
 
 async function contextFor(
   gql: CountingGraphQL,
+  names: RepoNames,
   login: string,
   forks: readonly ForkFacts[],
   state: Readonly<AgentState>,
-): Promise<PruneContext> {
+): Promise<Context> {
+  const keep = await names.resolve(state.config.keepForks ?? []);
+  const referenced = await names.resolve(referencedRepos(state));
   return {
-    login,
-    openPRHeadRepos: await fetchOpenPRHeadRepos(gql),
-    referencedRepos: referencedRepos(state),
-    keepForks: new Set((state.config.keepForks ?? []).map((repo) => repo.toLowerCase())),
-    branchPRs: await fetchBranchPRs(gql, forks, login),
+    ctx: {
+      login,
+      openPRHeadRepos: await fetchOpenPRHeadRepos(gql),
+      referencedRepos: referenced.names,
+      keepForks: keep.names,
+      branchPRs: await fetchBranchPRs(gql, forks, login),
+    },
+    unresolvedKeepForks: keep.unresolved,
+    unresolvedReferences: referenced.unresolved,
   };
 }
 
 /** The full scan, shared by the dry run and apply. */
 async function scan(
   gql: CountingGraphQL,
+  octokit: Octokit,
+  names: RepoNames,
   state: Readonly<AgentState>,
-): Promise<{ login: string; verdicts: ForkVerdict[] }> {
+): Promise<Omit<Context, 'ctx'> & { login: string; verdicts: ForkVerdict[] }> {
   const { login, forks } = await fetchForks(gql);
-  const ctx = await contextFor(gql, login, forks, state);
-  return { login, verdicts: await evaluateAll(gql, forks, ctx) };
+  const { ctx, ...unresolved } = await contextFor(gql, names, login, forks, state);
+  return { login, verdicts: await evaluateAll(gql, octokit.repos, forks, ctx), ...unresolved };
+}
+
+function unresolvedKeepForksMessage(names: readonly string[]): string {
+  return `keepForks names a repository GitHub does not know, or an entry that is not owner/repo (${names.join(', ')}), so the forks it protects cannot be matched`;
 }
 
 /** Throw when the token lacks `delete_repo`. A token with no `X-OAuth-Scopes` header (fine-grained) is checked at the delete. */
@@ -148,46 +231,93 @@ async function freshForkProblem(octokit: Octokit, repo: string, login: string): 
   return null;
 }
 
-/** Re-evaluate one fork from fresh reads; the reasons it must be kept, or [] when it is still prunable. */
+/** Re-evaluate one fork from fresh reads; the reasons it must be kept ([] when it is still prunable) and the branches judged. */
 async function recheck(
   gql: CountingGraphQL,
+  octokit: Octokit,
+  names: RepoNames,
   repo: string,
   login: string,
   state: Readonly<AgentState>,
-): Promise<string[]> {
+): Promise<{ reasons: string[]; tips?: Map<string, string | null> }> {
   const fork = await fetchFork(gql, repo);
-  if (!fork) return ['no longer exists'];
-  const [verdict] = await evaluateAll(gql, [fork], await contextFor(gql, login, [fork], state));
-  return verdict.reasons;
+  if (!fork) return { reasons: ['no longer exists'] };
+  const { ctx, unresolvedKeepForks } = await contextFor(gql, names, login, [fork], state);
+  if (unresolvedKeepForks.length > 0) return { reasons: [unresolvedKeepForksMessage(unresolvedKeepForks)] };
+  const [verdict] = await evaluateAll(gql, octokit.repos, [fork], ctx);
+  return { reasons: verdict.reasons, tips: tipsOf(fork) };
+}
+
+/** Every branch name with its tip. */
+function tipsOf(fork: ForkFacts): Map<string, string | null> {
+  return new Map(fork.branches.map((branch) => [branch.name, branch.tipOid]));
+}
+
+/** Whether the branches read now differ from `tips` (a push while the fork was checked), or cannot all be read. */
+async function haveBranchesChanged(
+  gql: CountingGraphQL,
+  repo: string,
+  tips: ReadonlyMap<string, string | null> | undefined,
+): Promise<boolean> {
+  const fork = await fetchFork(gql, repo);
+  if (!tips || !fork || !fork.hasAllBranches) return true;
+  const now = tipsOf(fork);
+  return now.size !== tips.size || [...now].some(([name, tip]) => !tips.has(name) || tips.get(name) !== tip);
+}
+
+/** The delete call itself failed, as opposed to a read before it. */
+class DeleteFailedError extends Error {
+  constructor(
+    readonly failure: unknown,
+    options?: ErrorOptions,
+  ) {
+    super(describeError(failure), options);
+    this.name = 'DeleteFailedError';
+  }
 }
 
 /** Re-check one fork and delete it, or say why not. Throws on a failed read or delete. */
 async function pruneOne(
   octokit: Octokit,
   gql: CountingGraphQL,
+  names: RepoNames,
   login: string,
   repo: string,
 ): Promise<{ isDeleted: true } | { reasons: string[] }> {
   // Checked again here, where the delete is, not only by the caller.
   assertAttended('delete forks');
-  const reasons = await recheck(gql, repo, login, getStateManager().getState());
+  const { reasons, tips } = await recheck(gql, octokit, names, repo, login, getStateManager().getState());
   if (reasons.length > 0) return { reasons };
   const problem = await freshForkProblem(octokit, repo, login);
   if (problem) return { reasons: [problem] };
+  // The compares take time: a branch pushed meanwhile was never judged.
+  if (await haveBranchesChanged(gql, repo, tips)) return { reasons: ['its branches changed while it was checked'] };
   const [owner, name] = repo.split('/', 2);
-  await octokit.repos.delete({ owner, repo: name });
+  try {
+    await octokit.repos.delete({ owner, repo: name });
+  } catch (error) {
+    throw new DeleteFailedError(error);
+  }
   return { isDeleted: true };
 }
 
+/**
+ * Why apply stopped. The scope hint only for a 403 on the delete call that is
+ * not a rate limit; any other failure is reported with GitHub's message (#2129).
+ */
 function stopReason(error: unknown, repo: string): string {
-  if (getHttpStatusCode(error) === 403) return missingScopeError().message;
-  return `stopped at ${repo}: ${errorMessage(error)}`;
+  const stopped = `stopped at ${repo}: ${describeError(error instanceof DeleteFailedError ? error.failure : error)}`;
+  if (!(error instanceof DeleteFailedError)) return stopped;
+  const { failure } = error;
+  if (getHttpStatusCode(failure) !== 403 || isRateLimitError(failure)) return stopped;
+  return `${stopped}. ${missingScopeError().message}`;
 }
 
 /** Delete `targets` one by one; any error stops the run and is returned with what was done so far. */
 async function applyDeletes(
   octokit: Octokit,
   gql: CountingGraphQL,
+  names: RepoNames,
   login: string,
   targets: readonly string[],
   onDeleted: ((repo: string) => void) | undefined,
@@ -197,7 +327,7 @@ async function applyDeletes(
   for (const repo of targets) {
     let outcome: Awaited<ReturnType<typeof pruneOne>>;
     try {
-      outcome = await pruneOne(octokit, gql, login, repo);
+      outcome = await pruneOne(octokit, gql, names, login, repo);
     } catch (error) {
       return { deleted, skipped, error: stopReason(error, repo) };
     }
@@ -259,7 +389,13 @@ export async function runForkPrune(options: ForkPruneOptions = {}): Promise<Fork
   const octokit = getOctokit(requireGitHubToken());
   if (options.apply) await assertDeleteScope(octokit);
   const gql = new CountingGraphQL(octokit.graphql);
-  const { login, verdicts } = await scan(gql, getStateManager().getState());
+  const names = new RepoNames(octokit);
+  const { login, verdicts, unresolvedKeepForks, unresolvedReferences } = await scan(
+    gql,
+    octokit,
+    names,
+    getStateManager().getState(),
+  );
   const digest = setDigest(verdicts);
   const targets = verdicts.filter((v) => v.verdict === 'PRUNE').map((v) => v.repo);
   const base = {
@@ -268,6 +404,8 @@ export async function runForkPrune(options: ForkPruneOptions = {}): Promise<Fork
     prunable: targets.length,
     kept: verdicts.length - targets.length,
     setDigest: digest,
+    ...(unresolvedKeepForks.length > 0 && { unresolvedKeepForks }),
+    ...(unresolvedReferences.length > 0 && { unresolvedReferences }),
   };
   if (!options.apply) {
     writeSummary(targets.length);
@@ -278,13 +416,19 @@ export async function runForkPrune(options: ForkPruneOptions = {}): Promise<Fork
       ...(targets.length > 0 && { applyCommand: `oss-autopilot fork-prune --apply --expect ${digest}` }),
     };
   }
+  if (unresolvedKeepForks.length > 0) {
+    throw new ValidationError(
+      `${unresolvedKeepForksMessage(unresolvedKeepForks)}; nothing was deleted. ` +
+        'Fix or remove those keepForks entries, then run the dry run again.',
+    );
+  }
   if (digest !== options.expect) {
     throw new ValidationError(
       `The prunable set changed since the dry run (${targets.length} fork(s) now); nothing was deleted. ` +
         'Run the dry run again and pass its new --expect value.',
     );
   }
-  const result = await applyDeletes(octokit, gql, login, targets, options.onDeleted);
+  const result = await applyDeletes(octokit, gql, names, login, targets, options.onDeleted);
   // The digest line must not keep announcing forks that are gone.
   writeSummary(targets.length - result.deleted.length);
   return { ...base, mode: 'apply', requests: gql.requests, ...result };
@@ -297,7 +441,31 @@ function printRow(fork: ForkVerdict): void {
     `${fork.verdict}  ${fork.repo}  parent: ${fork.parent ?? '(none)'}  branches: ${fork.branchCount}  ${prs}`,
   );
   if (own) console.log(`      your branches: ${own}`);
+  for (const branch of fork.safeBranches) {
+    console.log(`      safe: ${branch.name} @ ${branch.tipOid?.slice(0, 12) ?? '(unknown tip)'}: ${branch.why}`);
+  }
   for (const reason of fork.reasons) console.log(`      keep: ${reason}`);
+}
+
+/** The lines about names that did not resolve and checks that could not run. */
+function printWarnings(data: ForkPruneOutput): void {
+  if (data.unresolvedKeepForks) {
+    console.log(`${unresolvedKeepForksMessage(data.unresolvedKeepForks)}; --apply is refused until that is fixed`);
+  }
+  if (data.unresolvedReferences) {
+    console.log(`Local state refers to repositories GitHub does not know: ${data.unresolvedReferences.join(', ')}`);
+  }
+  const unchecked = data.forks.filter((fork) => fork.reasons.includes(UNCHECKED_OPEN_PRS)).length;
+  if (unchecked > 0) console.log(`${unchecked} fork(s) kept because their branches could not be checked for open PRs`);
+  // A failed compare is its own reason; a fork whose open-PR check failed was never compared at all.
+  const uncompared = data.forks.filter(
+    (fork) =>
+      (fork.reasons.includes(UNCHECKED_PARENT) && !fork.reasons.includes(UNCHECKED_OPEN_PRS)) ||
+      fork.reasons.some((reason) => reason.includes(COMPARE_FAILED)),
+  ).length;
+  if (uncompared > 0) {
+    console.log(`${uncompared} fork(s) kept because they could not be compared with the parent; run again later`);
+  }
 }
 
 /** Text mode: one row per fork, then the totals and what to run next. */
@@ -309,8 +477,7 @@ export function printForkPrune(data: ForkPruneOutput): void {
       'A branch whose pull request was closed without merging counts as finished: its commits then remain only in that pull request on the parent repository.',
     );
   }
-  const unchecked = data.forks.filter((fork) => fork.reasons.includes(UNCHECKED_OPEN_PRS)).length;
-  if (unchecked > 0) console.log(`${unchecked} fork(s) kept because their branches could not be checked for open PRs`);
+  printWarnings(data);
   if (data.applyCommand) console.log(`To delete exactly these: ${data.applyCommand}`);
   // Each delete was printed as it happened (onDeleted); this is the count.
   if (data.deleted) console.log(`${data.deleted.length} fork(s) deleted`);
