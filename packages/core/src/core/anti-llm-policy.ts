@@ -38,14 +38,12 @@
  */
 
 import {
-  ENTIRELY,
   NOT_ASKED,
-  bansIn,
   disclosureAsk,
   isTemplateDisclosure,
-  isWelcomingAI,
   isWelcomingAICode,
   pickOneNoAIBoxes,
+  refusalsIn,
   type AIDisclosureCategory,
   type AntiLLMCategory,
 } from './ai-policy-patterns.js';
@@ -64,7 +62,10 @@ export interface AntiLLMMatch {
 export interface AntiLLMScanResult {
   matched: boolean;
   matches: AntiLLMMatch[];
-  /** Bans in a text that also permits AI use: a person has to read which one holds. Never set beside `matches`. */
+  /**
+   * Refusals a person has to read in context: a ban in a text that also permits
+   * AI use, or a rule against only some AI work (#2225). Never set beside `matches`.
+   */
   cautions: AntiLLMMatch[];
 }
 
@@ -143,49 +144,22 @@ function matchCollector<Category extends string>(whole: string) {
   return { matches, add };
 }
 
-/** What a text says about AI beside its bans. */
-interface Stance {
-  isCodeWelcome: boolean;
-  isAIWelcome: boolean;
-  isDisclosureAsked: boolean;
-}
-
-function stanceOf(sentences: readonly Sentence[]): Stance {
-  return {
-    isCodeWelcome: sentences.some(({ text }) => isWelcomingAICode(text)),
-    isAIWelcome: sentences.some(({ text }) => isWelcomingAI(text)),
-    isDisclosureAsked: sentences.some(({ text }, at) => disclosureAsk(text, sentences[at - 1]?.text ?? '') !== null),
-  };
-}
-
-/**
- * How to read a ban in `sentence`. Beside a permission it is a caution, never
- * nothing: which one holds is for a person to read. Null for "PRs written
- * solely by AI will be closed" beside a disclosure rule, which is the reading.
- */
-function banReading(sentence: string, stance: Stance): 'ban' | 'caution' | null {
-  if (stance.isCodeWelcome) return 'caution';
-  if (!ENTIRELY.test(sentence)) return 'ban';
-  if (stance.isAIWelcome) return 'caution';
-  return stance.isDisclosureAsked ? null : 'ban';
-}
-
 export function scanForAntiLLMPolicy(text: string): AntiLLMScanResult {
   if (typeof text !== 'string') {
     throw new TypeError(`scanForAntiLLMPolicy: expected string, received ${typeof text}`);
   }
   const whole = policyText(text);
   const sentences = sentencesOf(whole);
-  const stance = stanceOf(sentences);
+  // Beside a permission every ban is a caution: which one holds is for a person to read.
+  const isCodeWelcome = sentences.some(({ text: sentence }) => isWelcomingAICode(sentence));
   const alternatives = pickOneNoAIBoxes(whole);
   const bans = matchCollector<AntiLLMCategory>(whole);
   const cautions = matchCollector<AntiLLMCategory>(whole);
 
   for (const { text: sentence, at } of sentences) {
-    const reading = alternatives.has(sentence) ? null : banReading(sentence, stance);
-    if (reading === null) continue;
-    const { add } = reading === 'ban' ? bans : cautions;
-    for (const { category, index, length } of bansIn(sentence)) {
+    if (alternatives.has(sentence)) continue;
+    for (const { category, index, length, isPartial } of refusalsIn(sentence)) {
+      const { add } = isCodeWelcome || isPartial ? cautions : bans;
       add(category, sentence.slice(index, index + length), at + index);
     }
   }
