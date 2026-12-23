@@ -1,5 +1,20 @@
 # Changelog
 
+## [5.13.5](https://github.com/costajohnt/oss-autopilot/compare/mcp-v5.13.4...mcp-v5.13.5) (2026-12-23)
+
+
+### Bug Fixes
+
+* **cli:** reject bad settings and arguments instead of storing or ignoring them ([#2212](https://github.com/costajohnt/oss-autopilot/issues/2212)) ([a7709a4](https://github.com/costajohnt/oss-autopilot/commit/a7709a4f30eb3d108199ce19516f245c9c3146ae))
+* **docs:** match the README, setup guide and help text to the code ([#2222](https://github.com/costajohnt/oss-autopilot/issues/2222)) ([3ac22a5](https://github.com/costajohnt/oss-autopilot/commit/3ac22a520d26c22e46d67de3ceb31572b1800ee9))
+* **fork-prune:** keep forks that hold work found nowhere else ([#2203](https://github.com/costajohnt/oss-autopilot/issues/2203)) ([76bb1e2](https://github.com/costajohnt/oss-autopilot/commit/76bb1e2d20960707974d92cbc89d4a40570cf1d4))
+* keep results and retry when commands write state at the same time ([#2220](https://github.com/costajohnt/oss-autopilot/issues/2220)) ([1f54754](https://github.com/costajohnt/oss-autopilot/commit/1f547548621c09acaf7db52020926fdcb63f1e10))
+* keep the state Gist ID out of doctor, and exclusions out of reach of unattended runs ([#2218](https://github.com/costajohnt/oss-autopilot/issues/2218)) ([553eb0f](https://github.com/costajohnt/oss-autopilot/commit/553eb0ffbce233a353bc4389d5eea2f1d8182865))
+* **pr-create:** run every gate on new PRs and show what is being approved ([#2210](https://github.com/costajohnt/oss-autopilot/issues/2210)) ([db2ad84](https://github.com/costajohnt/oss-autopilot/commit/db2ad84a9b2de9d37dc122f469e3fd90660bfcdf))
+* **state:** stop losing state when gist sync is unavailable, deleted or switched off ([#2207](https://github.com/costajohnt/oss-autopilot/issues/2207)) ([9b435af](https://github.com/costajohnt/oss-autopilot/commit/9b435af085ec161c8780c9290a1268164cc8f532))
+* **vet:** judge issues, repos and strategy from complete data ([#2209](https://github.com/costajohnt/oss-autopilot/issues/2209)) ([6c80b8a](https://github.com/costajohnt/oss-autopilot/commit/6c80b8a5100fbeeee90bff9fb43ff185da73627f))
+* **workflows:** make agent steps and MCP output safe and truthful ([#2213](https://github.com/costajohnt/oss-autopilot/issues/2213)) ([10f4dfb](https://github.com/costajohnt/oss-autopilot/commit/10f4dfbedf588a766336e08f9c0ee02e73d0009c))
+
 ## [5.13.4](https://github.com/costajohnt/oss-autopilot/compare/mcp-v5.13.3...mcp-v5.13.4) (2026-12-14)
 
 
