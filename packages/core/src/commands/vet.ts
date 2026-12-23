@@ -163,7 +163,7 @@ function verificationFields(
 const BANNED_REASON = 'repo policy: the project does not accept AI-assisted contributions';
 const HUMAN_ATTESTATION_REASON =
   'repo policy: contributors must personally test, review or explain their change (human in the loop); take it only if you will do that yourself';
-/** What to do about a phrase scout's keyword scan matched (#2131), or a ban beside a permission. */
+/** What to do about a phrase scout's keyword scan matched (#2131), a ban beside a permission, or a rule against only some AI work (#2225). */
 const cautionReason = (repo: string): string =>
   `repo policy: the docs have a phrase that may restrict AI-assisted work; read it in context, then record the policy with \`oss-autopilot policy set --repo ${repo} --ai-policy <value>\``;
 /** Linked docs are cut to this many characters before the parsers read them. */
