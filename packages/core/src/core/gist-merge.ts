@@ -129,10 +129,10 @@ function plain(state: AgentState): Fields {
 
 /** The three-way merge. The digest and the seen-set are not merged here: the caller takes the newest. */
 export function mergeStates(base: AgentState, ours: AgentState, theirs: AgentState): MergedStates {
-  const known = new Map(base.workClaims.map((claim) => [idOf(claim), claim]));
+  const known = new Set(base.workClaims.map((claim) => idOf(claim)));
   // As `work claim` would have been: refused when another session was there first. A claim ours has
   // seen does not count, since a takeover replaced it on purpose.
-  const unseen = theirs.workClaims.filter((claim) => !isDeepStrictEqual(claim, known.get(idOf(claim))));
+  const unseen = theirs.workClaims.filter((claim) => !known.has(idOf(claim)));
   const refusedClaims = ours.workClaims.filter(
     (claim) => !known.has(idOf(claim)) && heldByOtherSession(unseen, claim.url, claim.session, Date.now()),
   );

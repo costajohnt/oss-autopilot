@@ -137,14 +137,14 @@ describe('mergeStates', () => {
     expect(localRepoScanPaths).toEqual(['/a', '/A']);
   });
 
-  it('a claim taken over here does not go down with the one it replaced', () => {
+  it.each([
+    ['unchanged', {}],
+    ['finished meanwhile', { status: 'finished' as const, finishedAt: LATER }],
+  ])('a claim taken over here does not go down with the one it replaced, %s', (_, change) => {
     const base = stateWith({}, { workClaims: [claim('b', 1)] });
     const ours = stateWith({}, { workClaims: [claim('a', 1)] });
-    const { state, refusedClaims } = mergeStates(
-      base,
-      ours,
-      stateWith({ minStars: 7 }, { workClaims: base.workClaims }),
-    );
+    const theirs = stateWith({ minStars: 7 }, { workClaims: [{ ...claim('b', 1), ...change }] });
+    const { state, refusedClaims } = mergeStates(base, ours, theirs);
     expect(state.workClaims.map(({ session }) => session)).toEqual(['a']);
     expect(refusedClaims).toEqual([]);
   });
