@@ -24,8 +24,8 @@ function makeStore(remote: unknown) {
     cachedFiles: new Map<string, string>([['state.json', JSON.stringify(remote)]]),
     lastRefreshError: null as Error | null,
     getGistId: () => 'g1',
-    setState(json: string) {
-      staged = json;
+    stageState(state: unknown) {
+      staged = JSON.stringify(state);
     },
     async push(): Promise<boolean> {
       if (conflicts > 0) {

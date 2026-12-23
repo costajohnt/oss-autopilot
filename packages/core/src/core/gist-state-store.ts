@@ -59,6 +59,7 @@
 import * as fs from 'node:fs';
 import { AgentState } from './types.js';
 import { AgentStateSchema, NEWER_WRITER_HINT, unknownStateKeys } from './state-schema.js';
+import { CACHES_FILE_NAME, isSameState, serializeWithoutCaches, updatedCaches, withCaches } from './gist-caches.js';
 import { serializeState } from './state-prune.js';
 import {
   assertNotNewerVersion,
@@ -380,6 +381,8 @@ export class GistStateStore {
   private lastRead: GistResponseData | null = null;
   /** A write whose outcome is not known: finding it in the Gist later is no conflict. */
   private unconfirmed: SentState | null = null;
+  /** The state whose caches were staged last, to merge with what the Gist holds when they are sent (#1957). */
+  private cachesFrom: AgentState | null = null;
   private octokit: OctokitLike;
   private lastRefreshAt = 0;
   private static readonly REFRESH_THROTTLE_MS = 30_000;
@@ -622,7 +625,7 @@ export class GistStateStore {
 
   /** Push merged state; on failure leave it in the cache, which then still holds this machine's exclusions. */
   private async didPushState(state: AgentState): Promise<boolean> {
-    this.setState(serializeState(state));
+    this.stageState(state);
     try {
       if (await queueGistPush(() => this.push())) return true;
     } catch (err) {
@@ -765,6 +768,52 @@ export class GistStateStore {
   }
 
   /**
+   * Stage `state` for the next `push()`: the caches only when they changed,
+   * and with `canSkip` the rest only when it differs from the Gist as last
+   * read or written. See {@link StateManager.checkpointNow} for `canSkip`.
+   */
+  stageState(state: AgentState, options: { canSkip?: boolean } = {}): void {
+    const stateJson = serializeWithoutCaches(state);
+    if (options.canSkip !== true || !this.isInGist(stateJson)) this.setState(stateJson);
+    const caches = updatedCaches(state, this.cachedFiles.get(CACHES_FILE_NAME));
+    if (caches === null) return;
+    this.cachesFrom = state;
+    this.setDocument(CACHES_FILE_NAME, caches);
+  }
+
+  /** Bring the staged caches up to date with `remote`, the file just read: another machine may have a newer digest. */
+  private mergeStagedCaches(remote: string | undefined): void {
+    if (this.cachesFrom === null || !this.dirtyFiles.has(CACHES_FILE_NAME)) return;
+    const merged = updatedCaches(this.cachesFrom, remote) ?? remote;
+    if (merged !== undefined) this.cachedFiles.set(CACHES_FILE_NAME, merged);
+  }
+
+  /**
+   * Read `caches.json` before a push that leaves `state.json` out. Only its
+   * own baseline moves: with that of `state.json` too, the next push would
+   * not notice what another machine changed there.
+   */
+  private async refreshCachesBaseline(gistId: string): Promise<void> {
+    let remote: string | undefined;
+    try {
+      const { data } = await this.octokit.gists.get({ gist_id: gistId });
+      const contents = await this.readFiles(data);
+      remote = contents.get(CACHES_FILE_NAME);
+    } catch (err) {
+      throw this.explainReadFailure(err);
+    }
+    if (remote !== undefined) this.baselineFiles.set(CACHES_FILE_NAME, remote);
+    this.mergeStagedCaches(remote);
+  }
+
+  /** Whether the Gist holds `stateJson` already, with no earlier change still to send. */
+  private isInGist(stateJson: string): boolean {
+    const baseline = this.baselineFiles.get(STATE_FILE_NAME);
+    if (this.gistId === null || this.unconfirmed !== null || this.dirtyFiles.has(STATE_FILE_NAME)) return false;
+    return baseline !== undefined && isSameState(stateJson, baseline);
+  }
+
+  /**
    * Push all dirty files to the backing Gist.
    *
    * Behavior:
@@ -882,10 +931,13 @@ export class GistStateStore {
         // No conflict — re-apply our staged dirty contents on top of the
         // refreshed remote so the write carries our edits.
         reapplyStaged();
+        this.mergeStagedCaches(this.baselineFiles.get(CACHES_FILE_NAME));
       }
       // This change is not sent yet, so whatever comes of it, it has to be made again.
       if (earlier !== null && this.lastRead !== null) await this.assertNothingReplaced(this.lastRead, earlier, false);
       if (isConflict) throw new GistConcurrencyError(preReadEtag, remoteEtag);
+    } else if (this.dirtyFiles.has(CACHES_FILE_NAME)) {
+      await this.refreshCachesBaseline(this.gistId);
     }
 
     // ── Write (unconditional) ─────────────────────────────────────────
@@ -919,8 +971,8 @@ export class GistStateStore {
     this.baselineFiles = new Map(this.cachedFiles);
     if (sent) await this.assertNothingReplaced(outcome.data, sent);
 
-    const raw = this.cachedFiles.get(STATE_FILE_NAME);
-    if (raw) {
+    // Without state.json in the push, the copy the last save wrote is newer than the one here.
+    if (sent) {
       try {
         const state = this.parseStateFromCache();
         this.writeLocalStateCache(state);
@@ -1206,7 +1258,7 @@ export class GistStateStore {
             MODULE,
             `Gist file ${filename} is ${bytes} bytes, near or past the 1 MB the Gist API returns inline. ` +
               'Reads fall back to raw_url, which works up to 10 MB; to stay well under that, trim large ' +
-              'state fields (repoScores and searchSeen are usually the biggest).',
+              'state fields (mergedPRs and repoScores are usually the biggest).',
           );
         }
       }
@@ -1353,7 +1405,7 @@ export class GistStateStore {
       if (newer.length > 0) warn(MODULE, `Gist state (fields: ${newer.join(', ')}) ${NEWER_WRITER_HINT}`);
       const state = AgentStateSchema.parse(obj);
       warnMalformedWorkClaims(obj, state, 'Gist state');
-      return state;
+      return withCaches(state, this.cachedFiles.get(CACHES_FILE_NAME));
     } catch (err) {
       if (err instanceof NewerStateVersionError) throw err;
       const rejectedPath = preserveRejectedGistContent(raw, this.gistId ?? 'unknown');
@@ -1463,7 +1515,7 @@ export class GistStateStore {
    */
   private async createGist(): Promise<{ id: string; state: AgentState; created: boolean }> {
     const freshState = createGistModeState();
-    const stateContent = serializeState(freshState);
+    const stateContent = serializeWithoutCaches(freshState);
 
     let data: GistResponseData;
     try {
@@ -1502,7 +1554,8 @@ export class GistStateStore {
   private async createGistFromState(
     seedState: AgentState,
   ): Promise<{ id: string; state: AgentState; created: boolean }> {
-    const stateContent = serializeState(seedState);
+    const stateContent = serializeWithoutCaches(seedState);
+    const caches = updatedCaches(seedState, undefined);
 
     let data: GistResponseData;
     try {
@@ -1511,6 +1564,7 @@ export class GistStateStore {
         public: false,
         files: {
           [STATE_FILE_NAME]: { content: stateContent },
+          ...(caches !== null && { [CACHES_FILE_NAME]: { content: caches } }),
         },
       }));
     } catch (err) {
