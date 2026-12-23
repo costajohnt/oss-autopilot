@@ -766,6 +766,8 @@ export class StateManager {
       const merge = mergeStates(parseGistState(this.syncedState), this.state, theirs);
       const withTheirs = withCaches(inGistMode(merge.state), store.cachedFiles.get(CACHES_FILE_NAME));
       this.state = withNewestCaches(withNewestCaches(withTheirs, theirs), this.state);
+      // Not the stamp of either copy it is made from: files with one stamp count as one copy.
+      this.state.lastRunAt = stampAfter(this.state.lastRunAt);
       this.syncedState = theirsJson;
       refused = merge.refusedClaims;
     } catch (err) {

@@ -137,15 +137,41 @@ describe('mergeStates', () => {
     expect(localRepoScanPaths).toEqual(['/a', '/A']);
   });
 
-  it('merges a repo score by field, computes it again, and keeps a fresh one the other side pruned', () => {
+  it('a claim taken over here does not go down with the one it replaced', () => {
+    const base = stateWith({}, { workClaims: [claim('b', 1)] });
+    const ours = stateWith({}, { workClaims: [claim('a', 1)] });
+    const { state, refusedClaims } = mergeStates(base, ours, stateWith({ minStars: 7 }, { workClaims: base.workClaims }));
+    expect(state.workClaims.map(({ session }) => session)).toEqual(['a']);
+    expect(refusedClaims).toEqual([]);
+  });
+
+  describe('repo scores', () => {
     const score = (repo: string, fields: Partial<RepoScore>) => ({ [repo]: makeRepoScore({ repo, ...fields }) });
-    const base = stateWith({}, { repoScores: { ...score('o/both', {}), ...score('o/pruned', {}) } });
-    const ours = { ...score('o/both', { mergedPRCount: 3, score: 9 }), ...score('o/pruned', { mergedPRCount: 1 }) };
-    const theirs = score('o/both', { closedWithoutMergeCount: 4, score: 1 });
-    const { repoScores } = merge(base, stateWith({}, { repoScores: ours }), stateWith({}, { repoScores: theirs }));
-    expect(repoScores['o/both']).toMatchObject({ mergedPRCount: 3, closedWithoutMergeCount: 4 });
-    expect(repoScores['o/both'].score).toBe(calculateScore(repoScores['o/both']));
-    expect(repoScores['o/pruned'].mergedPRCount).toBe(1);
+    const mergeScores = (...sides: Array<Record<string, RepoScore>>) => {
+      const [base, ours, theirs] = sides.map((repoScores) => stateWith({}, { repoScores }));
+      return merge(base, ours, theirs).repoScores;
+    };
+
+    it('are merged by field and computed again', () => {
+      const merged = mergeScores(
+        score('o/r', {}),
+        score('o/r', { mergedPRCount: 3, score: 9 }),
+        score('o/r', { closedWithoutMergeCount: 4, score: 1 }),
+      )['o/r'];
+      expect(merged).toMatchObject({ mergedPRCount: 3, closedWithoutMergeCount: 4 });
+      expect(merged.score).toBe(calculateScore(merged));
+    });
+
+    it('come back when pruned for their age, and not when removed', () => {
+      const old = { lastEvaluatedAt: '2026-01-01T00:00:00.000Z', mergedPRCount: 0, closedWithoutMergeCount: 0 };
+      const fresh = { lastEvaluatedAt: new Date().toISOString(), mergedPRCount: 2 };
+      const merged = mergeScores(
+        { ...score('o/pruned', old), ...score('o/evicted', { mergedPRCount: 1 }) },
+        { ...score('o/pruned', fresh), ...score('o/evicted', fresh) },
+        {},
+      );
+      expect(Object.keys(merged)).toEqual(['o/pruned']);
+    });
   });
 
   it('keeps a field only a newer release knows', () => {
@@ -306,6 +332,8 @@ describe('a checkpoint that meets a change of another machine', () => {
     t.gists.beforeNextGet = write;
     await expect(server.checkpoint()).rejects.toBeInstanceOf(GistConcurrencyError);
     expect(server.isChangeKept()).toBe(true);
+    // Files with one stamp count as one copy, and then the offline change would be lost.
+    expect(t.a.readState('state-unsynced.json').lastRunAt).not.toBe(t.a.readState('state-cache.json').lastRunAt);
     t.gists.beforeNextGet = null;
     expect(await server.checkpoint()).toBe(true);
     expect(stored().config).toMatchObject({ minStars: 7, maxActivePRs: writes });

@@ -6,8 +6,8 @@
  * - Changed on one side: that side.
  * - Removed on either side since `base`: removed, also when the other side
  *   changed it. An old copy on one machine does not bring back what the user
- *   removed on another. Repo scores are the exception: nobody removes one,
- *   they are pruned when they get old, so a fresh one stays.
+ *   removed on another. A repo score that was only pruned for its age is no
+ *   removal: a fresh one stays.
  * - Changed on both sides: the later change, going by its own time stamp, or
  *   by when the two states were saved.
  */
@@ -15,6 +15,7 @@
 import { isDeepStrictEqual } from 'node:util';
 import { calculateScore } from './repo-score-manager.js';
 import { migrateState } from './state-persistence.js';
+import { pruneStateForPersist } from './state-prune.js';
 import { AgentStateSchema } from './state-schema.js';
 import type { AgentState, WorkClaim } from './types.js';
 import { heldByOtherSession } from './work-claims.js';
@@ -68,8 +69,13 @@ function byId(list: unknown[]): Fields {
   return Object.fromEntries(list.map((entry) => [idOf(entry), entry]));
 }
 
-/** The merge of a root field, for states of which ours was saved last or not. */
-function rootMerge(isOursLater: boolean): (key: string) => Merge {
+/**
+ * The merge of a root field.
+ *
+ * @param isOursLater - our state was saved after theirs
+ * @param prunable - repos whose score in the base either side may have pruned for its age
+ */
+function rootMerge(isOursLater: boolean, prunable: ReadonlySet<string>): (key: string) => Merge {
   const pick: Merge = (base, ours, theirs) => {
     if (isDeepStrictEqual(ours, base)) return theirs;
     if (isDeepStrictEqual(theirs, base)) return ours;
@@ -84,17 +90,17 @@ function rootMerge(isOursLater: boolean): (key: string) => Merge {
     return mergeFields(isFields(base) ? base : {}, ours, theirs, () => pick);
   };
 
-  const mergeScore: Merge = (base, ours, theirs) => {
-    const isPruned = base !== undefined && (ours === undefined) !== (theirs === undefined);
-    const left = ours ?? theirs;
-    if (isPruned) return isDeepStrictEqual(left, base) ? undefined : left;
-    return mergeEntry(base, ours, theirs);
+  /** A score one side pruned is new again when the other side changed it. */
+  const mergeScore = (repo: string): Merge => {
+    if (!prunable.has(repo)) return mergeEntry;
+    return (base, ours, theirs) =>
+      mergeEntry(ours === undefined || theirs === undefined ? undefined : base, ours, theirs);
   };
 
   /** Merge a list or a map entry by entry, and anything else as one value. */
   const mergeCollection = (name: string): Merge => {
     const entryMerge = FIELDWISE.has(name) ? mergeEntry : pick;
-    const mergeOf = () => (name === 'repoScores' ? mergeScore : entryMerge);
+    const mergeOf = (key: string) => (name === 'repoScores' ? mergeScore(key) : entryMerge);
     return (base, ours, theirs) => {
       // Before any list is taken apart: one that only one side changed stays exactly as it is.
       if (isDeepStrictEqual(ours, base) || isDeepStrictEqual(theirs, base)) return pick(base, ours, theirs);
@@ -123,15 +129,19 @@ function plain(state: AgentState): Fields {
 
 /** The three-way merge. The digest and the seen-set are not merged here: the caller takes the newest. */
 export function mergeStates(base: AgentState, ours: AgentState, theirs: AgentState): MergedStates {
-  const known = new Set(base.workClaims.map((claim) => idOf(claim)));
-  // As `work claim` would have been: refused when another session was there first.
+  const known = new Map(base.workClaims.map((claim) => [idOf(claim), claim]));
+  // As `work claim` would have been: refused when another session was there first. A claim ours has
+  // seen does not count, since a takeover replaced it on purpose.
+  const unseen = theirs.workClaims.filter((claim) => !isDeepStrictEqual(claim, known.get(idOf(claim))));
   const refusedClaims = ours.workClaims.filter(
-    (claim) => !known.has(idOf(claim)) && heldByOtherSession(theirs.workClaims, claim.url, claim.session, Date.now()),
+    (claim) => !known.has(idOf(claim)) && heldByOtherSession(unseen, claim.url, claim.session, Date.now()),
   );
   const accepted = { ...ours, workClaims: ours.workClaims.filter((claim) => !refusedClaims.includes(claim)) };
 
   const isOursLater = Date.parse(ours.lastRunAt) >= Date.parse(theirs.lastRunAt);
-  const merged = mergeFields(plain(base), plain(accepted), plain(theirs), rootMerge(isOursLater));
+  const kept = pruneStateForPersist(base).repoScores;
+  const prunable = new Set(Object.keys(base.repoScores).filter((repo) => !(repo in kept)));
+  const merged = mergeFields(plain(base), plain(accepted), plain(theirs), rootMerge(isOursLater, prunable));
   const state = AgentStateSchema.parse(merged) as AgentState;
   // Newest first: the ledgers' watermark is their first row.
   state.mergedPRs?.sort((a, b) => b.mergedAt.localeCompare(a.mergedAt));
