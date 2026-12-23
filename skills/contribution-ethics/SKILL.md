@@ -2,6 +2,7 @@
 name: Contribution Ethics
 description: This skill should be used when writing commits, PRs, or comments that will be visible to OSS maintainers — it covers the no-AI-attribution rule, AI-tell avoidance in writing, and the situations where a human contributor should respond instead of the AI tool. Sibling to oss-contribution and pr-etiquette.
 version: 1.0.0
+user-invocable: false
 ---
 
 # Contribution Ethics

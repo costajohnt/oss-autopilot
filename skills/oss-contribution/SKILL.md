@@ -2,6 +2,7 @@
 name: OSS Contribution Best Practices
 description: This skill should be used when the user is working on open source contributions, responding to maintainer feedback, writing PR descriptions, working on issues, following up on dormant PRs, or needs guidance on open source etiquette and best practices.
 version: 2.0.0
+user-invocable: false
 ---
 
 # Open Source Contribution Best Practices
