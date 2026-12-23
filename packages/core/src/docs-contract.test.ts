@@ -266,16 +266,13 @@ function documentedCommands(): { topLevel: Set<string>; subcommands: Map<string,
 }
 
 describe('ARCHITECTURE.md subcommand table ↔ cli-registry parity (#2002)', () => {
-  // Deprecated commands may stay out of the table until they are removed.
-  const DEPRECATED = new Set(['orphan-files', 'detect-formatters']);
-
   const program = new Command();
   for (const def of commands) def.register(program);
   const registered = new Map((program.commands as readonly Command[]).map((c) => [c.name(), c]));
 
   it('the table lists every registered top-level command and no unregistered one', () => {
     const { topLevel } = documentedCommands();
-    const missing = [...registered.keys()].filter((n) => !topLevel.has(n) && !DEPRECATED.has(n));
+    const missing = [...registered.keys()].filter((n) => !topLevel.has(n));
     const stale = [...topLevel].filter((n) => !registered.has(n));
     expect(missing, `ARCHITECTURE.md subcommand table is missing rows for: ${missing.join(', ')}`).toEqual([]);
     expect(stale, `ARCHITECTURE.md subcommand table names unregistered commands: ${stale.join(', ')}`).toEqual([]);

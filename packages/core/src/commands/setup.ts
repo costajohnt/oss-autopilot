@@ -155,13 +155,10 @@ const VALUE_CHECKS: Readonly<Record<string, (value: string, key: string) => unkn
   dormantDays: parsePositiveInt,
   approachingDays: parsePositiveInt,
   maxIssueAgeDays: parsePositiveInt,
-  healthCheckFreshnessMinutes: parsePositiveInt,
   reviewMaxPasses: parsePositiveInt,
   persistence: parsePersistence,
   complexIssues: parseComplexIssues,
   autoExtractLearnings: parseBoolean,
-  autoFormatBeforePush: parseBoolean,
-  trustOwnRepoWrites: parseBoolean,
   includeDocIssues: parseBoolean,
   squashByDefault: parseSquashByDefault,
   minRepoScoreThreshold: parseRepoScoreThreshold,
@@ -455,11 +452,6 @@ function isMachineLocalOnly(settings: string[]): boolean {
   return settings.every((setting) => MACHINE_LOCAL_KEYS.has(setting.split('=', 1)[0]));
 }
 
-/** Warning for the config keys retired in #1948: still accepted and stored, never read. */
-function retiredKeyWarning(key: string): string {
-  return `${key} is retired and not read by oss-autopilot; it is kept for compatibility`;
-}
-
 /**
  * Interactive setup wizard or direct setting application.
  *
@@ -585,14 +577,6 @@ export async function runSetup(options: SetupOptions): Promise<SetupOutput> {
             results[key] = String(enabled);
             break;
           }
-          case 'autoFormatBeforePush':
-          case 'trustOwnRepoWrites': {
-            const enabled = parseBoolean(value, key);
-            stateManager.updateConfig({ [key]: enabled });
-            results[key] = String(enabled);
-            warnings.push(retiredKeyWarning(key));
-            break;
-          }
           case 'avoidRepos': {
             // Same owner/repo validation as aiPolicyBlocklist: skip (and warn
             // about) malformed entries instead of failing the whole set.
@@ -680,13 +664,6 @@ export async function runSetup(options: SetupOptions): Promise<SetupOutput> {
             const mode = parseComplexIssues(value);
             stateManager.updateConfig({ complexIssues: mode });
             results[key] = mode;
-            break;
-          }
-          case 'healthCheckFreshnessMinutes': {
-            const minutes = parsePositiveInt(value, 'healthCheckFreshnessMinutes');
-            stateManager.updateConfig({ healthCheckFreshnessMinutes: minutes });
-            results[key] = String(minutes);
-            warnings.push(retiredKeyWarning(key));
             break;
           }
           case 'reviewMaxPasses': {

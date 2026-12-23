@@ -390,8 +390,8 @@ describe('runSetup', () => {
   });
 
   // Regression: every key the registry advertises as `settableVia: 'setup'` must
-  // have a switch handler in runSetup. Three keys (skipBroadWhenSufficientResults,
-  // healthCheckFreshnessMinutes, reviewMaxPasses) shipped advertised-but-unhandled,
+  // have a switch handler in runSetup. Two keys (skipBroadWhenSufficientResults,
+  // reviewMaxPasses) shipped advertised-but-unhandled,
   // so `setup --set <key>=…` hit the `default` branch and threw the self-referential
   // "Unknown setting … Did you mean <same key>?" error. Probe with '1' (a valid
   // value for the numeric keys, harmless for the rest): a handled key never yields
@@ -436,15 +436,6 @@ describe('runSetup', () => {
   it.each(['anchor', 'WARM', '', 'true'])('should reject complexIssues=%j', async (value) => {
     await expect(runSetup({ set: [`complexIssues=${value}`] })).rejects.toThrow(/Must be "off" or "warm"/);
     expect(mockUpdateConfig).not.toHaveBeenCalled();
-  });
-
-  it('should handle healthCheckFreshnessMinutes setting', async () => {
-    await runSetup({ set: ['healthCheckFreshnessMinutes=45'] });
-    expect(mockUpdateConfig).toHaveBeenCalledWith({ healthCheckFreshnessMinutes: 45 });
-  });
-
-  it('should reject a non-positive healthCheckFreshnessMinutes', async () => {
-    await expect(runSetup({ set: ['healthCheckFreshnessMinutes=0'] })).rejects.toThrow(/positive integer/);
   });
 
   it('should handle reviewMaxPasses setting', async () => {
@@ -591,36 +582,6 @@ describe('runSetup', () => {
     await expect(runSetup({ set: ['autoExtractLearnings=maybe'] })).rejects.toThrow(/Must be "true" or "false"/);
   });
 
-  it('should set autoFormatBeforePush to true', async () => {
-    const result = (await runSetup({ set: ['autoFormatBeforePush=true'] })) as SetupSetOutput;
-
-    expect(mockUpdateConfig).toHaveBeenCalledWith({ autoFormatBeforePush: true });
-    expect(result.settings).toMatchObject({ autoFormatBeforePush: 'true' });
-  });
-
-  it.each(['autoFormatBeforePush=true', 'trustOwnRepoWrites=true', 'healthCheckFreshnessMinutes=45'])(
-    'stores the retired %s and warns that nothing reads it (#1948)',
-    async (pair) => {
-      const [key] = pair.split('=', 1);
-      const result = (await runSetup({ set: [pair] })) as SetupSetOutput;
-      expect(mockUpdateConfig).toHaveBeenCalledTimes(1);
-      expect(result.warnings).toContain(
-        `${key} is retired and not read by oss-autopilot; it is kept for compatibility`,
-      );
-    },
-  );
-
-  it('should set autoFormatBeforePush to false', async () => {
-    const result = (await runSetup({ set: ['autoFormatBeforePush=false'] })) as SetupSetOutput;
-
-    expect(mockUpdateConfig).toHaveBeenCalledWith({ autoFormatBeforePush: false });
-    expect(result.settings).toMatchObject({ autoFormatBeforePush: 'false' });
-  });
-
-  it('should reject non-boolean autoFormatBeforePush values', async () => {
-    await expect(runSetup({ set: ['autoFormatBeforePush=yes'] })).rejects.toThrow(/must be "true" or "false"/i);
-  });
-
   it('should reject complete with any value but true', async () => {
     await expect(runSetup({ set: ['complete=false'] })).rejects.toThrow(/complete was not changed/);
     expect(mockMarkSetupComplete).not.toHaveBeenCalled();
@@ -642,7 +603,6 @@ describe('runSetup', () => {
       'squashByDefault=',
       'includeDocIssues=yes',
       'includeDocIssues=TRUE',
-      'trustOwnRepoWrites=1',
       'minRepoScoreThreshold=50',
       'minRepoScoreThreshold=11',
       'minRepoScoreThreshold=',
@@ -663,7 +623,6 @@ describe('runSetup', () => {
       'minStars=x',
       'skipBroadWhenSufficientResults=x',
       'maxIssueAgeDays=0',
-      'healthCheckFreshnessMinutes=0',
       'reviewMaxPasses=0',
       'persistence=cloud',
       'complexIssues=anchor',
