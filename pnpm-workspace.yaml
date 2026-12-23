@@ -16,10 +16,11 @@ overrides:
   # non-vulnerable version for the advisory family, currently the
   # 2026-12 batch (csrf() text/ping, validator('form') multipart, mount()
   # path forwarding, RegExpRouter wildcard middleware, css helper) affecting
-  # < 4.13.16 (previously < 4.13.11, and < 4.13.5 in #1587). Kept on the 4.x
+  # < 4.13.16, then GHSA-fchq-xxfc-3c5m affecting < 4.13.26 (previously
+  # < 4.13.11, and < 4.13.5 in #1587). Kept on the 4.x
   # line the MCP SDK asks for: hono 5 is out, and an open-ended floor would
   # move to it the next time this entry is re-resolved.
-  hono: '^4.13.16'
+  hono: '^4.13.26'
   # Moved from the dead package.json `pnpm.overrides` block (ignored by
   # pnpm v10, see note above).
   # Dev-only, transitive via minimatch. ReDoS advisories patched in 5.0.12.
@@ -62,6 +63,10 @@ overrides:
   # on its own. Drop this once vite-prerender-plugin moves to a
   # node-html-parser that takes css-select 7.
   css-what: '^8.1.0'
+  # Dev-only, same chain: css-select 5 asks for domutils ^3. Advisories
+  # GHSA-42h4-gpjh-8xhf and GHSA-67qx-9g9r-35qr (high) and four moderate ones
+  # affect domutils <=4.0.2, with no patched 3.x. Drop it with css-what.
+  domutils: '^4.1.0'
   # Dev-only, transitive via @modelcontextprotocol/client, which only the
   # MCP server tests import (asks for ^7.0.5; the lockfile held 7.0.6).
   # Windows command and argument injection advisories
