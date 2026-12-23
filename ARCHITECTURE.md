@@ -333,6 +333,10 @@ Shelving, overrides, and dismissing state lives inside `config: AgentConfig`:
 - `config.dismissedIssues: Record<string, string>` — Issue URLs (and, since #1861 / #1857, PR URLs for merged-PR notes and review follow-ups) mapped to dismiss timestamps
 - `config.dismissedPRHeads: Record<string, string>` — PR URLs mapped to the head SHA recorded by `dismiss <pr-url> --head <sha>` (#1857); a review follow-up with a recorded head stays hidden until the head changes or a qualifying comment lands after the stamp. Cleared by `undismiss` or a dismiss without `--head`
 
+### Per-Machine Caches (`~/.oss-autopilot/local-caches.json`)
+
+With Gist sync, `lastDigest`, `lastDigestAt` and `searchSeen` stay on the machine that made them (#1957): `serializeSyncedState` leaves them out of the Gist, and `withLocalCaches` puts them back when the state is loaded. A machine that has none derives them on its next `daily` or `search`. A digest that an older release still writes to the Gist is used when it is the newest. A `checkpoint` after which only these changed sends nothing.
+
 ### Per-Machine Settings (`~/.oss-autopilot/local-config.json`)
 
 With Gist sync, `state.json` is one document shared by every machine, so a filesystem path stored in it is replaced by whichever machine wrote last. Three values are per-machine and live in `local-config.json`, which no sync path reads or writes (#1950):
@@ -344,7 +348,7 @@ The synced keys (`config.issueListPath`, `config.skippedIssuesPath`, `localRepoC
 
 - No local value: the synced value is used as before. If it is an absolute path to a regular file on this machine it is copied into the local file (it was most likely set here); if it does not exist it is not adopted, and the command behaves as it always has for a configured path that is missing.
 - A local value, including an explicit clear, always wins over the synced one.
-- New clients never write the two synced path keys and leave existing values in place. Any `local-repos` run that stores a scan (`--scan`, or a run with no current local cache, without `--paths`) removes the synced `localRepoCache`, a regenerable cache that only adds to the Gist's size.
+- New clients never write the two synced path keys and leave existing values in place. Any `local-repos` run that stores a scan (`--scan`, or a run with no current local cache, without `--paths`) removes the synced `localRepoCache`, a regenerable cache that only adds to the Gist's size. So does any push to the Gist (#1957).
 
 Until every machine runs a release with this change, an older client can still overwrite the synced keys; a machine that already holds local values is unaffected.
 

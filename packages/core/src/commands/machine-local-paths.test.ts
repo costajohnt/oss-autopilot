@@ -193,7 +193,7 @@ describe('machine-specific paths with a shared Gist (#1950)', () => {
     expect(detectIssueList()).toBeUndefined();
   });
 
-  it('an old-shaped synced state still loads, keeps its keys, and a machine without those paths does not adopt them', async () => {
+  it('an old-shaped synced state still loads, keeps its path keys, and a machine without those paths does not adopt them', async () => {
     const foreignList = path.join(machineA, 'vault', 'open-source', 'potential-issue-list.md');
     seedGist((state) => {
       state.config.issueListPath = foreignList;
@@ -210,10 +210,12 @@ describe('machine-specific paths with a shared Gist (#1950)', () => {
     const located = detectIssueList();
     await getStateManager().checkpoint();
 
-    // The keys survive load and push untouched, for clients that still read them.
+    // The path keys survive load and push untouched, for clients that still read them.
     expect(state.config.issueListPath).toBe(foreignList);
     expect(syncedState().config.issueListPath).toBe(foreignList);
-    expect(syncedState().localRepoCache?.repos['o/r']).toBeDefined();
+    // Except the repo cache: every client scans again without it, so it is no longer synced (#1957).
+    expect(state.localRepoCache?.repos['o/r']).toBeDefined();
+    expect(syncedState().localRepoCache).toBeUndefined();
     // Same result as a configured-but-missing path before this change: no list.
     expect(located).toBeUndefined();
     expect(fs.existsSync(path.join(machineB, '.oss-autopilot', 'local-config.json'))).toBe(false);
