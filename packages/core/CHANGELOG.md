@@ -5,6 +5,15 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [3.46.3](https://github.com/costajohnt/oss-autopilot/compare/core-v3.46.2...core-v3.46.3) (2026-12-23)
+
+
+### Bug Fixes
+
+* hide the three guidance skills from the slash menu ([#2236](https://github.com/costajohnt/oss-autopilot/issues/2236)) ([0b42bc0](https://github.com/costajohnt/oss-autopilot/commit/0b42bc0c4e8215bd2cf033861110ce85e3b49478))
+* **mcp:** bundle MCP SDK 2.6.0 and update the dev dependencies ([#2233](https://github.com/costajohnt/oss-autopilot/issues/2233)) ([1c580cd](https://github.com/costajohnt/oss-autopilot/commit/1c580cdd7cd5d03a15ef00172cd7112c3e11790c))
+* warn about rules against mostly AI-written PRs and PRs from AI agents ([#2232](https://github.com/costajohnt/oss-autopilot/issues/2232)) ([13f902f](https://github.com/costajohnt/oss-autopilot/commit/13f902f142724321ba82df0b5c7700081eb4dc69))
+
 ## [3.46.2](https://github.com/costajohnt/oss-autopilot/compare/core-v3.46.1...core-v3.46.2) (2026-12-23)
 
 
