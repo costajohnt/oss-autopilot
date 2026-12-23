@@ -385,7 +385,7 @@ describe('bootstrapGistBestEffort — localOnly CLI entry points (#1431)', () =>
     const warning = await bootstrapGistBestEffort(vi.fn().mockResolvedValue('token'));
     expect(warning).toMatch(/LOCAL-ONLY/);
     expect(warning).toContain('state.json is too large');
-    expect(warning).toContain('repoScores and searchSeen');
+    expect(warning).toContain('mergedPRs and repoScores');
     expect(warning).toContain('state-unlink');
     expect(warning).not.toMatch(/gist scope/);
   });

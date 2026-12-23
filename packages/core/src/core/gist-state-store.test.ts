@@ -16,7 +16,7 @@ import {
   NewerStateVersionError,
 } from './errors.js';
 import { createFreshState } from './state-persistence.js';
-import { serializeState } from './state-prune.js';
+import { serializeSyncedState } from './local-caches.js';
 
 // ── Mock utils.js to redirect path helpers to temp directories ────────────────
 
@@ -1303,7 +1303,7 @@ describe('GistStateStore', () => {
       await store.push();
       expect(sizeWarnings()).toHaveLength(1);
       expect(sizeWarnings()[0]).toContain('972800 bytes');
-      expect(sizeWarnings()[0]).toContain('repoScores and searchSeen');
+      expect(sizeWarnings()[0]).toContain('mergedPRs and repoScores');
 
       // Growing into the next band warns again.
       store.setDocument('guidelines--big.md', 'z'.repeat(1050 * 1024));
@@ -1492,7 +1492,7 @@ describe('GistStateStore', () => {
       // No local gist-id file, search returns empty
       octokit.gists.list.mockResolvedValue({ data: [] });
 
-      const seededJson = serializeState(existingState);
+      const seededJson = serializeSyncedState(existingState);
       octokit.gists.create.mockResolvedValue({
         data: {
           id: newGistId,
