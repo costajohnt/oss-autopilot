@@ -2,6 +2,7 @@
 name: PR Etiquette
 description: This skill should be used when responding to maintainer review feedback, writing or reviewing PR descriptions, following up on dormant PRs, validating PR quality before submission, or deciding how to communicate with maintainers. Sibling to oss-contribution and contribution-ethics.
 version: 1.0.0
+user-invocable: false
 ---
 
 # PR Etiquette
