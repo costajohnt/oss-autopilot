@@ -29,7 +29,7 @@ vi.mock('node:timers/promises', async (importOriginal) => {
 });
 
 import { claimWork } from '../commands/work.js';
-import { GistConcurrencyError, GistOverwriteError, GistPermissionError } from './errors.js';
+import { GistOverwriteError, GistPermissionError } from './errors.js';
 import { isoAt } from './pacing.js';
 import { StateManager, ensureGistPersistence, getStateManager, maybeCheckpoint, resetStateManager } from './state.js';
 import { takeStateNotices } from './state-notices.js';
@@ -118,15 +118,14 @@ describe('another machine writes between the read and the write of a push', () =
     expect(takeStateNotices()).toEqual([]);
   });
 
-  it('puts their version back when nothing can make our change again', async () => {
+  it('merges with their version when nothing makes our change again', async () => {
     const manager = await startProcess();
     t.gists.beforeNextUpdate = otherMachine('theirs/x');
     adding(manager, 'mine/x')();
-    await expect(manager.checkpoint()).rejects.toBeInstanceOf(GistConcurrencyError);
-    expect(excluded()).toEqual(['old/x', 'theirs/x']);
-    // Not pushed over them on the next try either.
-    await expect(manager.checkpoint()).rejects.toBeInstanceOf(GistConcurrencyError);
-    expect(excluded()).toEqual(['old/x', 'theirs/x']);
+    expect(await manager.checkpoint()).toBe(true);
+    expect(excluded()).toEqual(['old/x', 'theirs/x', 'mine/x']);
+    expect(manager.getState().config.excludeRepos).toEqual(['old/x', 'theirs/x', 'mine/x']);
+    expect(manager.hasUnpushedChanges()).toBe(false);
   });
 
   it('refuses a claim the other machine made first', async () => {

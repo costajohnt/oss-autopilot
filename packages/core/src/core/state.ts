@@ -24,7 +24,8 @@ import {
 import { AgentStateSchema, GuidelinesReviewSchema, type GuidelinesReview, type RepoPolicy } from './state-schema.js';
 import { activeWorkClaims, finishWorkClaim, workClaimKey } from './work-claims.js';
 import { PACING_WINDOW_MS, isoAt } from './pacing.js';
-import { CACHES_FILE_NAME, withCaches } from './gist-caches.js';
+import { CACHES_FILE_NAME, withCaches, withNewestCaches } from './gist-caches.js';
+import { mergeStates, parseGistState } from './gist-merge.js';
 import { serializeState } from './state-prune.js';
 import {
   loadState,
@@ -218,8 +219,11 @@ async function pushOrRecover(
   }
 }
 
+/** Merges per checkpoint. Each needs another machine to write in the second or two between a read and a write. */
+const MAX_MERGES = 3;
+
 async function pushOrWarn(stateManager: StateManager, callerModule: string, canSkip = false): Promise<string | null> {
-  if (await stateManager.checkpointNow({ canSkip })) return null;
+  if (await stateManager.checkpointNow({ canSkip, merges: canSkip ? MAX_MERGES : 0 })) return null;
   const msg = `Gist checkpoint push failed after retry; ${unsyncedChange(stateManager)}`;
   warn(callerModule, msg);
   return msg;
@@ -362,6 +366,12 @@ export class StateManager {
   private mergedFile: MergedStateFile | null = null;
   /** Gist machine with no readable copy of its state: the state held here is blank and must not be saved. */
   private hasNoLocalCopy = false;
+  /**
+   * The Gist's `state.json` that the state held here was made from: what
+   * differs from it was changed here. Kept apart from the store's baseline,
+   * which is this machine's own text after a push that was undone (#2197).
+   */
+  private syncedState: string | null = null;
 
   /**
    * Create a new StateManager instance.
@@ -429,6 +439,7 @@ export class StateManager {
       manager.state.gistId = result.gistId;
     }
     manager.gistStore = gistStore;
+    manager.syncedState = gistStore.syncedState();
     // Without an ID the store cannot push: degraded, or the Gist was deleted during the merge.
     manager.gistDegraded = gistStore.getGistId() === null;
     manager.inMemoryOnly = false; // re-enable persistence
@@ -669,7 +680,7 @@ export class StateManager {
    * `state.json` is left out when nothing in it changed (#1957), unless `canSkip` is false.
    */
   checkpoint(options: { canSkip?: boolean } = {}): Promise<boolean> {
-    return this.queuePush(() => this.checkpointNow({ canSkip: options.canSkip ?? true }));
+    return this.queuePush(() => this.checkpointNow({ canSkip: options.canSkip ?? true, merges: MAX_MERGES }));
   }
 
   /**
@@ -679,8 +690,12 @@ export class StateManager {
    *   at the last read. Not for a change that can be re-applied: one that
    *   changes nothing here may still undo what another machine wrote since
    *   that read, and only comparing with the Gist again finds that out.
+   * @param options.merges - how often to merge with what another machine wrote
+   *   and push again, instead of throwing the conflict. 0 for a change that is
+   *   re-applied: a work claim must be refused, not merged, when another
+   *   machine was first.
    */
-  async checkpointNow(options: { canSkip?: boolean } = {}): Promise<boolean> {
+  async checkpointNow(options: { canSkip?: boolean; merges?: number } = {}): Promise<boolean> {
     if (!this.gistStore) return true; // not in Gist mode
     this.gistStore.stageState(this.state, { canSkip: options.canSkip === true && !this.gistDegraded });
     // What was staged: a save or a hold made while the push runs is not in it.
@@ -691,6 +706,12 @@ export class StateManager {
     try {
       isPushed = await this.gistStore.push();
     } catch (err) {
+      const { merges = 0 } = options;
+      if (err instanceof GistConcurrencyError && merges > 0 && (await this.mergeFromGist())) {
+        return this.checkpointNow({ ...options, merges: merges - 1 });
+      }
+      // The Gist does hold this state then; only the version it replaced is missing.
+      if (err instanceof GistOverwriteError) this.syncedState = this.gistStore.syncedState();
       // A file too large to sync fails every checkpoint until state shrinks,
       // so it is a degradation, not a one-off error.
       // A refused token (#2150) fails them all until it is renewed.
@@ -712,6 +733,7 @@ export class StateManager {
     // left untouched here — a concurrent remote write is recoverable (refresh +
     // retry), not a degradation of the Gist itself.
     this.gistDegraded = !isPushed;
+    if (isPushed) this.syncedState = this.gistStore?.syncedState() ?? null;
     if (!isPushed) {
       this.holdUnpushed();
     } else if (this.saveCount === pushedAt && this.held === heldAtStart) {
@@ -724,6 +746,47 @@ export class StateManager {
       // server makes before its next refresh, carries it.
     }
     return isPushed;
+  }
+
+  /**
+   * Read the Gist again after a conflict and put the changes made here on top
+   * ({@link mergeStates}). False when that is not possible: the state held
+   * here is then as it was, and the conflict stands.
+   */
+  private async mergeFromGist(): Promise<boolean> {
+    const store = this.gistStore;
+    if (store === null || this.syncedState === null) return false;
+    let refused: WorkClaim[];
+    try {
+      const { status } = await store.refreshFromGist({ force: true });
+      const theirsJson = store.syncedState();
+      if (status !== 'refreshed' || theirsJson === null) return false;
+      // From here on nothing waits, so no change made meanwhile is missed.
+      const theirs = parseGistState(theirsJson);
+      const merge = mergeStates(parseGistState(this.syncedState), this.state, theirs);
+      const withTheirs = withCaches(inGistMode(merge.state), store.cachedFiles.get(CACHES_FILE_NAME));
+      this.state = withNewestCaches(withNewestCaches(withTheirs, theirs), this.state);
+      // Not the stamp of either copy it is made from: files with one stamp count as one copy.
+      this.state.lastRunAt = stampAfter(this.state.lastRunAt);
+      this.syncedState = theirsJson;
+      refused = merge.refusedClaims;
+    } catch (err) {
+      warn(MODULE, `Could not merge with the Gist: ${errorMessage(err)}`);
+      // The state held here does not have what was just read, so the next push must not take it for known.
+      store.forgetBaseline();
+      return false;
+    }
+    if (refused.length > 0) {
+      recordStateNotice(
+        'These work claims could not be synced when they were made, and another session has claimed the item since, ' +
+          `so they were dropped: ${refused.map((claim) => `${claim.url} (session ${claim.session})`).join(', ')}.`,
+      );
+    }
+    repoScoring.evictClosedPRs(this.state, []);
+    this.tryReconcilePRCounts();
+    this.staleness = null;
+    this.lastSuccessfulRefreshAt = new Date().toISOString();
+    return true;
   }
 
   /**
@@ -1067,6 +1130,7 @@ export class StateManager {
     const heldStamp = this.held?.stamp;
     this.state = this.loadFromDisk(null);
     this.gistStore = null;
+    this.syncedState = null;
     this.mergedFile = null;
     this.unpushed = false;
     this.staleness = null;
@@ -1267,6 +1331,7 @@ export class StateManager {
         return false;
       }
       warnMalformedWorkClaims(rawState, this.state, 'Gist state');
+      this.syncedState = raw;
       // Derived bookkeeping on the fresh copy, not a user change: it must
       // not count as un-pushed, so the flag is reset after it runs.
       this.tryReconcilePRCounts();

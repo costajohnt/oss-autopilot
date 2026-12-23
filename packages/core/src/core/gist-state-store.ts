@@ -781,6 +781,16 @@ export class GistStateStore {
     this.setDocument(CACHES_FILE_NAME, caches);
   }
 
+  /** The Gist's `state.json` as last read or written; null before that. */
+  syncedState(): string | null {
+    return this.baselineFiles.get(STATE_FILE_NAME) ?? null;
+  }
+
+  /** Take the Gist's `state.json` for unknown, so that the next push of it is a conflict until it was read again. */
+  forgetBaseline(): void {
+    this.baselineFiles.delete(STATE_FILE_NAME);
+  }
+
   /** Bring the staged caches up to date with `remote`, the file just read: another machine may have a newer digest. */
   private mergeStagedCaches(remote: string | undefined): void {
     if (this.cachesFrom === null || !this.dirtyFiles.has(CACHES_FILE_NAME)) return;
@@ -1014,7 +1024,12 @@ export class GistStateStore {
     // doc comment and hammering the API during an outage.
     this.lastRefreshAt = now;
     try {
+      // Documents that wait for a push: the fetch would replace them with the Gist's.
+      const staged = [...this.dirtyFiles]
+        .filter((name) => name !== STATE_FILE_NAME && name !== CACHES_FILE_NAME)
+        .map((name) => [name, this.cachedFiles.get(name)] as const);
       await this.fetchAndCache(this.gistId);
+      for (const [name, content] of staged) if (content !== undefined) this.cachedFiles.set(name, content);
       this.lastRefreshError = null;
       return { status: 'refreshed' };
     } catch (err) {

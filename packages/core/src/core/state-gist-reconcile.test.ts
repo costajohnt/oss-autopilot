@@ -36,6 +36,7 @@ vi.mock('./gist-state-store.js', async (importOriginal) => {
   class MockGistStateStore {
     bootstrap = () => Promise.resolve({ gistId: 'gist-1', state: h.state, created: false });
     getGistId = () => 'gist-1';
+    syncedState = () => null;
   }
   return { ...actual, GistStateStore: MockGistStateStore };
 });

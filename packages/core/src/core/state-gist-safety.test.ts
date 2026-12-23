@@ -17,7 +17,7 @@ vi.mock('./github.js', async (importOriginal) => ({
 
 import { runConfig } from '../commands/config.js';
 import { runStateUnlink } from '../commands/state-cmd.js';
-import { ConcurrencyError, GistConcurrencyError, GistPermissionError } from './errors.js';
+import { ConcurrencyError, GistPermissionError } from './errors.js';
 import { mergeLocalChoices } from './gist-adoption.js';
 import { createFreshState } from './state-persistence.js';
 import { StateManager, ensureGistPersistence, getStateManager, maybeCheckpoint, resetStateManager } from './state.js';
@@ -233,8 +233,9 @@ describe('leaving the Gist while a server runs', () => {
       excludeRepos: expect.arrayContaining(['theirs/entry', 'mine/offline']) as string[],
       keepForks: ['their/fork'],
     });
-    expect(warning).not.toMatch(/could not be read/);
-    expect(warning).toMatch(/un-pushed changes.*kept at \S+state-unsynced\.json\.rejected-\d+/);
+    // Merged and pushed before the export, so nothing is missing from it.
+    expect(warning).toBeUndefined();
+    expect(excludedIn('g1')).toEqual(expect.arrayContaining(['theirs/entry', 'mine/offline']));
     expect(t.machine.has('state-unsynced.json')).toBe(false);
   });
 });
@@ -412,15 +413,14 @@ describe('a push that failed', () => {
     expect(excludedIn('g1')).toEqual(['old/exclusion', 'not/pushed']);
   });
 
-  it('is carried when it ended in a conflict nothing re-applied', async () => {
+  it('is merged when it met a conflict nothing re-applies', async () => {
     linkedMachine();
     await ensureGistPersistence('token');
     getStateManager().updateConfig({ excludeRepos: ['old/exclusion', 'in/conflict'] });
     t.gists.setState('g1', userState(NEW, { excludeRepos: ['old/exclusion', 'theirs/entry'] }));
-    await expect(getStateManager().checkpoint()).rejects.toBeInstanceOf(GistConcurrencyError);
-    startProcess();
-    await ensureGistPersistence('token');
+    expect(await getStateManager().checkpoint()).toBe(true);
     expect(excludedIn('g1')).toEqual(['old/exclusion', 'theirs/entry', 'in/conflict']);
+    expect(t.machine.has('state-unsynced.json')).toBe(false);
   });
 
   it('leaves nothing to merge once a conflict was recovered: what the other machine removed stays removed', async () => {
