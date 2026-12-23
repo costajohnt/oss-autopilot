@@ -206,7 +206,6 @@ vi.mock('./commands/setup.js', () => ({ runSetup: mockRunSetup, runCheckSetup: m
 const mockRunParseList = vi.fn();
 vi.mock('./commands/parse-list.js', () => ({ runParseList: mockRunParseList }));
 
-
 const mockRunDoctor = vi.fn();
 vi.mock('./commands/doctor.js', () => ({ runDoctor: mockRunDoctor }));
 
@@ -236,7 +235,6 @@ vi.mock('./commands/repo-vet.js', () => ({ runRepoVet: mockRunRepoVet }));
 
 const mockRunAttestationPRs = vi.fn();
 vi.mock('./commands/attestation-prs.js', () => ({ runAttestationPRs: mockRunAttestationPRs }));
-
 
 const mockRunLedgerBackfill = vi.fn();
 vi.mock('./commands/ledger-backfill.js', () => ({ runLedgerBackfill: mockRunLedgerBackfill }));
