@@ -16,7 +16,7 @@ import {
   NewerStateVersionError,
 } from './errors.js';
 import { createFreshState } from './state-persistence.js';
-import { serializeSyncedState } from './local-caches.js';
+import { serializeWithoutCaches } from './gist-caches.js';
 
 // ── Mock utils.js to redirect path helpers to temp directories ────────────────
 
@@ -1492,7 +1492,7 @@ describe('GistStateStore', () => {
       // No local gist-id file, search returns empty
       octokit.gists.list.mockResolvedValue({ data: [] });
 
-      const seededJson = serializeSyncedState(existingState);
+      const seededJson = serializeWithoutCaches(existingState);
       octokit.gists.create.mockResolvedValue({
         data: {
           id: newGistId,

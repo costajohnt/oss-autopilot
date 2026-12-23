@@ -244,7 +244,7 @@ ETag-based caching for GitHub API responses:
 | `repo-score-manager.ts` | Repository score tracking with TTL-based staleness |
 | `gist-state-store.ts` | Gist-based persistence layer for cross-machine state sync |
 | `state-copies.ts` | A Gist machine's own copies: `state-cache.json`, and `state-unsynced.json` for changes the Gist has not taken in yet |
-| `local-caches.ts` | The last digest and the search seen-set of a Gist machine, in `local-caches.json`; `serializeSyncedState` leaves them out of the Gist (#1957) |
+| `gist-caches.ts` | The last digest and the search seen-set, which have their own Gist file, `caches.json` (#1957) |
 | `gist-adoption.ts` | Merges this machine's exclusions, bans, dismissals and shelves into the Gist it connects to |
 | `state-notices.ts` | What happened to the state (recovered, Gist recreated), kept until `startup` has shown it |
 | `machine-id.ts` | `getMachineId` — the random UUID in `~/.oss-autopilot/machine-id` (local only) that tells work claims which machine a worktree path is on (#1856) |
@@ -333,9 +333,9 @@ Shelving, overrides, and dismissing state lives inside `config: AgentConfig`:
 - `config.dismissedIssues: Record<string, string>` — Issue URLs (and, since #1861 / #1857, PR URLs for merged-PR notes and review follow-ups) mapped to dismiss timestamps
 - `config.dismissedPRHeads: Record<string, string>` — PR URLs mapped to the head SHA recorded by `dismiss <pr-url> --head <sha>` (#1857); a review follow-up with a recorded head stays hidden until the head changes or a qualifying comment lands after the stamp. Cleared by `undismiss` or a dismiss without `--head`
 
-### Per-Machine Caches (`~/.oss-autopilot/local-caches.json`)
+### Gist files
 
-With Gist sync, `lastDigest`, `lastDigestAt` and `searchSeen` stay on the machine that made them (#1957): `serializeSyncedState` leaves them out of the Gist, and `withLocalCaches` puts them back when the state is loaded. A machine that has none derives them on its next `daily` or `search`. A digest that an older release still writes to the Gist is used when it is the newest. A `checkpoint` after which only these changed sends nothing.
+`state.json` holds the state without `lastDigest`, `lastDigestAt` and `searchSeen`. Every run derives those again, so they are in `caches.json` (#1957). A push of `state.json` is compared with the Gist first and refused when another machine changed it; `caches.json` is last write wins, and the newest digest is the one used. A run that changed only the caches writes only `caches.json`, so it cannot conflict with a change on another machine. An older release reads such a Gist as state without a digest; one it writes back into `state.json` is used while it is the newest. `~/.oss-autopilot/state-cache.json` holds both together.
 
 ### Per-Machine Settings (`~/.oss-autopilot/local-config.json`)
 
@@ -348,7 +348,7 @@ The synced keys (`config.issueListPath`, `config.skippedIssuesPath`, `localRepoC
 
 - No local value: the synced value is used as before. If it is an absolute path to a regular file on this machine it is copied into the local file (it was most likely set here); if it does not exist it is not adopted, and the command behaves as it always has for a configured path that is missing.
 - A local value, including an explicit clear, always wins over the synced one.
-- New clients never write the two synced path keys and leave existing values in place. Any `local-repos` run that stores a scan (`--scan`, or a run with no current local cache, without `--paths`) removes the synced `localRepoCache`, a regenerable cache that only adds to the Gist's size. So does any push to the Gist (#1957).
+- New clients never write the two synced path keys and leave existing values in place. Any `local-repos` run that stores a scan (`--scan`, or a run with no current local cache, without `--paths`) removes the synced `localRepoCache`, a regenerable cache that only adds to the Gist's size. So does any push of `state.json` (#1957).
 
 Until every machine runs a release with this change, an older client can still overwrite the synced keys; a machine that already holds local values is unaffected.
 
@@ -368,7 +368,6 @@ PRs are **not** stored in state. On every `daily` run, all open PRs are fetched 
 ├── gist-id               # Gist ID for cross-machine state sync (opt-in)
 ├── machine-id            # Random UUID identifying this machine on work claims (local only, never synced)
 ├── local-config.json     # Per-machine paths and local repo cache (local only, never synced)
-├── local-caches.json     # Last digest and search seen-set in Gist mode (local only, never synced)
 ├── state-cache.json      # Local copy of gist state; the only one read and written while the Gist cannot be used
 ├── state-unsynced.json   # Changes that could not be pushed to the Gist, until a sync has merged them
 ├── state-notices.jsonl   # What happened to the state (recovered, Gist recreated), until `startup` has shown it

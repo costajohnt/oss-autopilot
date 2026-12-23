@@ -1788,7 +1788,7 @@ describe('maybeCheckpoint Gist conflict recovery (audit 2026-10-30 H1)', () => {
     const { manager, store } = makeManager();
     const staged: string[] = [];
     Object.assign(store, {
-      setState: (json: string) => staged.push(json),
+      stageState: (state: unknown) => staged.push(JSON.stringify(state)),
       push: vi.fn().mockResolvedValue(true),
     });
     manager.dismissIssue('https://github.com/o/r/issues/7', '2026-10-31T00:00:00.000Z');
@@ -1800,7 +1800,7 @@ describe('maybeCheckpoint Gist conflict recovery (audit 2026-10-30 H1)', () => {
 
   it('a non-forced refresh keeps un-pushed changes when the push-before-pull fails (audit 2026-11-07 H1)', async () => {
     const { manager, store } = makeManager();
-    Object.assign(store, { setState: vi.fn(), push: vi.fn().mockResolvedValue(false) });
+    Object.assign(store, { stageState: vi.fn(), push: vi.fn().mockResolvedValue(false) });
     manager.dismissIssue('https://github.com/o/r/issues/7', '2026-10-31T00:00:00.000Z');
 
     await expect(manager.refreshFromGist()).resolves.toBe(false);
@@ -1814,7 +1814,7 @@ describe('maybeCheckpoint Gist conflict recovery (audit 2026-10-30 H1)', () => {
     const { manager, store } = makeManager();
     let release!: () => void;
     Object.assign(store, {
-      setState: vi.fn(),
+      stageState: vi.fn(),
       push: async () => {
         void manager.runMutation(() => new Promise<void>((resolve) => (release = resolve)));
         return true;
@@ -1855,7 +1855,6 @@ const makeManager = () => {
     cachedFiles: new Map([['state.json', JSON.stringify(manager.getState())]]),
     lastRefreshError: null,
     getGistId: () => 'g1',
-    isUpToDate: () => false,
   };
   (manager as unknown as { gistStore: unknown }).gistStore = store;
   return { manager, store };
@@ -1893,10 +1892,9 @@ describe('StateManager.runMutation blocks refreshFromGist mid-mutation (audit 20
 
 describe('StateManager.checkpoint gistDegraded (#1510)', () => {
   const makeMockGistStore = (push: ReturnType<typeof vi.fn>) => ({
-    setState: vi.fn(),
+    stageState: vi.fn(),
     push,
     getGistId: () => 'g1',
-    isUpToDate: () => false,
   });
 
   it('flips gistDegraded to true when push fails after retries', async () => {
@@ -1910,7 +1908,7 @@ describe('StateManager.checkpoint gistDegraded (#1510)', () => {
 
     expect(pushed).toBe(false);
     expect(manager.isGistDegraded()).toBe(true);
-    expect(mockGistStore.setState).toHaveBeenCalledTimes(1);
+    expect(mockGistStore.stageState).toHaveBeenCalledTimes(1);
   });
 
   it('leaves gistDegraded false on a successful push', async () => {

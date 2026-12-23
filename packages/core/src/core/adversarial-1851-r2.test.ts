@@ -27,9 +27,8 @@ function makeManager() {
     cachedFiles: new Map<string, string>([['state.json', JSON.stringify(remote)]]),
     lastRefreshError: null as Error | null,
     getGistId: () => 'g1',
-    isUpToDate: () => false,
-    setState(json: string) {
-      staged = json;
+    stageState(state: unknown) {
+      staged = JSON.stringify(state);
     },
     async push(): Promise<boolean> {
       if (isBaselineStale) throw new GistConcurrencyError(null, null);

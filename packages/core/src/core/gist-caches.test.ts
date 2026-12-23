@@ -1,11 +1,10 @@
 /**
- * The digest and the search seen-set stay on the machine that made them, and
- * out of the shared Gist (#1957).
+ * The digest and the search seen-set have a Gist file of their own, so that
+ * writing them does not conflict with a change on another machine (#1957).
  */
 
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import * as fs from 'node:fs';
-import path from 'node:path';
 import { FakeGists, TempMachine, userState } from '../test-lib/fake-gists.js';
 
 const t = {} as { gists: FakeGists; a: TempMachine; b: TempMachine };
@@ -16,7 +15,7 @@ vi.mock('./github.js', async (importOriginal) => ({
 }));
 
 import { runStateUnlink } from '../commands/state-cmd.js';
-import { isSameSyncedState, serializeSyncedState } from './local-caches.js';
+import { CACHES_FILE_NAME, isSameState, serializeWithoutCaches } from './gist-caches.js';
 import { AgentStateSchema } from './state-schema.js';
 import { StateManager, ensureGistPersistence, getStateManager, maybeCheckpoint, resetStateManager } from './state.js';
 import { makeDailyDigest, makeFetchedPR } from './test-utils.js';
@@ -31,7 +30,7 @@ const seenAt = (url: string, daysAgo = 0) => ({
   url,
   lastSeenAt: new Date(Date.now() - daysAgo * 86_400_000).toISOString(),
 });
-const payload = () => t.gists.state('g1') as Partial<AgentState>;
+const stateFile = () => t.gists.state('g1') as Partial<AgentState>;
 
 /** A new process on `machine`, connected to the Gist. */
 async function start(machine: TempMachine): Promise<StateManager> {
@@ -41,10 +40,7 @@ async function start(machine: TempMachine): Promise<StateManager> {
   return getStateManager();
 }
 
-function localCaches(machine: TempMachine): Partial<AgentState> {
-  const file = path.join(machine.home, '.oss-autopilot', 'local-caches.json');
-  return JSON.parse(fs.readFileSync(file, 'utf8')) as Partial<AgentState>;
-}
+const caches = () => JSON.parse(t.gists.gists.get('g1')?.[CACHES_FILE_NAME] ?? 'null') as Partial<AgentState> | null;
 
 beforeEach(() => {
   t.gists = new FakeGists();
@@ -77,20 +73,20 @@ describe('Gist payload', () => {
     });
     expect(await a.checkpoint()).toBe(true);
 
-    expect(payload().config?.excludeRepos).toEqual(['some/repo']);
+    expect(stateFile().config?.excludeRepos).toEqual(['some/repo']);
     for (const key of ['lastDigest', 'lastDigestAt', 'searchSeen', 'localRepoCache']) {
-      expect(payload()).not.toHaveProperty(key);
+      expect(stateFile()).not.toHaveProperty(key);
     }
-    expect(AgentStateSchema.parse(payload()).searchSeen).toEqual([]);
-    expect(localCaches(t.a).lastDigest?.openPRs[0].url).toBe(PR);
+    expect(AgentStateSchema.parse(stateFile()).searchSeen).toEqual([]);
+    expect(caches()?.lastDigest?.openPRs[0].url).toBe(PR);
   });
 
   it('ignores only the save time when it compares two payloads', () => {
     const state = AgentStateSchema.parse(userState(MID)) as AgentState;
     const later = { ...state, lastRunAt: '2026-07-01T00:00:00.000Z' };
     const changed = { ...later, config: { ...state.config, excludeRepos: ['some/repo'] } };
-    expect(isSameSyncedState(serializeSyncedState(state), serializeSyncedState(later))).toBe(true);
-    expect(isSameSyncedState(serializeSyncedState(state), serializeSyncedState(changed))).toBe(false);
+    expect(isSameState(serializeWithoutCaches(state), serializeWithoutCaches(later))).toBe(true);
+    expect(isSameState(serializeWithoutCaches(state), serializeWithoutCaches(changed))).toBe(false);
   });
 });
 
@@ -109,16 +105,20 @@ describe('two machines', () => {
 
     vi.stubEnv('HOME', t.a.home);
     const update = vi.spyOn(t.gists.octokit.gists, 'update');
+    const read = vi.spyOn(t.gists.octokit.gists, 'get');
     a.setLastDigest(digestAt('2026-06-02T00:00:00.000Z'));
     expect(await a.checkpoint()).toBe(true);
     expect(a.hasUnpushedChanges()).toBe(false);
-    expect(update).not.toHaveBeenCalled();
+    expect(update.mock.calls.map(([{ files }]) => Object.keys(files))).toEqual([[CACHES_FILE_NAME]]);
+    expect(read).not.toHaveBeenCalled();
 
-    expect(payload().config?.dismissedIssues).toEqual({ [ISSUE]: MID });
-    const next = await start(t.a);
-    expect(next.getState().config.dismissedIssues).toEqual({ [ISSUE]: MID });
-    expect(next.getState().lastDigest?.generatedAt).toBe('2026-06-02T00:00:00.000Z');
-    expect(next.getState().lastDigestAt).toBe('2026-06-02T00:00:00.000Z');
+    expect(stateFile().config?.dismissedIssues).toEqual({ [ISSUE]: MID });
+    for (const machine of [t.a, t.b]) {
+      const { config, lastDigest, lastDigestAt } = (await start(machine)).getState();
+      expect(config.dismissedIssues).toEqual({ [ISSUE]: MID });
+      expect(lastDigest?.openPRs[0].url).toBe(PR);
+      expect(lastDigestAt).toBe('2026-06-02T00:00:00.000Z');
+    }
   });
 
   it('a change that can be re-applied is compared with the Gist even when nothing differs here', async () => {
@@ -133,67 +133,90 @@ describe('two machines', () => {
     const clear = () => a.updateConfig({ excludeRepos: [] });
     clear();
     expect(await maybeCheckpoint(a, 'test', clear)).toBeNull();
-    expect(payload().config?.excludeRepos).toEqual([]);
+    expect(stateFile().config?.excludeRepos).toEqual([]);
   });
 });
 
-describe('caches on one machine', () => {
-  it('survive a Gist refresh, and a refresh takes in a newer digest of another process', async () => {
+describe('the caches file', () => {
+  it('is not taken back to an older digest by a process that still holds one', async () => {
     const server = await start(t.a);
     server.setLastDigest(digestAt('2026-06-02T00:00:00.000Z'));
-    server.setSearchSeen([seenAt(ISSUE, 2)]);
     await server.checkpoint();
-
-    const daily = await start(t.a);
+    const daily = await start(t.b);
     daily.setLastDigest(digestAt('2026-06-03T00:00:00.000Z'));
-    daily.setSearchSeen([seenAt(PR)]);
+    await daily.checkpoint();
 
-    expect(await server.refreshFromGist({ force: true })).toBe(true);
-    expect(server.getState().lastDigest?.generatedAt).toBe('2026-06-03T00:00:00.000Z');
-    expect(new Set(server.getState().searchSeen.map((entry) => entry.url))).toEqual(new Set([ISSUE, PR]));
-  });
-
-  it('are not replaced by an older digest a long-running process still holds', async () => {
-    const server = await start(t.a);
-    server.setLastDigest(digestAt('2026-06-02T00:00:00.000Z'));
-    const daily = await start(t.a);
-    daily.setLastDigest(digestAt('2026-06-03T00:00:00.000Z'));
-
+    vi.stubEnv('HOME', t.a.home);
+    // A push of state.json reads the Gist again, so the newer digest is known after this one.
+    const exclude = () => server.updateConfig({ excludeRepos: ['some/repo'] });
+    exclude();
+    expect(await maybeCheckpoint(server, 'test', exclude)).toBeNull();
     server.setSearchSeen([seenAt(ISSUE)]);
-    expect(localCaches(t.a).lastDigest?.generatedAt).toBe('2026-06-03T00:00:00.000Z');
-    expect(localCaches(t.a).searchSeen?.map((entry) => entry.url)).toEqual([ISSUE]);
+    await server.checkpoint();
+    expect(caches()?.lastDigest?.generatedAt).toBe('2026-06-03T00:00:00.000Z');
+    expect(caches()?.searchSeen?.map((entry) => entry.url)).toEqual([ISSUE]);
   });
 
-  it('come over from the state cache and from a Gist that an older release wrote', async () => {
-    t.a.write('state-cache.json', { ...userState(MID), searchSeen: [seenAt(ISSUE)] });
+  it('comes from the state.json an older release wrote, which then loses the caches', async () => {
     const digest = digestAt('2026-06-02T00:00:00.000Z');
-    t.gists.setState('g1', { ...userState(MID), lastDigest: digest, lastDigestAt: digest.generatedAt } as never);
-
+    const old = { ...userState(MID), lastDigest: digest, lastDigestAt: digest.generatedAt, searchSeen: [seenAt(ISSUE)] };
+    t.gists.setState('g1', old);
     const a = await start(t.a);
     expect(a.getState().lastDigest?.openPRs).toHaveLength(1);
-    expect(a.getState().searchSeen).toHaveLength(1);
     await a.checkpoint();
-    expect(payload()).not.toHaveProperty('lastDigest');
-    expect((await start(t.a)).getState().lastDigest?.openPRs).toHaveLength(1);
+    expect(stateFile()).not.toHaveProperty('lastDigest');
+    expect(caches()?.lastDigest?.openPRs).toHaveLength(1);
+    expect(caches()?.searchSeen).toHaveLength(1);
   });
 
-  it('are there while the Gist cannot be reached', async () => {
+  it('gives way to a newer digest an older release writes later', async () => {
     const a = await start(t.a);
     a.setLastDigest(digestAt('2026-06-02T00:00:00.000Z'));
     await a.checkpoint();
+    t.gists.setState('g1', { ...userState(MID), lastDigest: digestAt('2026-06-03T00:00:00.000Z') });
+    expect((await start(t.b)).getState().lastDigest?.generatedAt).toBe('2026-06-03T00:00:00.000Z');
+  });
+
+  it('drops search entries that no longer count', async () => {
+    const a = await start(t.a);
+    a.setSearchSeen([seenAt(PR, 30), seenAt(ISSUE)]);
+    await a.checkpoint();
+    expect(caches()?.searchSeen?.map((entry) => entry.url)).toEqual([ISSUE]);
+  });
+
+  it('is in the copy a machine works on while the Gist cannot be reached', async () => {
+    const a = await start(t.a);
+    a.setLastDigest(digestAt('2026-06-02T00:00:00.000Z'));
+    await a.checkpoint();
+    await start(t.b);
     resetStateManager();
-    // No token, so no bootstrap: the state comes from this machine's copies.
+    // No token, so no bootstrap: the state comes from this machine's cache.
     expect(getStateManager().getState().lastDigest?.openPRs).toHaveLength(1);
   });
 
-  it('a damaged file is no error', async () => {
-    t.a.write('local-caches.json', '{"lastDigest":');
+  it('is no error when it is damaged, and is written again', async () => {
     const a = await start(t.a);
     a.setLastDigest(digestAt('2026-06-02T00:00:00.000Z'));
-    expect(localCaches(t.a).lastDigest?.openPRs).toHaveLength(1);
+    await a.checkpoint();
+    const files = t.gists.gists.get('g1');
+    if (files) files[CACHES_FILE_NAME] = '{"lastDigest":';
+    const b = await start(t.b);
+    b.setLastDigest(digestAt('2026-06-03T00:00:00.000Z'));
+    expect(await b.checkpoint()).toBe(true);
+    expect(caches()?.lastDigest?.openPRs).toHaveLength(1);
   });
 
-  it('go into state.json when Gist sync is switched off', async () => {
+  it('is written with a Gist created from local state', async () => {
+    t.gists.gists.clear();
+    t.a.write('state-cache.json', { ...userState(MID), lastDigest: digestAt('2026-06-02T00:00:00.000Z') });
+    const a = await start(t.a);
+    expect(a.getState().lastDigest?.openPRs).toHaveLength(1);
+    const created = t.gists.gists.get('created-1');
+    expect(created?.['state.json']).not.toContain('lastDigest');
+    expect(created?.[CACHES_FILE_NAME]).toContain(PR);
+  });
+
+  it('goes into state.json when Gist sync is switched off', async () => {
     const a = await start(t.a);
     a.setLastDigest(digestAt('2026-06-02T00:00:00.000Z'));
     await a.checkpoint();
@@ -202,4 +225,8 @@ describe('caches on one machine', () => {
     const local = JSON.parse(fs.readFileSync(localStatePath, 'utf8')) as AgentState;
     expect(local.lastDigest?.openPRs).toHaveLength(1);
   });
+});
+
+it('a Gist whose state.json is damaged is compared again, not taken for up to date', () => {
+  expect(isSameState('{}', '{"version":')).toBe(false);
 });

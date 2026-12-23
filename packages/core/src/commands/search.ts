@@ -353,9 +353,9 @@ export async function runSearch(options: SearchOptions): Promise<SearchOutput> {
       seenRecordError = `Could not save the surfaced issues and the rotation cursor, so the next search may show these issues again: ${errorMessage(error)}`;
       warn(MODULE, seenRecordError);
     }
-    // In Gist mode the seen-set stays on this machine (#1957), but the
-    // rotation cursor is synced: without a checkpoint the next startup's Gist
-    // refetch would put the old one back (#1629).
+    // In Gist mode setSearchSeen only writes the local cache; without a
+    // checkpoint the seen-set never reaches the Gist and the next startup's
+    // Gist refetch overwrites the cache with the empty remote copy (#1629).
     if (seenRecordError === undefined) gistSyncWarning = await maybeCheckpoint(stateManager, MODULE, record);
   }
 
