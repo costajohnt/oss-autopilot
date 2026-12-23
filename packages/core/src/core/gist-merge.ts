@@ -113,7 +113,7 @@ function rootMerge(isOursLater: boolean): (key: string) => Merge {
 
 /** The state in a Gist's `state.json`, of any release up to this one. */
 export function parseGistState(json: string): AgentState {
-  return AgentStateSchema.parse(migrateState(JSON.parse(json))) as AgentState;
+  return AgentStateSchema.parse(migrateState(JSON.parse(json)));
 }
 
 /** A state as its JSON holds it, so that a field that is unset and one that is missing compare as the same. */

@@ -31,8 +31,7 @@ function stateWith(config: Config = {}, extra: Partial<AgentState> = {}): AgentS
   return AgentStateSchema.parse({ ...userState(MID, config), ...extra }) as AgentState;
 }
 
-const merge = (base: AgentState, ours: AgentState, theirs: AgentState) =>
-  mergeStates(base, ours, theirs).state;
+const merge = (base: AgentState, ours: AgentState, theirs: AgentState) => mergeStates(base, ours, theirs).state;
 
 const mergeConfigs = (base: Config, ours: Config, theirs: Config) =>
   merge(stateWith(base), stateWith(ours), stateWith(theirs)).config;
@@ -117,15 +116,15 @@ describe('mergeStates', () => {
     expect(refusedClaims.map(({ url }) => url)).toEqual([issue(1)]);
   });
 
-  it.each(['lastOvernight', 'lastDigest'] as const)('takes one whole %s, not a mix of two', (key) => {
-    const record = (at: string, url: string) =>
-      key === 'lastDigest'
-        ? { lastDigest: makeDailyDigest({ generatedAt: at, openPRs: [makeFetchedPR({ url })] }) }
-        : { lastOvernight: { runAt: at, reportPath: url, prepareCount: 0, judgmentCount: 0, prepared: [] } };
-    const theirs = stateWith({}, record(LATER, pr(2)));
-    const result = merge(stateWith(), stateWith({}, record(MID, pr(1))), theirs);
-    if (key === 'lastOvernight') expect(result.lastOvernight).toEqual(theirs.lastOvernight);
-    else expect(result.lastDigest?.openPRs).toHaveLength(1);
+  it('takes one whole overnight record or digest, not a mix of two', () => {
+    const records = (at: string, url: string): Partial<AgentState> => ({
+      lastDigest: makeDailyDigest({ generatedAt: at, openPRs: [makeFetchedPR({ url })] }),
+      lastOvernight: { runAt: at, reportPath: url, prepareCount: 0, judgmentCount: 0, prepared: [] },
+    });
+    const theirs = stateWith({}, records(LATER, pr(2)));
+    const result = merge(stateWith(), stateWith({}, records(MID, pr(1))), theirs);
+    expect(result.lastOvernight).toEqual(theirs.lastOvernight);
+    expect(result.lastDigest?.openPRs).toHaveLength(1);
   });
 
   it('keeps a list exactly as the one side that changed it has it', () => {
