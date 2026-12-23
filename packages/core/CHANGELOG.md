@@ -5,6 +5,22 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [4.0.0](https://github.com/costajohnt/oss-autopilot/compare/core-v3.46.3...core-v4.0.0) (2026-12-23)
+
+
+### ⚠ BREAKING CHANGES
+
+* the orphan-files (alias check-integration) and detect-formatters commands are gone, along with their exports and output types. The core entry no longer exports the daily-render printers, formatter detection, SCOPE_LABELS or AnalyzedIssueConversation. The config keys autoFormatBeforePush, trustOwnRepoWrites and healthCheckFreshnessMinutes are no longer accepted by setup, and are dropped from existing state files on load.
+
+### Features
+
+* give the digest and search history their own Gist file ([#2238](https://github.com/costajohnt/oss-autopilot/issues/2238)) ([8ad2bdd](https://github.com/costajohnt/oss-autopilot/commit/8ad2bdda7ebf93543b20459741a8257f1fe8d883))
+
+
+### Miscellaneous Chores
+
+* remove deprecated commands, exports and retired config keys ([#2237](https://github.com/costajohnt/oss-autopilot/issues/2237)) ([93d01d9](https://github.com/costajohnt/oss-autopilot/commit/93d01d918c850671bd5622355c89dd99176da8aa)), refs [#2014](https://github.com/costajohnt/oss-autopilot/issues/2014)
+
 ## [3.46.3](https://github.com/costajohnt/oss-autopilot/compare/core-v3.46.2...core-v3.46.3) (2026-12-23)
 
 

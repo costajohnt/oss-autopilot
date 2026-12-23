@@ -1,6 +1,6 @@
 {
   "name": "oss-autopilot",
-  "version": "3.46.3",
+  "version": "4.0.0",
   "displayName": "OSS Autopilot",
   "description": "AI-powered autopilot for managing open source contributions - track PRs, respond to maintainers, discover issues, and maintain contribution velocity",
   "author": {
