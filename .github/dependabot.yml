@@ -25,6 +25,11 @@ updates:
         dependency-type: "production"
         update-types: ["minor", "patch"]
     open-pull-requests-limit: 15
+    ignore:
+      # typescript-eslint refuses TypeScript 7 (typescript-eslint issue 10940).
+      # Remove this once its peer range allows it.
+      - dependency-name: "typescript"
+        update-types: ["version-update:semver-major"]
 
   - package-ecosystem: "github-actions"
     directory: "/"
