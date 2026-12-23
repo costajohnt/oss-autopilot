@@ -28,7 +28,7 @@
     "@vitest/coverage-v8": "^5.1.2",
     "vitest": "^5.1.2",
     "@modelcontextprotocol/client": "^2.6.0",
-    "@oss-autopilot/core": "^4.0.0"
+    "@oss-autopilot/core": "^4.1.0"
   },
   "engines": {
     "node": ">=22"
