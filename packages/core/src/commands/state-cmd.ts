@@ -91,7 +91,8 @@ export async function runStateSync(): Promise<StateSyncOutput> {
     }
     return { pushed: false, gistId: null };
   }
-  const pushed = await sm.checkpoint();
+  // Always compared with the Gist: the user asked whether it can be reached.
+  const pushed = await sm.checkpoint({ canSkip: false });
   if (!pushed) {
     throw new Error('Failed to push state to Gist after retry. Check network connectivity and token permissions.');
   }

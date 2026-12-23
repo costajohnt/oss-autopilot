@@ -24,6 +24,7 @@ import {
 import { AgentStateSchema, GuidelinesReviewSchema, type GuidelinesReview, type RepoPolicy } from './state-schema.js';
 import { activeWorkClaims, finishWorkClaim, workClaimKey } from './work-claims.js';
 import { PACING_WINDOW_MS, isoAt } from './pacing.js';
+import { CACHES_FILE_NAME, withCaches } from './gist-caches.js';
 import { serializeState } from './state-prune.js';
 import {
   loadState,
@@ -209,7 +210,7 @@ async function pushOrRecover(
   // `reapply` is an absolute set, so this is a no-op in the common case.
   reapply?.();
   try {
-    return await pushOrWarn(stateManager, callerModule);
+    return await pushOrWarn(stateManager, callerModule, reapply === undefined);
   } catch (err) {
     if (err instanceof GistConcurrencyError && reapply)
       return recoverConflict(stateManager, callerModule, reapply, err);
@@ -217,8 +218,8 @@ async function pushOrRecover(
   }
 }
 
-async function pushOrWarn(stateManager: StateManager, callerModule: string): Promise<string | null> {
-  if (await stateManager.checkpointNow()) return null;
+async function pushOrWarn(stateManager: StateManager, callerModule: string, canSkip = false): Promise<string | null> {
+  if (await stateManager.checkpointNow({ canSkip })) return null;
   const msg = `Gist checkpoint push failed after retry; ${unsyncedChange(stateManager)}`;
   warn(callerModule, msg);
   return msg;
@@ -663,15 +664,25 @@ export class StateManager {
     return queueGistPush(task, this.gistStore !== null && !this.inMemoryOnly);
   }
 
-  /** Push current state to Gist (async). Call at well-defined moments (end of daily, after claim). */
-  checkpoint(): Promise<boolean> {
-    return this.queuePush(() => this.checkpointNow());
+  /**
+   * Push current state to Gist (async). Call at well-defined moments (end of daily, after claim).
+   * `state.json` is left out when nothing in it changed (#1957), unless `canSkip` is false.
+   */
+  checkpoint(options: { canSkip?: boolean } = {}): Promise<boolean> {
+    return this.queuePush(() => this.checkpointNow({ canSkip: options.canSkip ?? true }));
   }
 
-  /** {@link checkpoint} for a task that runs in the push queue already ({@link queuePush}). */
-  async checkpointNow(): Promise<boolean> {
+  /**
+   * {@link checkpoint} for a task that runs in the push queue already ({@link queuePush}).
+   *
+   * @param options.canSkip - leave `state.json` out when the Gist held the same
+   *   at the last read. Not for a change that can be re-applied: one that
+   *   changes nothing here may still undo what another machine wrote since
+   *   that read, and only comparing with the Gist again finds that out.
+   */
+  async checkpointNow(options: { canSkip?: boolean } = {}): Promise<boolean> {
     if (!this.gistStore) return true; // not in Gist mode
-    this.gistStore.setState(serializeState(this.state));
+    this.gistStore.stageState(this.state, { canSkip: options.canSkip === true && !this.gistDegraded });
     // What was staged: a save or a hold made while the push runs is not in it.
     const pushedAt = this.saveCount;
     const heldAtStart = this.held;
@@ -1239,7 +1250,8 @@ export class StateManager {
       try {
         rawState = JSON.parse(raw);
         assertNotNewerVersion(rawState, 'Gist state');
-        this.state = inGistMode(AgentStateSchema.parse(rawState));
+        const fetched = inGistMode(AgentStateSchema.parse(rawState));
+        this.state = withCaches(fetched, this.gistStore.cachedFiles.get(CACHES_FILE_NAME));
       } catch (err) {
         // Not a bad payload: staying on old in-memory state would push it over the newer Gist.
         if (err instanceof NewerStateVersionError) throw err;

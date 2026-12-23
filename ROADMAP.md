@@ -12,7 +12,7 @@ Have an idea? Open a [Discussion](https://github.com/costajohnt/oss-autopilot/di
 
 ## Next (next 1-2 months)
 
-- [ ] Gist sync: stop syncing re-derivable caches, one sync state machine, merge by data class ([#1957](https://github.com/costajohnt/oss-autopilot/issues/1957))
+- [ ] Gist sync: one sync state machine, merge by data class (phase 1, the caches in their own file, is done) ([#1957](https://github.com/costajohnt/oss-autopilot/issues/1957))
 - [ ] Fix `config` and the MCP `config` tool for setup-only keys: some report success without applying, others are advertised but rejected ([#1887](https://github.com/costajohnt/oss-autopilot/issues/1887), [#1913](https://github.com/costajohnt/oss-autopilot/issues/1913))
 - [ ] Get the nightly live-API E2E run passing again ([#1998](https://github.com/costajohnt/oss-autopilot/issues/1998))
 

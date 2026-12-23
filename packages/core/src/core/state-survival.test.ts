@@ -226,7 +226,8 @@ describe('two tool bodies of one server pushing at once', () => {
     expect(await pushFirst).toBeNull();
     expect(await pushSecond).toBeNull();
     expect(await refresh).toBe(true);
-    expect(calls).toEqual(['start 1', 'end 1', 'start 2', 'end 2', 'start 3', 'end 3']);
+    // By its turn the refresh had nothing left to send.
+    expect(calls).toEqual(['start 1', 'end 1', 'start 2', 'end 2']);
 
     const third = adding(server, 'third/x');
     third();
