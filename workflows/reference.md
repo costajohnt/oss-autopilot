@@ -15,7 +15,7 @@ All commands support `--json` flag for structured output.
      (the helper exits 1 after a successful rebuild, so 0 and 1 both mean go).
      CI fails if this line is out of sync with the registry. -->
 <!-- BEGIN AUTO:local-only-commands -->
-Local-only commands (no GitHub token needed): `checkSetup`, `cleanup`, `config`, `dismiss`, `doctor`, `draft`, `eval`, `guidelines`, `list-mark-done`, `list-move-tier`, `local-repos`, `manifest`, `move`, `orphan-files`, `parse-issue-list`, `policy`, `pr-preflight`, `serve`, `setup`, `skip-add`, `startup`, `state`, `stats`, `status`, `strategy`, `undismiss`, `work`.
+Local-only commands (no GitHub token needed): `checkSetup`, `cleanup`, `config`, `dismiss`, `doctor`, `draft`, `eval`, `guidelines`, `list-mark-done`, `list-move-tier`, `local-repos`, `manifest`, `move`, `parse-issue-list`, `policy`, `pr-preflight`, `serve`, `setup`, `skip-add`, `startup`, `state`, `stats`, `status`, `strategy`, `undismiss`, `work`.
 <!-- END AUTO:local-only-commands -->
 
 ### Core Workflow
