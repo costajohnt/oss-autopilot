@@ -71,9 +71,6 @@ const SAMPLE: Record<string, string> = {
   squashByDefault: 'ask',
   persistence: 'gist',
   autoExtractLearnings: 'false',
-  autoFormatBeforePush: 'true',
-  trustOwnRepoWrites: 'true',
-  healthCheckFreshnessMinutes: '60',
   reviewMaxPasses: '4',
   complete: 'true',
 };
@@ -125,9 +122,6 @@ const INVALID: Record<string, string> = {
   diffTool: 'emacs',
   persistence: 'cloud',
   autoExtractLearnings: 'maybe',
-  autoFormatBeforePush: 'maybe',
-  trustOwnRepoWrites: 'maybe',
-  healthCheckFreshnessMinutes: '0',
   reviewMaxPasses: '0',
   complete: 'false',
 };

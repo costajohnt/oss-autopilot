@@ -74,8 +74,6 @@ const SCHEMAS = new Map<string, ZodType>(
     'attestation-prs': json.AttestationPRsOutputSchema,
     'compliance-score': json.ComplianceScoreOutputSchema,
     'parse-issue-list': json.ParseIssueListOutputSchema,
-    'orphan-files': json.CheckIntegrationOutputSchema,
-    'detect-formatters': json.DetectFormattersOutputSchema,
     'local-repos': json.LocalReposOutputSchema,
     'overnight report': json.OvernightReportOutputSchema,
     'overnight push-prep': json.OvernightPushPrepOutputSchema,

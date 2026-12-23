@@ -126,6 +126,14 @@ describe('AgentStateSchema', () => {
       const result = AgentStateSchema.parse({ version: 4, config: { githubUsername: '', snoozedPRs: { x: 'y' } } });
       expect(result.config).not.toHaveProperty('snoozedPRs');
     });
+
+    it.each(['autoFormatBeforePush', 'trustOwnRepoWrites', 'healthCheckFreshnessMinutes'])(
+      'strips the retired config key %s (#2014)',
+      (key) => {
+        const result = AgentStateSchema.parse({ version: 4, config: { githubUsername: '', [key]: 'any' } });
+        expect(result.config).not.toHaveProperty(key);
+      },
+    );
   });
 
   describe('invalid critical fields fail', () => {

@@ -18,7 +18,6 @@ Have an idea? Open a [Discussion](https://github.com/costajohnt/oss-autopilot/di
 
 ## Later (no fixed timeline)
 
-- [ ] Remove deprecated commands, exports and retired config keys in the next major ([#2014](https://github.com/costajohnt/oss-autopilot/issues/2014))
 - [ ] Fork prune command for forks that no longer back an open PR or unmerged work ([#1912](https://github.com/costajohnt/oss-autopilot/issues/1912))
 - [ ] Block opening a PR whose description is the empty upstream template or whose title has a WIP prefix ([#1910](https://github.com/costajohnt/oss-autopilot/issues/1910))
 - [ ] Block posting text written in a different language than the target repo ([#1909](https://github.com/costajohnt/oss-autopilot/issues/1909))
@@ -30,6 +29,7 @@ Have an idea? Open a [Discussion](https://github.com/costajohnt/oss-autopilot/di
 
 ## Shipped
 
+- [x] Remove deprecated commands, exports and retired config keys ([#2014](https://github.com/costajohnt/oss-autopilot/issues/2014))
 - [x] Work through the issues filed by the 2026-11-19 audit: [#1915](https://github.com/costajohnt/oss-autopilot/issues/1915)–[#1954](https://github.com/costajohnt/oss-autopilot/issues/1954) closed; the Gist sync redesign ([#1957](https://github.com/costajohnt/oss-autopilot/issues/1957)) moved to Next
 - [x] `pr-preflight`: one tested gate for upstream drift, base and head branch, competing work and repo cap before a PR opens ([#1952](https://github.com/costajohnt/oss-autopilot/issues/1952))
 - [x] Per-repo contribution policy records (AI policy, disclosure, CLA, commit rules, PR gate), checked before a PR opens ([#1953](https://github.com/costajohnt/oss-autopilot/issues/1953), [#2013](https://github.com/costajohnt/oss-autopilot/issues/2013))
