@@ -80,6 +80,11 @@ export function withCaches(state: AgentState, cachesJson: string | undefined): A
   return stored ? { ...state, ...newestCaches(state, stored) } : state;
 }
 
+/** `state` with the newest caches of its own and `other`. */
+export function withNewestCaches(state: AgentState, other: AgentState): AgentState {
+  return { ...state, ...newestCaches(state, other) };
+}
+
 /** The new text of `caches.json`, or null when `cachesJson` holds everything `state` has. */
 export function updatedCaches(state: AgentState, cachesJson: string | undefined): string | null {
   // Perhaps a newer release wrote it: do not replace its digest with none.

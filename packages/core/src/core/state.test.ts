@@ -1855,6 +1855,7 @@ const makeManager = () => {
     cachedFiles: new Map([['state.json', JSON.stringify(manager.getState())]]),
     lastRefreshError: null,
     getGistId: () => 'g1',
+    syncedState: () => null,
   };
   (manager as unknown as { gistStore: unknown }).gistStore = store;
   return { manager, store };
@@ -1895,6 +1896,7 @@ describe('StateManager.checkpoint gistDegraded (#1510)', () => {
     stageState: vi.fn(),
     push,
     getGistId: () => 'g1',
+    syncedState: () => null,
   });
 
   it('flips gistDegraded to true when push fails after retries', async () => {

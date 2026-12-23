@@ -24,6 +24,7 @@ function makeStore(remote: unknown) {
     cachedFiles: new Map<string, string>([['state.json', JSON.stringify(remote)]]),
     lastRefreshError: null as Error | null,
     getGistId: () => 'g1',
+    syncedState: () => null,
     stageState(state: unknown) {
       staged = JSON.stringify(state);
     },
