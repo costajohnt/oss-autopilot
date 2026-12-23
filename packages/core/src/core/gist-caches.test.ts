@@ -159,7 +159,12 @@ describe('the caches file', () => {
 
   it('comes from the state.json an older release wrote, which then loses the caches', async () => {
     const digest = digestAt('2026-06-02T00:00:00.000Z');
-    const old = { ...userState(MID), lastDigest: digest, lastDigestAt: digest.generatedAt, searchSeen: [seenAt(ISSUE)] };
+    const old = {
+      ...userState(MID),
+      lastDigest: digest,
+      lastDigestAt: digest.generatedAt,
+      searchSeen: [seenAt(ISSUE)],
+    };
     t.gists.setState('g1', old);
     const a = await start(t.a);
     expect(a.getState().lastDigest?.openPRs).toHaveLength(1);
