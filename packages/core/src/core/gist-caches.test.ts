@@ -160,22 +160,25 @@ describe('the caches file', () => {
   it.each([
     ['with state.json', true],
     ['alone', false],
-  ])('keeps a newer digest and search entries pushed since the last read, when it is sent %s', async (_, isStateSent) => {
-    const server = await start(t.a);
-    server.setLastDigest(digestAt('2026-06-02T00:00:00.000Z'));
-    await server.checkpoint();
-    const other = await start(t.b);
-    other.setLastDigest(digestAt('2026-06-03T00:00:00.000Z'));
-    other.setSearchSeen([seenAt(PR)]);
-    await other.checkpoint();
+  ])(
+    'keeps a newer digest and search entries pushed since the last read, when it is sent %s',
+    async (_, isStateSent) => {
+      const server = await start(t.a);
+      server.setLastDigest(digestAt('2026-06-02T00:00:00.000Z'));
+      await server.checkpoint();
+      const other = await start(t.b);
+      other.setLastDigest(digestAt('2026-06-03T00:00:00.000Z'));
+      other.setSearchSeen([seenAt(PR)]);
+      await other.checkpoint();
 
-    vi.stubEnv('HOME', t.a.home);
-    const record = () => server.setSearchSeen([seenAt(ISSUE)]);
-    record();
-    expect(await maybeCheckpoint(server, 'test', isStateSent ? record : undefined)).toBeNull();
-    expect(caches()?.lastDigest?.generatedAt).toBe('2026-06-03T00:00:00.000Z');
-    expect(new Set(caches()?.searchSeen?.map((entry) => entry.url))).toEqual(new Set([ISSUE, PR]));
-  });
+      vi.stubEnv('HOME', t.a.home);
+      const record = () => server.setSearchSeen([seenAt(ISSUE)]);
+      record();
+      expect(await maybeCheckpoint(server, 'test', isStateSent ? record : undefined)).toBeNull();
+      expect(caches()?.lastDigest?.generatedAt).toBe('2026-06-03T00:00:00.000Z');
+      expect(new Set(caches()?.searchSeen?.map((entry) => entry.url))).toEqual(new Set([ISSUE, PR]));
+    },
+  );
 
   it('sent alone does not hide what another machine changed in state.json', async () => {
     const a = await start(t.a);
