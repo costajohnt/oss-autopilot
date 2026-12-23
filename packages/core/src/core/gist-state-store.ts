@@ -381,6 +381,8 @@ export class GistStateStore {
   private lastRead: GistResponseData | null = null;
   /** A write whose outcome is not known: finding it in the Gist later is no conflict. */
   private unconfirmed: SentState | null = null;
+  /** The state whose caches were staged last, to merge with what the Gist holds when they are sent (#1957). */
+  private cachesFrom: AgentState | null = null;
   private octokit: OctokitLike;
   private lastRefreshAt = 0;
   private static readonly REFRESH_THROTTLE_MS = 30_000;
@@ -774,7 +776,34 @@ export class GistStateStore {
     const stateJson = serializeWithoutCaches(state);
     if (options.canSkip !== true || !this.isInGist(stateJson)) this.setState(stateJson);
     const caches = updatedCaches(state, this.cachedFiles.get(CACHES_FILE_NAME));
-    if (caches !== null) this.setDocument(CACHES_FILE_NAME, caches);
+    if (caches === null) return;
+    this.cachesFrom = state;
+    this.setDocument(CACHES_FILE_NAME, caches);
+  }
+
+  /** Bring the staged caches up to date with `remote`, the file just read: another machine may have a newer digest. */
+  private mergeStagedCaches(remote: string | undefined): void {
+    if (this.cachesFrom === null || !this.dirtyFiles.has(CACHES_FILE_NAME)) return;
+    const merged = updatedCaches(this.cachesFrom, remote) ?? remote;
+    if (merged !== undefined) this.cachedFiles.set(CACHES_FILE_NAME, merged);
+  }
+
+  /**
+   * Read `caches.json` before a push that leaves `state.json` out. Only its
+   * own baseline moves: with that of `state.json` too, the next push would
+   * not notice what another machine changed there.
+   */
+  private async refreshCachesBaseline(gistId: string): Promise<void> {
+    let remote: string | undefined;
+    try {
+      const { data } = await this.octokit.gists.get({ gist_id: gistId });
+      const contents = await this.readFiles(data);
+      remote = contents.get(CACHES_FILE_NAME);
+    } catch (err) {
+      throw this.explainReadFailure(err);
+    }
+    if (remote !== undefined) this.baselineFiles.set(CACHES_FILE_NAME, remote);
+    this.mergeStagedCaches(remote);
   }
 
   /** Whether the Gist holds `stateJson` already, with no earlier change still to send. */
@@ -902,10 +931,13 @@ export class GistStateStore {
         // No conflict — re-apply our staged dirty contents on top of the
         // refreshed remote so the write carries our edits.
         reapplyStaged();
+        this.mergeStagedCaches(this.baselineFiles.get(CACHES_FILE_NAME));
       }
       // This change is not sent yet, so whatever comes of it, it has to be made again.
       if (earlier !== null && this.lastRead !== null) await this.assertNothingReplaced(this.lastRead, earlier, false);
       if (isConflict) throw new GistConcurrencyError(preReadEtag, remoteEtag);
+    } else if (this.dirtyFiles.has(CACHES_FILE_NAME)) {
+      await this.refreshCachesBaseline(this.gistId);
     }
 
     // ── Write (unconditional) ─────────────────────────────────────────
@@ -939,8 +971,8 @@ export class GistStateStore {
     this.baselineFiles = new Map(this.cachedFiles);
     if (sent) await this.assertNothingReplaced(outcome.data, sent);
 
-    const raw = this.cachedFiles.get(STATE_FILE_NAME);
-    if (raw) {
+    // Without state.json in the push, the copy the last save wrote is newer than the one here.
+    if (sent) {
       try {
         const state = this.parseStateFromCache();
         this.writeLocalStateCache(state);

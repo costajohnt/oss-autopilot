@@ -13,7 +13,7 @@ import { pruneStateForPersist } from './state-prune.js';
 import { AgentStateSchema } from './state-schema.js';
 import type { AgentState } from './types.js';
 
-/** Gist file with the caches. Last write wins, like the other documents; the newest digest is the one used. */
+/** Gist file with the caches. Never a conflict: a push merges in what the file holds, and the newest digest wins. */
 export const CACHES_FILE_NAME = 'caches.json';
 
 type GistCaches = Pick<AgentState, 'lastDigest' | 'lastDigestAt' | 'searchSeen'>;
@@ -53,8 +53,14 @@ function parseCaches(json: string | undefined): GistCaches | null {
   }
 }
 
+/** How far another machine's clock may run ahead. */
+const CLOCK_SKEW_MS = 5 * 60_000;
+
+/** When the digest was made; -1 without one. One from the future counts as the oldest, or it would block every new one. */
 function digestTime(caches: GistCaches): number {
-  return Date.parse(caches.lastDigest?.generatedAt ?? '') || 0;
+  if (!caches.lastDigest) return -1;
+  const at = Date.parse(caches.lastDigest.generatedAt) || 0;
+  return at > Date.now() + CLOCK_SKEW_MS ? 0 : at;
 }
 
 /** The newer digest, that of `state` when they are equally old, and every search entry with its latest stamp. */
@@ -76,6 +82,8 @@ export function withCaches(state: AgentState, cachesJson: string | undefined): A
 
 /** The new text of `caches.json`, or null when `cachesJson` holds everything `state` has. */
 export function updatedCaches(state: AgentState, cachesJson: string | undefined): string | null {
+  // Perhaps a newer release wrote it: do not replace its digest with none.
+  if (cachesJson !== undefined && !state.lastDigest && parseCaches(cachesJson) === null) return null;
   const pruned = pruneStateForPersist(withCaches(state, cachesJson));
   const caches = JSON.stringify({
     lastDigest: pruned.lastDigest,

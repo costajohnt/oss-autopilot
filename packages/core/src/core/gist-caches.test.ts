@@ -110,7 +110,7 @@ describe('two machines', () => {
     expect(await a.checkpoint()).toBe(true);
     expect(a.hasUnpushedChanges()).toBe(false);
     expect(update.mock.calls.map(([{ files }]) => Object.keys(files))).toEqual([[CACHES_FILE_NAME]]);
-    expect(read).not.toHaveBeenCalled();
+    expect(read).toHaveBeenCalledTimes(1);
 
     expect(stateFile().config?.dismissedIssues).toEqual({ [ISSUE]: MID });
     for (const machine of [t.a, t.b]) {
@@ -155,6 +155,65 @@ describe('the caches file', () => {
     await server.checkpoint();
     expect(caches()?.lastDigest?.generatedAt).toBe('2026-06-03T00:00:00.000Z');
     expect(caches()?.searchSeen?.map((entry) => entry.url)).toEqual([ISSUE]);
+  });
+
+  it.each([
+    ['with state.json', true],
+    ['alone', false],
+  ])('keeps a newer digest and search entries pushed since the last read, when it is sent %s', async (_, isStateSent) => {
+    const server = await start(t.a);
+    server.setLastDigest(digestAt('2026-06-02T00:00:00.000Z'));
+    await server.checkpoint();
+    const other = await start(t.b);
+    other.setLastDigest(digestAt('2026-06-03T00:00:00.000Z'));
+    other.setSearchSeen([seenAt(PR)]);
+    await other.checkpoint();
+
+    vi.stubEnv('HOME', t.a.home);
+    const record = () => server.setSearchSeen([seenAt(ISSUE)]);
+    record();
+    expect(await maybeCheckpoint(server, 'test', isStateSent ? record : undefined)).toBeNull();
+    expect(caches()?.lastDigest?.generatedAt).toBe('2026-06-03T00:00:00.000Z');
+    expect(new Set(caches()?.searchSeen?.map((entry) => entry.url))).toEqual(new Set([ISSUE, PR]));
+  });
+
+  it('sent alone does not hide what another machine changed in state.json', async () => {
+    const a = await start(t.a);
+    a.updateConfig({ excludeRepos: ['some/repo'] });
+    await a.checkpoint();
+    const b = await start(t.b);
+    b.dismissIssue(ISSUE, MID);
+    await b.checkpoint();
+
+    vi.stubEnv('HOME', t.a.home);
+    a.setLastDigest(digestAt('2026-06-02T00:00:00.000Z'));
+    await a.checkpoint();
+    const exclude = () => a.updateConfig({ excludeRepos: ['some/repo', 'other/repo'] });
+    exclude();
+    expect(await maybeCheckpoint(a, 'test', exclude)).toBeNull();
+    expect(stateFile().config?.dismissedIssues).toEqual({ [ISSUE]: MID });
+    expect(stateFile().config?.excludeRepos).toEqual(['some/repo', 'other/repo']);
+  });
+
+  it('a digest from a clock that runs ahead does not block new ones', async () => {
+    const a = await start(t.a);
+    a.setLastDigest(digestAt('2999-01-01T00:00:00.000Z'));
+    await a.checkpoint();
+    const b = await start(t.b);
+    expect(b.getState().lastDigest?.openPRs).toHaveLength(1);
+    b.setLastDigest(digestAt('2026-06-03T00:00:00.000Z'));
+    await b.checkpoint();
+    expect(caches()?.lastDigest?.generatedAt).toBe('2026-06-03T00:00:00.000Z');
+  });
+
+  it('is left alone when it cannot be read and this machine has no digest', async () => {
+    const files = t.gists.gists.get('g1');
+    if (files) files[CACHES_FILE_NAME] = '{"lastDigest":{"generatedAt":7}}';
+    const a = await start(t.a);
+    a.updateConfig({ excludeRepos: ['some/repo'] });
+    await a.checkpoint();
+    expect(stateFile().config?.excludeRepos).toEqual(['some/repo']);
+    expect(caches()).toEqual({ lastDigest: { generatedAt: 7 } });
   });
 
   it('comes from the state.json an older release wrote, which then loses the caches', async () => {

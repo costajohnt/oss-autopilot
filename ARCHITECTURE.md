@@ -335,7 +335,7 @@ Shelving, overrides, and dismissing state lives inside `config: AgentConfig`:
 
 ### Gist files
 
-`state.json` holds the state without `lastDigest`, `lastDigestAt` and `searchSeen`. Every run derives those again, so they are in `caches.json` (#1957). A push of `state.json` is compared with the Gist first and refused when another machine changed it; `caches.json` is last write wins, and the newest digest is the one used. A run that changed only the caches writes only `caches.json`, so it cannot conflict with a change on another machine. An older release reads such a Gist as state without a digest; one it writes back into `state.json` is used while it is the newest. `~/.oss-autopilot/state-cache.json` holds both together.
+`state.json` holds the state without `lastDigest`, `lastDigestAt` and `searchSeen`. Every run derives those again, so they are in `caches.json` (#1957). A push of `state.json` is compared with the Gist first and refused when another machine changed it; `caches.json` is never refused: what the Gist holds is merged in, and the newest digest is the one used. A run that changed only the caches writes only `caches.json`, so it cannot conflict with a change on another machine. An older release reads such a Gist as state without a digest; one it writes back into `state.json` is used while it is the newest. `~/.oss-autopilot/state-cache.json` holds both together.
 
 ### Per-Machine Settings (`~/.oss-autopilot/local-config.json`)
 
