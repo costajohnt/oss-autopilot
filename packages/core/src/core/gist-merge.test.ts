@@ -140,7 +140,11 @@ describe('mergeStates', () => {
   it('a claim taken over here does not go down with the one it replaced', () => {
     const base = stateWith({}, { workClaims: [claim('b', 1)] });
     const ours = stateWith({}, { workClaims: [claim('a', 1)] });
-    const { state, refusedClaims } = mergeStates(base, ours, stateWith({ minStars: 7 }, { workClaims: base.workClaims }));
+    const { state, refusedClaims } = mergeStates(
+      base,
+      ours,
+      stateWith({ minStars: 7 }, { workClaims: base.workClaims }),
+    );
     expect(state.workClaims.map(({ session }) => session)).toEqual(['a']);
     expect(refusedClaims).toEqual([]);
   });
