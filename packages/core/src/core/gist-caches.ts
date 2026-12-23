@@ -46,7 +46,7 @@ export function isSameState(a: string, b: string): boolean {
 function parseCaches(json: string | undefined): GistCaches | null {
   if (json === undefined) return null;
   try {
-    return GistCachesSchema.parse(JSON.parse(json)) as GistCaches;
+    return GistCachesSchema.parse(JSON.parse(json));
   } catch (err) {
     debug('gist-store', `${CACHES_FILE_NAME} cannot be read; the next run writes it again`, err);
     return null;
