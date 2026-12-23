@@ -1,5 +1,12 @@
 # Changelog
 
+## [5.13.7](https://github.com/costajohnt/oss-autopilot/compare/mcp-v5.13.6...mcp-v5.13.7) (2026-12-23)
+
+
+### Bug Fixes
+
+* **mcp:** bundle @oss-autopilot/core 4.0.0 ([376eb92](https://github.com/costajohnt/oss-autopilot/commit/376eb92a14e2dc7e12edad99ac537b688d73169b))
+
 ## [5.13.6](https://github.com/costajohnt/oss-autopilot/compare/mcp-v5.13.5...mcp-v5.13.6) (2026-12-23)
 
 
