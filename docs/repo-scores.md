@@ -113,21 +113,29 @@ Issue-scout adds two scout-specific layers on top of it (issue quality and user-
 | Factor | Weight | Criteria |
 |---|---|---|
 | Activity | 25% | Commits in last 30 days |
-| PR speed | 25% | Avg PR merge time < 7 days (computed from `createdAt`→`mergedAt` on recent merged PRs) |
-| Merge rate | 20% | More than 70% of opened PRs merged (last 90 days) |
+| PR speed | 25% | Avg PR merge time < 7 days (computed from `createdAt`→`mergedAt` on merged PRs opened in the last 90 days) |
+| Merge rate | 20% | More than 70% of the PRs opened in the last 90 days merged. PRs still open count as not merged; bots' PRs are left out. A repo with more than 1,000 such PRs is judged on the newest 1,000, and `mergeRate.incomplete` says so |
 | Responsiveness | 15% | Issues get responses within 3 days |
 | Guidelines | 10% | CONTRIBUTING.md, issue templates, PR templates |
 | Stability | 5% | Not archived, regular releases |
+
+**Merge rate note:** merges of PRs opened before the 90-day window are not counted, so a 0% merge rate can mean "slow" and not "never merges".
+
+**Unknown merge rate:** in two cases PR speed and merge rate are left out of the score, `mergeRate.unknownReason` says why, and the verdict is at best `proceed_with_caution`:
+
+- `lands_by_closing`: the default branch has commits in the last 30 days, at least 20 PRs were finished, and fewer than 5% of those are marked merged. Some projects push the change themselves and then close the PR. A project that rejects outside PRs looks the same, so read a few closed PRs.
+- `too_early`: nothing merged, and no PR is at least 14 days old.
 
 **Tooling note:** "time to first review" is *not* available from `gh pr list --json`. If you want that metric, fetch `gh api repos/OWNER/REPO/pulls/PULL_NUMBER/reviews` per PR — otherwise omit the metric. Don't fabricate it from list metadata.
 
 ### Success Likelihood Score
 
-The CLI returns `grade: {score, reason}` (a 1-10 number) in `vet --json`. Algorithm: each signal (PR speed, merge rate, responsiveness) lands in a band — 10 / 7 / 4 / 1 (best→worst) — the overall score is the worst of the three, dropping one band if any value is unknown. Source: `packages/core/src/core/issue-grading.ts`. Display the score verbatim — e.g., `10/10 (~2-day avg response)`, `1/10 (unresponsive maintainers)`.
+The CLI returns `grade: {score, reason}` (a 1-10 number) in `vet --json`. Algorithm: each signal (PR speed, merge rate, responsiveness) lands in a band — 10 / 7 / 4 / 1 (best→worst) — the overall score is the worst of the three, dropping one band if any value is unknown. Response time comes from your own PRs; in a repo where you have fewer than 3 recent ones nothing measures it, so it is left out (the reason says `response time not measured`) and costs no band. Source: `packages/core/src/core/issue-grading.ts`. Display the score verbatim — e.g., `10/10 (~2-day avg response)`, `1/10 (unresponsive maintainers)`.
 
 ### Red Flags
 
 - No commits in 60+ days
+- None of the PRs opened in the last 90 days merged (unless the merge rate is unknown, see above)
 - PRs unreviewed for 30+ days
 - Many closed PRs without merge
 - Archived repository

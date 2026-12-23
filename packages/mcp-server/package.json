@@ -1,6 +1,6 @@
 {
   "name": "@oss-autopilot/mcp",
-  "version": "5.13.4",
+  "version": "5.13.5",
   "mcpName": "io.github.costajohnt/oss-autopilot",
   "description": "MCP server for OSS Autopilot — exposes PR tracking, issue discovery, and contribution management as MCP tools",
   "type": "module",
@@ -21,14 +21,14 @@
     "zod": "^4.6.7",
     "@modelcontextprotocol/server": "^2.5.0",
     "@modelcontextprotocol/node": "^2.1.2",
-    "@types/node": "^26.6.11",
+    "@types/node": "^26.6.12",
     "esbuild": "^0.28.2",
-    "tsx": "^4.23.15",
+    "tsx": "^4.23.16",
     "typescript": "^6.0.3",
     "@vitest/coverage-v8": "^5.1.2",
     "vitest": "^5.1.2",
     "@modelcontextprotocol/client": "^2.5.0",
-    "@oss-autopilot/core": "^3.46.1"
+    "@oss-autopilot/core": "^3.46.2"
   },
   "engines": {
     "node": ">=22"

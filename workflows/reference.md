@@ -15,7 +15,7 @@ All commands support `--json` flag for structured output.
      (the helper exits 1 after a successful rebuild, so 0 and 1 both mean go).
      CI fails if this line is out of sync with the registry. -->
 <!-- BEGIN AUTO:local-only-commands -->
-Local-only commands (no GitHub token needed): `checkSetup`, `cleanup`, `config`, `detect-formatters`, `dismiss`, `doctor`, `draft`, `eval`, `guidelines`, `list-mark-done`, `list-move-tier`, `local-repos`, `manifest`, `move`, `orphan-files`, `parse-issue-list`, `policy`, `pr-preflight`, `serve`, `setup`, `skip-add`, `startup`, `stats`, `status`, `strategy`, `undismiss`, `work`.
+Local-only commands (no GitHub token needed): `checkSetup`, `cleanup`, `config`, `detect-formatters`, `dismiss`, `doctor`, `draft`, `eval`, `guidelines`, `list-mark-done`, `list-move-tier`, `local-repos`, `manifest`, `move`, `orphan-files`, `parse-issue-list`, `policy`, `pr-preflight`, `serve`, `setup`, `skip-add`, `startup`, `state`, `stats`, `status`, `strategy`, `undismiss`, `work`.
 <!-- END AUTO:local-only-commands -->
 
 ### Core Workflow
@@ -27,7 +27,7 @@ Local-only commands (no GitHub token needed): `checkSetup`, `cleanup`, `config`,
 # Daily check (syncs and checks all PRs)
 <prefix> daily --json
 
-# Status overview (local-only)
+# Status overview (local-only). lastRunAt is when daily, or a dashboard refresh, last saved a digest; absent before the first one.
 <prefix> status --json
 
 # On-demand contribution strategy snapshot (#1243). Always runs against local
@@ -37,12 +37,14 @@ Local-only commands (no GitHub token needed): `checkSetup`, `cleanup`, `config`,
 
 # Overnight prepare-and-queue run (#1574): daily check, prepare/judgment
 # buckets, morning report under ~/.oss-autopilot/reports/. Never pushes,
-# posts, or merges. `record` appends a branch an agent prepared; `schedule`
+# posts, or merges. `record` appends a branch an agent prepared; `publish`
+# sends the finished report to the Gist and the handoff directory; `schedule`
 # renders (or with --install writes) the launchd plist for /oss-overnight.
 # `push-prep` (#1698) is the post-tick scheduler step, never run by the model:
 # pushes each recorded branch to prep/<branch> on the user's fork only.
 <prefix> overnight run --json
 <prefix> overnight record --url <url> --branch <name> [--worktree <path>] [--note <text>] --json
+<prefix> overnight publish --report <report-path> --run-at <iso> --json
 <prefix> overnight push-prep [--dry-run] --json
 <prefix> overnight schedule [--hour <n>] [--claude-path <path>] [--install] --json
 ```
@@ -65,7 +67,7 @@ Local-only commands (no GitHub token needed): `checkSetup`, `cleanup`, `config`,
 # Deep-vet a specific issue
 <prefix> vet <issue-url> --json
 
-# Re-vet every available issue in the curated list (--prune drops completed, terminal-status (Done/Skip/Dropped/Merged/Closed), and low-score (<6) items)
+# Re-vet every available issue in the curated list (--prune drops completed, terminal-status (Done/Skip/Dropped/Merged/Closed), and low-score (<6) items, and every other copy of a completed or terminal-status item)
 <prefix> vet-list --json [--prune]
 
 # Fill missing outcome-ledger fields (opened date, closing issue, close reason, list vet score); safe to re-run
@@ -171,11 +173,13 @@ The draft protocol, "Before drafting a comment" and "Approval to post" live in [
 <prefix> work claim <url> --kind <implementation|pr> --session <name> [--branch <b>] [--worktree <path>] [--run-id <id>] [--ttl <hours>] [--takeover] --json
 <prefix> work finish <issue-url> --session <name> --json      # branch ready to collect; refused if another session holds it; claim: null = not recorded
 <prefix> work release <url> --json                            # drop one claim
-<prefix> work release <url> --pr <pr-url> --json             # after pr-create: also record the PR for the pacing caps
+<prefix> work release <url> --pr <pr-url> --json             # also record the PR for the pacing caps (pr-create does it too; needed after its recordWarning)
 <prefix> work release --session <name> [--kind pr] --json     # drop a session's claims (Session End)
 <prefix> work list --json                                     # live claims (Gist mode: refreshed first, throttled; warnings[] when the refresh failed and the list may be stale)
 
-# Fetch the target repo's PR description template (used by the draft-first workflow)
+# Fetch the target repo's PR description templates (used by the draft-first workflow). templates[] has every one
+# (source, template), wherever the repo or its organisation keeps them; template is the default one, null when no
+# template has the default name (then pick from templates[], if any). error set: they could not be read, so "none" is not known.
 <prefix> pr-template <owner/repo> --json
 
 # Check owner/repo against the per-repo open-PR cap (maxOpenPRsColdRepo / maxOpenPRsPerRepo)
@@ -183,13 +187,18 @@ The draft protocol, "Before drafting a comment" and "Approval to post" live in [
 <prefix> repo-cap <owner/repo> --json
 
 # List your forks and which could be deleted (#1912). A fork is prunable only when no open PR (by any account) has
-# it as head or targets it, every branch tip you authored or committed was the head of a merged or closed PR into
+# it as head or targets it, no closed or merged PR targets it (its commits may live only in the fork), every branch tip you authored or committed was the head of a merged or closed PR into
 # another repository or was merged into one (PR state, not ancestry; a PR merged inside the fork does not count),
-# local state does not refer to it, and it (or its parent) is not on keepForks. A tip authored and committed under
-# an email not linked to your account and dated before the fork was created is not recognised as yours. Dry run by default; the output
-# carries setDigest and, when something is prunable, the exact apply command. Never run --apply yourself: deleting
+# local state does not refer to it, and it (or its parent) is not on keepForks (names resolved through renames; a stored repo that is itself a fork also protects its parent and source).
+# A fork named like a referenced repo that GitHub does not return (unresolvedReferences) is kept too. A tip authored and committed under
+# an email not linked to your account and dated before the fork was created is not recognised as yours. Every other
+# branch without a finished PR must be in the parent (compared with its default branch, then its branch of the same
+# name); a fork with a release, a tag the parent lacks, or a tag the parent moved off a commit it no longer has is kept, and anything that cannot be read or compared keeps
+# the fork. Each prunable fork lists its branches with tip and why they are safe (safeBranches). Dry run by default; the output
+# carries setDigest (fork names and branch tips) and, when something is prunable, the exact apply command. Never run --apply yourself: deleting
 # forks is the user's decision in a terminal. It needs the delete_repo scope (gh auth refresh -h github.com -s
-# delete_repo, which the user runs), refuses when the set differs from the dry run's digest, re-checks each fork
+# delete_repo, which the user runs), refuses when the set differs from the dry run's digest or a keepForks entry names
+# no repository GitHub returns (unresolvedKeepForks), re-checks each fork
 # right before its delete, and is refused in unattended runs. The MCP fork-prune tool is the dry run only.
 <prefix> fork-prune --json
 
@@ -202,21 +211,36 @@ The draft protocol, "Before drafting a comment" and "Approval to post" live in [
 # disclosure-required repo needs. --title-file: the staged title, which fails with a WIP marker unless --draft.
 # --template-file: the repo's PR template; body lines copied from it do not count as a description. The match is
 # whole-line, so a placeholder edited by one character counts as prose.
+# A title, a body or an issue makes it a new PR: repo-cap and pacing then run, with or without an issue (#2130). With no
+# issue given, the first one of the target repo the body closes is checked; competing-work warns about any other issue
+# the body or a branch commit closes. acceptKeys on a check lists the keys pr-create --accept needs for it. The base field is always a plain
+# branch name (the command fails on any other), and remoteRepo is the repository the remote field points at.
 # pr-description comes back skipped without --title-file and --body-file: the gate did not run.
 # pacing fails with "deferred:" at a maxNewPrsPerDay / maxNewForksPerDay cap. The fork cap is a soft limit: it counts a repo's
 # first known PR as a new fork and gates only a PR from a clone with no fork remote of the user's.
+# upstream-drift compares the first 500 changed files and commit-rules the newest 200 commits: past that they warn
+# (state partial) and say how many were not looked at.
 # pr-language fails when the staged title or body (scored apart) is mostly in a non-Latin script the repo's docs do
 # not use (#1909). The title drops its Conventional Commits prefix and fails only when over two thirds of its letters
 # are foreign, so `Add 微信支付 support` passes. --allow-script-mismatch makes it a warning.
 <prefix> pr-preflight [issue-url-or-number] [--dir <path>] [--base <branch>] [--fetch] [--local] [--title-file "<draft-path>"] [--body-file "<draft-path>"] [--template-file "<draft-path>"] [--draft] [--allow-script-mismatch] --json
 
 # The only way to open a PR (#2085): fetches the target branch and runs the preflight checks on the staged title and
-# body (pr-description always runs). It creates nothing on a failed GitHub read, a fail, or a warn whose <id>:<state> key
-# is not in --accept (the state is competing-work's verdict, else the status; a refusal prints each key in brackets);
-# competing-work is the only fail --accept can pass. --head is <fork-owner>:<branch> (owner: you or the target
-# repo's owner), must be the branch checked out in --dir, and must be pushed at the checked commit. It then opens the PR
-# with exactly that title, body and --draft value. Refused when unattended.
-<prefix> pr-create [issue-url-or-number] --head <owner:branch> --title-file "<draft-path>" --body-file "<draft-path>" [--template-file "<draft-path>"] [--dir <path>] [--base <branch>] [--draft] [--allow-script-mismatch] [--accept <id:state,...>] --json
+# body (pr-description, repo-cap and pacing always run). It creates nothing on a failed GitHub read, a fail, or a warn
+# whose <id>:<state> keys are not all in --accept (a check's acceptKeys, one per reason it warns; a refusal prints them
+# in brackets); competing-work is the only fail --accept can pass. States: upstream-drift overlap, behind, stale,
+# no-remote, no-base, partial; base-branch not-default, fork, renamed-default; head-branch default-branch, no-username,
+# no-fork; repo-cap excluded, at-cap; repo-policy one per rule; commit-rules the broken rule ids, partial;
+# competing-work its verdict, other-issues; working-tree and pr-language warn.
+# --template-file: only its lines that the repo's own templates have (read from GitHub) are exempt from the
+# description check; templateNote says how many, or that the read failed and none is.
+# The new PR is recorded for the pacing caps; recordWarning set: the PR is open, but record it with work release --pr.
+# --expect-title-sha256 and --expect-body-sha256 are the hashes draft show returned for the text the user approved; a
+# file changed since is refused. --head defaults to the checked-out branch in the repo origin points at (#2142); given,
+# it is <fork-owner>:<branch> (owner: you or the target repo's owner). The head must be the branch checked out in --dir
+# and pushed at the checked commit. It then opens the PR with exactly that title, body and --draft value, and reports
+# every skipped check. Refused when unattended.
+<prefix> pr-create [issue-url-or-number] --title-file "<draft-path>" --expect-title-sha256 <hex> --body-file "<draft-path>" --expect-body-sha256 <hex> [--head <owner:branch>] [--template-file "<draft-path>"] [--dir <path>] [--base <branch>] [--draft] [--allow-script-mismatch] [--accept <id:state,...>] --json
 
 # Compute the fresh repo health rubric (1–10 rubricScore + verdict) for owner/repo;
 # includes the cached historyScore when one exists (#1271, #1465 — docs/repo-scores.md)
@@ -224,7 +248,8 @@ The draft protocol, "Before drafting a comment" and "Approval to post" live in [
 
 # Per-repo contribution policy (#1953): aiPolicy (allowed | disclosure-required | banned | unknown),
 # cla (none | required | unknown), commitRules, prGate (none | claim-first | maintainer-label |
-# collaborators-only | unknown), maxOpenAiPRs. vet records what it reads from CONTRIBUTING unreviewed;
+# collaborators-only | unknown), maxOpenAiPRs, aiPolicyCaution (true: the docs have a phrase that may
+# restrict AI work, or a ban beside a permission, read it in context; set clears it). vet records what it reads from CONTRIBUTING unreviewed;
 # set records what the user confirmed (refused unattended; vet never overwrites it). A repo in
 # aiPolicyBlocklist reads as banned whatever is stored; set --ai-policy banned adds the repo to that list and
 # any other --ai-policy takes it off (reset leaves it). disclosureText and sources come back fenced.
@@ -255,7 +280,7 @@ The draft protocol, "Before drafting a comment" and "Approval to post" live in [
 ### Configuration
 
 ```bash
-# View/set config (local-only)
+# View/set config (local-only): no key shows everything, a key alone reads that setting, key and value set it
 <prefix> config [key] [value] --json
 
 # List every known config key with descriptions (local-only)
@@ -279,13 +304,15 @@ The draft protocol, "Before drafting a comment" and "Approval to post" live in [
 The canonical list of config keys lives in
 `config-registry.ts` in the oss-autopilot repository source (core package; not shipped with the plugin). Run `config --list-keys` to see
 the live list: `config <key> <value>` sets every key except the `(auto)` ones,
-and keys tagged `[setup]` or `[both]` also work with `setup --set`. Unknown keys are
-rejected with a did-you-mean suggestion.
+and keys tagged `[setup]` or `[both]` also work with `setup --set`. `config <key>` alone
+reads a setting, by its key or, for the lists the mutators edit, by the list's name
+(`config excludeRepos`); a list mutator such as `add-label` needs a value. Unknown keys are rejected with a did-you-mean suggestion.
 
 ### Utilities
 
 ```bash
-# Scan for local git repos
+# List local git repos: a scan under a day old is reused unless --scan is given.
+# --paths scans other folders once; that result is not stored.
 <prefix> local-repos --json [--scan] [--paths <dirs...>]
 
 # System-health diagnostic (token, bundle, state, scout, rate limit, stale data)
@@ -323,7 +350,7 @@ rejected with a did-you-mean suggestion.
 | `--reset` | `setup` | Re-run the setup wizard even if already complete. |
 | `--set key=value` | `setup` | Apply settings non-interactively. Repeatable. Unknown keys are rejected with a did-you-mean suggestion. |
 | `--list-keys` | `config` | Dump every known config key with descriptions (alternative to `--json`). |
-| `--prune` | `vet-list` | Remove completed, terminal-status (Done/Skip/Dropped/Merged/Closed), and low-score (<6) items from the curated list file after re-vetting. |
+| `--prune` | `vet-list` | Remove completed, terminal-status (Done/Skip/Dropped/Merged/Closed), and low-score (<6) items from the curated list file after re-vetting. An issue that is listed twice goes entirely once one copy is completed or has a terminal status; a low score removes only its own copy. |
 | `--path <file>` | `skip-add` | Override the configured `skippedIssuesPath` for a single invocation. |
 | `--list-path <file>` | `list-move-tier`, `list-mark-done` | Override the configured `issueListPath` for a single invocation. Workflows leave it out so a stored path never reaches shell text. |
 
@@ -521,6 +548,96 @@ When working on contributions to external repositories, the maintainer's judgmen
 - **Never substitute TODOs for requested changes.** If a maintainer asks for a change in this PR, make the change. Do not propose deferring to a follow-up unless the maintainer suggested it.
 
 This principle applies across all agents (`pr-responder`, `pre-commit-reviewer`, etc.) and all workflows (`pre-commit-review`, `draft-first-workflow`, etc.).
+
+---
+
+## Rebase Push Protocol
+
+The one procedure for pushing a rebased PR branch. Every workflow and agent that rebases points here instead of restating the steps (#2160, #2161). `<branch>` is the PR branch, `origin` the remote that holds it (the user's fork), `upstream/<base>` the PR's base branch, `<number>` the PR number and `<owner/repo>` the repository the PR is open against.
+
+**Names.** `<branch>` and `<base>` are the PR's `headRefName` and `baseRefName`: names other people chose, in repositories other people control. Before either goes into a command, check that it consists of letters, digits, `.`, `_`, `/` and `-` and does not start with `-` or `/` (the CLI's `BRANCH_NAME_PATTERN`, #2174). A name that fails the check goes in no command, quoted or not: report it and stop. The blocks below quote every name and name the branch they act on, so they never rebase or push whatever happens to be checked out.
+
+**Approval.** A rebase is run locally without asking: it replays existing commits and changes nothing on GitHub. Pushing it is a force-push under the user's identity, and SECURITY.md keeps a human in the loop on every state-changing GitHub call, so a rebase is pushed only when both hold:
+
+1. **No active review on the PR.** `reviewDecision` from `gh pr view <number> --repo <owner/repo> --json reviewDecision` is not `CHANGES_REQUESTED`, and `data.reviews` from `comments <pr-url> --include-own --json` has no review by someone other than the user (`reviewDecision` stays empty on repos that require no review, so a review in `data.reviews` counts even then). With an active review the branch gets new commits on top, never a rebase; report it as Tier 2. A lookup that fails, or returns `success: false` or a truncated list, is not a clean result: no rebase and no push until it succeeds. The check is run before step 0 and again right before step 3 (a review can arrive while the branch sits rebased locally, or while the user is asked).
+2. **The user approved pushing this PR's branch**, by PR and branch name, in this session (one `AskUserQuestion` may cover up to three rebased PRs; a PR not named in an answered question is not approved). Selecting "Work through all issues" approves the local rebases, not the pushes. An agent without the `AskUserQuestion` tool (the general-purpose agents Phase A dispatches) cannot ask, so it runs steps 0 to 2, reports the saved tip, and leaves the push to the main session; `pr-health-checker` has the tool and asks per push itself.
+
+**Steps.** Four Bash calls, one fenced block each, in this order, from inside the clone (the working directory resets between Bash calls, so start each call with `cd "<clone path>" &&`; `git -C` is not enough, the blocks run several git commands). Every block prints a line starting with `STOP:` and exits non-zero when it must not continue: report that line, do not run the next block, and never do by hand what the block refused. Any other non-zero exit stops the attempt the same way. Step 1 saves the remote tip in a git ref, `refs/oss-autopilot/pre-rebase/<branch>`, because shell variables do not survive between Bash calls and the push may happen in a later turn or a later session. Enter at step 0 both when the branch is behind and when that ref exists: after a local rebase the branch is not behind, and the ref is the only trace of a push still pending.
+
+0. **Preconditions.** A shallow clone rebases a squashed history and brings back files upstream deleted, a dirty tree makes git refuse half-way, and a branch checked out in another worktree would leave the rebase to act on whatever is checked out here.
+   ```bash
+   # Rebase Push Protocol, step 0: preconditions
+   git rev-parse --git-dir >/dev/null 2>&1 || { echo "STOP: not inside the clone; cd into it first"; exit 1; }
+   [ "$(git rev-parse --is-shallow-repository)" = false ] || git fetch --unshallow origin || { echo "STOP: shallow clone, and git fetch --unshallow origin failed"; exit 1; }
+   [ "$(git rev-parse --is-shallow-repository)" = false ] || { echo "STOP: still a shallow clone after --unshallow"; exit 1; }
+   git diff --quiet && git diff --cached --quiet || { echo "STOP: uncommitted changes in the working tree; commit or stash them first"; exit 1; }
+   git switch "<branch>" || { echo "STOP: cannot check out <branch> here (no such local branch, or it is checked out in another worktree)"; exit 1; }
+   ```
+1. **Record the remote tip.** Fetch both remotes (a failed fetch must not leave the comparison running against a stale ref), confirm `origin/<branch>` is the PR head GitHub reports (otherwise `origin` is not the fork the PR comes from, or GitHub could not be read), then save the tip only when the local branch contains every remote commit.
+   ```bash
+   # Rebase Push Protocol, step 1: record the remote tip
+   git fetch origin "<branch>" && git fetch upstream "<base>" || { echo "STOP: fetch failed; nothing compared, nothing saved"; exit 1; }
+   git rev-parse --verify --quiet "refs/remotes/origin/<branch>" >/dev/null || { echo "STOP: origin has no branch <branch> (deleted, or origin is not the fork)"; exit 1; }
+   git rev-parse --verify --quiet "refs/remotes/upstream/<base>" >/dev/null || { echo "STOP: the fetch did not update refs/remotes/upstream/<base> (check the upstream remote's fetch refspec)"; exit 1; }
+   [ "$(git rev-parse "refs/remotes/origin/<branch>")" = "$(gh pr view <number> --repo "<owner/repo>" --json headRefOid --jq .headRefOid)" ] || { echo "STOP: origin/<branch> is not the head of PR #<number> (wrong remote, or GitHub could not be read)"; exit 1; }
+   saved="refs/oss-autopilot/pre-rebase/<branch>"
+   if ! git merge-base --is-ancestor "refs/remotes/origin/<branch>" "refs/heads/<branch>" && git merge-base --is-ancestor "refs/heads/<branch>" "refs/remotes/origin/<branch>"; then
+     # Only behind (tested first: after an aborted rebase a saved ref is stale, not a sign of a local rebase).
+     git update-ref -d "$saved"
+     git switch "<branch>" && git merge --ff-only "refs/remotes/origin/<branch>" || { echo "STOP: fast-forward to origin/<branch> failed"; exit 1; }
+     echo "fast-forwarded <branch> to origin/<branch>"
+   fi
+   if git merge-base --is-ancestor "refs/remotes/origin/<branch>" "refs/heads/<branch>"; then
+     git update-ref "$saved" "refs/remotes/origin/<branch>" || { echo "STOP: could not save the remote tip in $saved"; exit 1; }
+     echo "saved remote tip $(git rev-parse "$saved")"
+     echo "local commits not on GitHub (the push publishes them too): $(git rev-list --count "refs/remotes/origin/<branch>..refs/heads/<branch>")"
+   elif [ "$(git rev-parse --verify --quiet "$saved")" = "$(git rev-parse "refs/remotes/origin/<branch>")" ]; then
+     # An earlier run rebased and did not push. Compare by patch, without the upstream commits the rebase brought in.
+     # A merge commit on the remote has no patch to compare and may carry its own change (step 2 is skipped here), so any merge there stops.
+     merges=$(git rev-list --merges "refs/remotes/origin/<branch>" "^refs/heads/<branch>" "^refs/remotes/upstream/<base>") || { echo "STOP: could not list the remote's merge commits"; exit 1; }
+     [ -z "$merges" ] || { git log --merges --oneline "refs/remotes/origin/<branch>" "^refs/heads/<branch>" "^refs/remotes/upstream/<base>"; echo "STOP: the remote carries merge commits the local branch does not; do not push"; exit 1; }
+     diff=$(git log --cherry-pick --left-right --no-merges --format='%m %h %s' "refs/remotes/origin/<branch>...refs/heads/<branch>" "^refs/remotes/upstream/<base>") || { echo "STOP: could not compare the remote and local branches"; exit 1; }
+     printf '%s\n' "$diff"
+     if printf '%s\n' "$diff" | grep -q '^<'; then echo "STOP: the remote has commits (lines starting with <) the local branch does not carry; do not push"; exit 1; fi
+     echo "retry: the only difference from the saved tip is the local rebase; lines starting with > are local commits the push also publishes (name them in the approval). Skip step 2."
+   else
+     if git rev-parse --verify --quiet "$saved" >/dev/null; then
+       git log --oneline "$saved..refs/remotes/origin/<branch>"
+       echo "STOP: someone pushed to <branch> after the saved tip (the commits above); the user decides how to fold them in. Never rebase over commits the user has not seen."; exit 1
+     fi
+     git log --oneline --left-right "refs/remotes/origin/<branch>...refs/heads/<branch>"
+     echo "STOP: no saved tip, and the local <branch> neither contains nor is contained in origin/<branch> (< remote only, > local only, above): it was rebased outside the protocol, or someone pushed. The user decides; nothing is pushed from this state."; exit 1
+   fi
+   ```
+   Report the saved tip and the count of local commits not on GitHub (or the `>` lines of a retry): they go into the approval question ("also pushes N local commits not on GitHub"). After either `STOP:` the user decides: fold the remote commits in (cherry-pick, or redo the rebase on top of them), or confirm that the local branch is the intended result (a rebase done outside the protocol). Only once the user confirms the local branch holds everything from the remote, refresh the saved tip and run step 1 again; its retry case then checks by patch, and stops on a merge commit, so a wrong confirmation is still caught:
+   ```bash
+   # Rebase Push Protocol, refresh after the user folded in the remote commits
+   git fetch origin "<branch>" && git update-ref "refs/oss-autopilot/pre-rebase/<branch>" "refs/remotes/origin/<branch>"
+   ```
+   Never refresh the ref on your own: it records the user's statement that the remote commits are now in the branch.
+2. **Rebase**, naming the branch. A merge commit on the branch is flattened by the rebase, and a change made in the merge itself (a maintainer resolving a conflict, or editing while merging) is lost with it, so any merge commit stops the attempt; the user decides. Every other failure (a conflict, a dirty tree, the branch held by another worktree) exits non-zero: abort and stop, nothing to push.
+   ```bash
+   # Rebase Push Protocol, step 2: rebase
+   merges=$(git rev-list --merges --count "refs/remotes/upstream/<base>..refs/heads/<branch>") || { echo "STOP: could not count merge commits on <branch>"; exit 1; }
+   [ "$merges" = 0 ] || { git log --merges --oneline "refs/remotes/upstream/<base>..refs/heads/<branch>"; echo "STOP: <branch> carries $merges merge commit(s); a rebase flattens them and drops any change made in the merge itself"; exit 1; }
+   git rebase "refs/remotes/upstream/<base>" "<branch>" || { git rebase --abort 2>/dev/null; echo "STOP: rebase of <branch> did not complete (conflict, uncommitted changes, or the branch is checked out elsewhere); aborted, nothing to push"; exit 1; }
+   ```
+   The saved ref stays after a stop, so step 1 recognises the branch on the next run (Tier 2 when it was a conflict: report the conflicting files).
+3. **Push with the saved tip as the lease, with no fetch in between.** First repeat the review check from the Approval section (`reviewDecision`, and `data.reviews` by others from `comments <pr-url> --include-own --json`, both lookups succeeding); the block repeats the `reviewDecision` half itself and refuses to push when the lookup fails. `Everything up-to-date` means nothing was pushed (wrong clone or branch): the block treats it as a failure.
+   ```bash
+   # Rebase Push Protocol, step 3: push
+   decision=$(gh pr view <number> --repo "<owner/repo>" --json reviewDecision --jq .reviewDecision) || { echo "STOP: review lookup failed; no push"; exit 1; }
+   [ "$decision" != CHANGES_REQUESTED ] || { echo "STOP: the PR has changes requested; new commits on top, no force-push"; exit 1; }
+   expected=$(git rev-parse --verify --quiet "refs/oss-autopilot/pre-rebase/<branch>") || { echo "STOP: no saved tip for <branch>; start again at step 0, never guess a lease"; exit 1; }
+   out=$(git push --force-with-lease="<branch>:$expected" origin "<branch>" 2>&1); rc=$?
+   printf '%s\n' "$out"
+   [ "$rc" = 0 ] || { echo "STOP: push failed (exit $rc); a stale-info rejection means someone pushed after step 1: start again at step 0, never retry with a bare lease or --force"; exit 1; }
+   case "$out" in *"Everything up-to-date"*) echo "STOP: nothing was pushed (wrong clone or branch); the saved tip stays"; exit 1;; esac
+   git update-ref -d "refs/oss-autopilot/pre-rebase/<branch>"
+   ```
+   The saved ref is deleted only after a push that moved the remote.
+
+**Why the saved tip is required.** A bare lease (or `--force-with-lease=<branch>` with no value) compares the remote with the local tracking ref, and a fetch just before the push refreshes that ref, so the lease always passes and the push erases whatever landed in between, including a maintainer's commit (#2160, reproduced). The lease protects only when it names the remote state the rebase was built on. A test in the core package (`rebase-push-protocol.test.ts`) runs the four blocks above with bash against throwaway repositories (a maintainer pushing before and during, a merge with its own change, a retry with and without a local commit, a shallow clone, a second worktree, a dirty tree) and fails when a commit from either side could be lost without a `STOP:` and a non-zero exit; edit the blocks and that test together.
 
 ---
 

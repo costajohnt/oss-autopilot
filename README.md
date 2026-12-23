@@ -112,7 +112,7 @@ npm install -g @oss-autopilot/core
 oss-autopilot --help
 ```
 
-Every command accepts `--json` and returns `{ success, data, error, timestamp }`, so it is easy to script.
+Every command except `dashboard serve` accepts `--json` and returns `{ success, data, error, timestamp }`, so it is easy to script. `stats --badge` prints shields.io endpoint JSON instead of that envelope.
 
 </details>
 
@@ -195,7 +195,7 @@ For a deeper pre-push review, install the optional `pr-review-toolkit` plugin fr
 Two documents explain the scoring so you can see why a repo did or did not show up:
 
 - [Repo scores](docs/repo-scores.md): the history score (your own merged and closed PRs in that repo) and the health score (the repo's current activity, review speed, and merge rate).
-- [Anti-LLM policy detection](docs/anti-llm-policy.md): repos whose CONTRIBUTING, CODE_OF_CONDUCT, or README say they do not accept AI-assisted contributions are skipped.
+- [Anti-LLM policy detection](docs/anti-llm-policy.md): repos whose CONTRIBUTING, CODE_OF_CONDUCT, or README say they do not accept AI-assisted contributions are flagged. Search keeps listing such a repo until you confirm the ban, then leaves it out.
 
 ## Overnight mode
 
@@ -215,7 +215,7 @@ oss-autopilot overnight schedule --install --hour 2
 
 ![Dashboard](https://github.com/user-attachments/assets/680ce6d6-8192-499a-b85e-f2686319b961)
 
-`/oss-dashboard` opens a local web UI at `http://localhost:3000` with your PRs by status, contribution charts, and buttons to shelve or re-prioritize a PR. It binds to loopback only.
+`/oss-dashboard` opens a local web UI at `http://127.0.0.1:3000` with your PRs by status, contribution charts, and buttons to shelve or re-prioritize a PR. It binds to loopback only.
 
 Without Claude Code, run it from the CLI (needs `@oss-autopilot/core` 3.28.1 or newer, and one `daily` run so there is data to show):
 
@@ -230,26 +230,31 @@ Settings live in `~/.oss-autopilot/state.json` under `config`. Change them with 
 
 ```bash
 oss-autopilot config                     # show everything
+oss-autopilot config maxActivePRs        # read one setting
 oss-autopilot config maxActivePRs 5      # set one value
+oss-autopilot config --list-keys         # every key, with what it accepts
 ```
+
+Each row names the setting as `config` reads and sets it. `excludeRepos` and `excludeOrgs` are read by those names but changed one entry at a time, with the keys their rows give.
 
 | Setting | Default | Description |
 |---------|---------|-------------|
-| `githubUsername` | (detected) | Your GitHub username |
+| `username` | (detected) | Your GitHub username (stored as `githubUsername`) |
 | `maxActivePRs` | 10 | Open-PR count at which the tool suggests finishing before starting more |
 | `maxOpenPRsColdRepo` | 1 | While none of your PRs in a repo have merged, search leaves the repo out once you have this many open PRs there, and the PR workflow warns before pushing another (0 = off) |
 | `maxOpenPRsPerRepo` | 0 (off) | Same cap for every repo, including ones where your PRs have merged |
-| `maxNewPrsPerDay` | (unset) | Optional cap on new PRs to repos you don't own in any rolling 24 hours. The `pr-preflight` gate defers a new PR for an issue past it and says when the window frees; the branch stays local. A PR opened without an issue URL is counted but not deferred, since preflight cannot tell it from a push to an existing PR. The gate and the recording call run in the CLI, so a host that uses only the MCP server is neither gated nor recorded. Counted from local state: PRs the tool records when it opens them, plus the PRs your last `daily` run saw (a PR you open outside the tool counts once a `daily` run has seen it, and one to an org in `untrackedOrgs` only when the tool opened it). Unset or 0 = no cap. Only the terminal can set it (not the MCP server), and an unattended run can't raise or clear it. Older releases keep the setting but don't enforce it, so every machine that opens PRs needs this version for the cap to hold |
+| `maxNewPrsPerDay` | (unset) | Optional cap on new PRs to repos you don't own in any rolling 24 hours. `pr-create` (CLI and MCP) and the `pr-preflight` gate defer a new PR past it, with or without an issue, and say when the window frees; the branch stays local. Counted from local state: PRs `pr-create` records when it opens them, plus the PRs your last `daily` run saw (a PR you open outside the tool counts once a `daily` run has seen it, and one to an org in `untrackedOrgs` only when the tool opened it). Unset or 0 = no cap. Only the terminal can set it (not the MCP server), and an unattended run can't raise or clear it. Older releases keep the setting but don't enforce it, so every machine that opens PRs needs this version for the cap to hold |
 | `maxNewForksPerDay` | (unset) | Same for new forks, as a soft limit: the tool does not create forks itself, so it counts the first known PR into a repo as one new fork, and the gate defers only a PR from a clone with no fork remote of yours. A repo you forked long ago counts on its first PR. Unset or 0 = no cap |
 | `maxConcurrentImplementations` | 2 | How many implementations may run in the background at once, across sessions and machines (0 = off). Two never share a checkout |
 | `dormantDays` | 30 | Days without activity before a PR is marked dormant |
-| `minStars` | 50 | Minimum repo stars to count in stats and charts |
+| `minStars` | 50 | Minimum repo stars for a repo to show up in issue search and to count in stats and charts |
 | `languages` | (chosen at setup) | Languages for issue search |
 | `labels` | (chosen at setup) | Issue labels for issue search |
-| `squashByDefault` | `true` | Squash commits before merge (`true`, `false`, or `"ask"`) |
-| `excludeRepos` | `[]` | Repos to leave out of issue discovery. PRs already open there are still tracked; the pre-push `pr-preflight` gate (its `repo-cap` check) warns before opening a new one |
-| `excludeOrgs` | `[]` | Orgs to leave out of issue discovery. PRs already open there are still tracked |
+| `squashByDefault` | `true` | Squash your local commits into one before the branch is pushed and the PR opened (`true`, `false`, or `"ask"` to be asked each time) |
+| `excludeRepos` | `[]` | Repos to leave out of issue discovery. PRs already open there are still tracked; the pre-push `pr-preflight` gate (its `repo-cap` check) warns before opening a new one. Add with `config exclude-repo owner/repo`, undo with `config remove-exclude-repo owner/repo` |
+| `excludeOrgs` | `[]` | Orgs to leave out of issue discovery. PRs already open there are still tracked. Add with `config exclude-org name`, undo with `config remove-exclude-org name` |
 | `untrackedOrgs` | `[]` | Orgs whose PRs are not tracked at all (for example, your employer). Discovery is unaffected |
+| `botAccounts` | `[]` | GitHub logins to treat as bots when the built-in rules miss them. Their comments and reviews never count as maintainer activity |
 | `avoidRepos` | `[]` | Repos to rank lower in search without excluding them |
 | `boostIssueTypes` | `[]` | Issue label types to rank higher in search (for example `bug`) |
 | `includeDocIssues` | `true` | Include documentation issues in search |
@@ -258,11 +263,11 @@ oss-autopilot config maxActivePRs 5      # set one value
 | `issueListPath` | (none) | Path to your own curated issue list (set per machine, not synced) |
 | `projectCategories` | `[]` | Categories to prioritize (nonprofit, devtools, and so on) |
 | `preferredOrgs` | `[]` | Orgs to prioritize |
-| `keepForks` | `[]` | Forks (or their parents, `owner/repo`) that `fork-prune` never deletes. Set in a terminal only; an unattended run cannot remove entries |
+| `keepForks` | `[]` | Forks (or their parents, `owner/repo`) that `fork-prune` never deletes; an entry still matches after the repository is renamed or transferred, and `--apply` is refused while an entry names no repository GitHub returns. Set in a terminal only; an unattended run cannot remove entries |
 
 **Stats and badges.** `oss-autopilot stats` prints your merged-PR numbers; `--markdown` gives a shareable report and `--badge` gives shields.io endpoint JSON.
 
-**Sync across machines (optional).** State can be stored in a secret GitHub gist instead of only on disk. See `oss-autopilot state --help`. A secret gist is unlisted, not access-controlled, so anyone with the URL can read it.
+**Sync across machines (optional).** State can be stored in a secret GitHub gist instead of only on disk. See `oss-autopilot state --help`. A secret gist is unlisted, not access-controlled, so anyone with the URL can read it. When the gist cannot be reached, commands keep working on this machine's copy (`state-cache.json`) and a change is kept in `state-unsynced.json`; the command's output says when a change did not sync. The next run carries over exclusions, bans, dismissals and shelves from there (a running MCP server or dashboard retries the whole push); repeat any other change once the gist is reachable. When another machine changed the gist first, the command re-reads it and applies your change on top instead of overwriting theirs.
 
 ## How it works
 
@@ -323,7 +328,7 @@ pnpm --filter @oss-autopilot/core run bundle
 
 - Run `/setup-oss` and confirm the GitHub username.
 - Only PRs you authored are tracked, and PRs to repos you own are skipped.
-- Check `untrackedOrgs`. `excludeRepos` and `excludeOrgs` only affect issue discovery, and `minStars` only affects stats and charts.
+- Check `untrackedOrgs`. `excludeRepos`, `excludeOrgs` and `minStars` never change which of your PRs are tracked.
 
 **Updating**
 

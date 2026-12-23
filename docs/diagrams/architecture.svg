@@ -123,7 +123,7 @@ rect.c-bg-rect { fill: var(--bg); }
         <rect x="243.2" y="260" width="43.6" height="14" rx="3" class="c-mask"/>
         <text x="265" y="270" class="t-muted" font-size="8" text-anchor="middle">imports</text>
         <rect x="231.4" y="420" width="77.2" height="14" rx="3" class="c-mask"/>
-        <text x="270" y="430" class="t-muted" font-size="8" text-anchor="middle">localhost:3000</text>
+        <text x="270" y="430" class="t-muted" font-size="8" text-anchor="middle">127.0.0.1:3000</text>
         <rect x="430.6" y="200" width="38.8" height="14" rx="3" class="c-mask"/>
         <text x="450" y="210" class="t-messagebus" font-size="8" text-anchor="middle">bridge</text>
         <rect x="436.8" y="340" width="72.4" height="14" rx="3" class="c-mask"/>
