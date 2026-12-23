@@ -786,6 +786,11 @@ export class GistStateStore {
     return this.baselineFiles.get(STATE_FILE_NAME) ?? null;
   }
 
+  /** Take the Gist's `state.json` for unknown, so that the next push of it is a conflict until it was read again. */
+  forgetBaseline(): void {
+    this.baselineFiles.delete(STATE_FILE_NAME);
+  }
+
   /** Bring the staged caches up to date with `remote`, the file just read: another machine may have a newer digest. */
   private mergeStagedCaches(remote: string | undefined): void {
     if (this.cachesFrom === null || !this.dirtyFiles.has(CACHES_FILE_NAME)) return;

@@ -6,13 +6,18 @@
  * - Changed on one side: that side.
  * - Removed on either side since `base`: removed, also when the other side
  *   changed it. An old copy on one machine does not bring back what the user
- *   removed on another.
- * - Changed on both sides: ours, which is the later write.
+ *   removed on another. Repo scores are the exception: nobody removes one,
+ *   they are pruned when they get old, so a fresh one stays.
+ * - Changed on both sides: the later change, going by its own time stamp, or
+ *   by when the two states were saved.
  */
 
 import { isDeepStrictEqual } from 'node:util';
+import { calculateScore } from './repo-score-manager.js';
+import { migrateState } from './state-persistence.js';
 import { AgentStateSchema } from './state-schema.js';
-import type { AgentState } from './types.js';
+import type { AgentState, WorkClaim } from './types.js';
+import { heldByOtherSession } from './work-claims.js';
 
 type Fields = Record<string, unknown>;
 type Merge = (base: unknown, ours: unknown, theirs: unknown) => unknown;
@@ -20,18 +25,26 @@ type Merge = (base: unknown, ours: unknown, theirs: unknown) => unknown;
 /** Lists and maps whose entries are merged field by field: a run fills in what it learns. Other entries are one value. */
 const FIELDWISE = new Set(['repoScores', 'mergedPRs', 'closedPRs']);
 /** Objects that are one record, not a map of entries. */
-const RECORDS = new Set(['lastOvernight', 'searchRotation']);
+const RECORDS = new Set(['lastDigest', 'lastOvernight', 'searchRotation']);
+/** The fields that say when an entry was made or changed. */
+const STAMPS = ['setAt', 'at', 'runAt', 'updatedAt', 'reviewedAt'];
+const ISO_STAMP = /^\d{4}-\d\d-\d\dT/;
+
+export interface MergedStates {
+  state: AgentState;
+  /** Claims made here that another machine's claim on the same item was ahead of. They are not in `state`. */
+  refusedClaims: WorkClaim[];
+}
 
 function isFields(value: unknown): value is Fields {
   return typeof value === 'object' && value !== null && !Array.isArray(value);
 }
 
-const pick: Merge = (base, ours, theirs) => {
-  if (isDeepStrictEqual(ours, base)) return theirs;
-  if (isDeepStrictEqual(theirs, base)) return ours;
-  const isRemoved = base !== undefined && (ours === undefined || theirs === undefined);
-  return isRemoved ? undefined : ours;
-};
+/** When `value` was set, or null when it does not say. */
+function stampOf(value: unknown): number | null {
+  const stamp = isFields(value) ? STAMPS.map((key) => value[key]).find((at) => at !== undefined) : value;
+  return typeof stamp === 'string' && ISO_STAMP.test(stamp) ? Date.parse(stamp) || null : null;
+}
 
 /** Merge two objects key by key. The Gist's key order stays, then what is new here. */
 function mergeFields(base: Fields, ours: Fields, theirs: Fields, mergeOf: (key: string) => Merge): Fields {
@@ -55,40 +68,78 @@ function byId(list: unknown[]): Fields {
   return Object.fromEntries(list.map((entry) => [idOf(entry), entry]));
 }
 
-const mergeEntry: Merge = (base, ours, theirs) => {
-  if (!isFields(ours) || !isFields(theirs)) return pick(base, ours, theirs);
-  return mergeFields(isFields(base) ? base : {}, ours, theirs, () => pick);
-};
-
-/** Merge a list or a map entry by entry, and anything else as one value. */
-function mergeCollection(name: string): Merge {
-  const mergeOf = () => (FIELDWISE.has(name) ? mergeEntry : pick);
-  return (base, ours, theirs) => {
-    if (Array.isArray(ours) && Array.isArray(theirs)) {
-      return Object.values(mergeFields(byId(Array.isArray(base) ? base : []), byId(ours), byId(theirs), mergeOf));
-    }
-    if (RECORDS.has(name) || !isFields(ours) || !isFields(theirs)) return pick(base, ours, theirs);
-    return mergeFields(isFields(base) ? base : {}, ours, theirs, mergeOf);
+/** The merge of a root field, for states of which ours was saved last or not. */
+function rootMerge(isOursLater: boolean): (key: string) => Merge {
+  const pick: Merge = (base, ours, theirs) => {
+    if (isDeepStrictEqual(ours, base)) return theirs;
+    if (isDeepStrictEqual(theirs, base)) return ours;
+    if (ours === undefined || theirs === undefined) return base === undefined ? (ours ?? theirs) : undefined;
+    const [ourStamp, theirStamp] = [stampOf(ours), stampOf(theirs)];
+    const isOurs = ourStamp === null || theirStamp === null ? isOursLater : ourStamp >= theirStamp;
+    return isOurs ? ours : theirs;
   };
+
+  const mergeEntry: Merge = (base, ours, theirs) => {
+    if (!isFields(ours) || !isFields(theirs)) return pick(base, ours, theirs);
+    return mergeFields(isFields(base) ? base : {}, ours, theirs, () => pick);
+  };
+
+  const mergeScore: Merge = (base, ours, theirs) => {
+    const isPruned = base !== undefined && (ours === undefined) !== (theirs === undefined);
+    const left = ours ?? theirs;
+    if (isPruned) return isDeepStrictEqual(left, base) ? undefined : left;
+    return mergeEntry(base, ours, theirs);
+  };
+
+  /** Merge a list or a map entry by entry, and anything else as one value. */
+  const mergeCollection = (name: string): Merge => {
+    const entryMerge = FIELDWISE.has(name) ? mergeEntry : pick;
+    const mergeOf = () => (name === 'repoScores' ? mergeScore : entryMerge);
+    return (base, ours, theirs) => {
+      // Before any list is taken apart: one that only one side changed stays exactly as it is.
+      if (isDeepStrictEqual(ours, base) || isDeepStrictEqual(theirs, base)) return pick(base, ours, theirs);
+      if (Array.isArray(ours) && Array.isArray(theirs)) {
+        return Object.values(mergeFields(byId(Array.isArray(base) ? base : []), byId(ours), byId(theirs), mergeOf));
+      }
+      if (RECORDS.has(name) || !isFields(ours) || !isFields(theirs)) return pick(base, ours, theirs);
+      return mergeFields(isFields(base) ? base : {}, ours, theirs, mergeOf);
+    };
+  };
+
+  const mergeConfig: Merge = (base, ours, theirs) =>
+    mergeFields(base as Fields, ours as Fields, theirs as Fields, mergeCollection);
+  return (key) => (key === 'config' ? mergeConfig : mergeCollection(key));
 }
 
-const mergeConfig: Merge = (base, ours, theirs) =>
-  mergeFields(base as Fields, ours as Fields, theirs as Fields, mergeCollection);
+/** The state in a Gist's `state.json`, of any release up to this one. */
+export function parseGistState(json: string): AgentState {
+  return AgentStateSchema.parse(migrateState(JSON.parse(json))) as AgentState;
+}
 
 /** A state as its JSON holds it, so that a field that is unset and one that is missing compare as the same. */
-function plain(json: string): Fields {
-  const state = AgentStateSchema.parse(JSON.parse(json));
+function plain(state: AgentState): Fields {
   return JSON.parse(JSON.stringify(state)) as Fields;
 }
 
 /** The three-way merge. The digest and the seen-set are not merged here: the caller takes the newest. */
-export function mergeStates(baseJson: string, ours: AgentState, theirs: AgentState): AgentState {
-  const merged = mergeFields(plain(baseJson), plain(JSON.stringify(ours)), plain(JSON.stringify(theirs)), (key) =>
-    key === 'config' ? mergeConfig : mergeCollection(key),
+export function mergeStates(base: AgentState, ours: AgentState, theirs: AgentState): MergedStates {
+  const known = new Set(base.workClaims.map((claim) => idOf(claim)));
+  // As `work claim` would have been: refused when another session was there first.
+  const refusedClaims = ours.workClaims.filter(
+    (claim) => !known.has(idOf(claim)) && heldByOtherSession(theirs.workClaims, claim.url, claim.session, Date.now()),
   );
+  const accepted = { ...ours, workClaims: ours.workClaims.filter((claim) => !refusedClaims.includes(claim)) };
+
+  const isOursLater = Date.parse(ours.lastRunAt) >= Date.parse(theirs.lastRunAt);
+  const merged = mergeFields(plain(base), plain(accepted), plain(theirs), rootMerge(isOursLater));
   const state = AgentStateSchema.parse(merged) as AgentState;
   // Newest first: the ledgers' watermark is their first row.
   state.mergedPRs?.sort((a, b) => b.mergedAt.localeCompare(a.mergedAt));
   state.closedPRs?.sort((a, b) => b.closedAt.localeCompare(a.closedAt));
-  return state;
+  // Each side computed its score from its own counts.
+  for (const [repo, score] of Object.entries(state.repoScores)) {
+    const isMixed = [ours, theirs].every((side) => !isDeepStrictEqual(side.repoScores[repo], score));
+    if (isMixed) score.score = calculateScore(score);
+  }
+  return { state, refusedClaims };
 }

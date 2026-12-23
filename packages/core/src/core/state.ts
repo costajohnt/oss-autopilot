@@ -25,7 +25,7 @@ import { AgentStateSchema, GuidelinesReviewSchema, type GuidelinesReview, type R
 import { activeWorkClaims, finishWorkClaim, workClaimKey } from './work-claims.js';
 import { PACING_WINDOW_MS, isoAt } from './pacing.js';
 import { CACHES_FILE_NAME, withCaches, withNewestCaches } from './gist-caches.js';
-import { mergeStates } from './gist-merge.js';
+import { mergeStates, parseGistState } from './gist-merge.js';
 import { serializeState } from './state-prune.js';
 import {
   loadState,
@@ -710,6 +710,8 @@ export class StateManager {
       if (err instanceof GistConcurrencyError && merges > 0 && (await this.mergeFromGist())) {
         return this.checkpointNow({ ...options, merges: merges - 1 });
       }
+      // The Gist does hold this state then; only the version it replaced is missing.
+      if (err instanceof GistOverwriteError) this.syncedState = this.gistStore.syncedState();
       // A file too large to sync fails every checkpoint until state shrinks,
       // so it is a degradation, not a one-off error.
       // A refused token (#2150) fails them all until it is renewed.
@@ -754,19 +756,29 @@ export class StateManager {
   private async mergeFromGist(): Promise<boolean> {
     const store = this.gistStore;
     if (store === null || this.syncedState === null) return false;
+    let refused: WorkClaim[];
     try {
       const { status } = await store.refreshFromGist({ force: true });
       const theirsJson = store.syncedState();
       if (status !== 'refreshed' || theirsJson === null) return false;
-      // The store has checked this text already. From here on nothing waits, so no change made meanwhile is missed.
-      const theirs = AgentStateSchema.parse(JSON.parse(theirsJson)) as AgentState;
-      const merged = inGistMode(mergeStates(this.syncedState, this.state, theirs));
-      const withTheirs = withCaches(merged, store.cachedFiles.get(CACHES_FILE_NAME));
+      // From here on nothing waits, so no change made meanwhile is missed.
+      const theirs = parseGistState(theirsJson);
+      const merge = mergeStates(parseGistState(this.syncedState), this.state, theirs);
+      const withTheirs = withCaches(inGistMode(merge.state), store.cachedFiles.get(CACHES_FILE_NAME));
       this.state = withNewestCaches(withNewestCaches(withTheirs, theirs), this.state);
       this.syncedState = theirsJson;
+      refused = merge.refusedClaims;
     } catch (err) {
       warn(MODULE, `Could not merge with the Gist: ${errorMessage(err)}`);
+      // The state held here does not have what was just read, so the next push must not take it for known.
+      store.forgetBaseline();
       return false;
+    }
+    if (refused.length > 0) {
+      recordStateNotice(
+        'These work claims could not be synced when they were made, and another session has claimed the item since, ' +
+          `so they were dropped: ${refused.map((claim) => `${claim.url} (session ${claim.session})`).join(', ')}.`,
+      );
     }
     repoScoring.evictClosedPRs(this.state, []);
     this.tryReconcilePRCounts();

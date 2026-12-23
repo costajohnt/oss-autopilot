@@ -14,8 +14,10 @@ import { GistConcurrencyError } from './errors.js';
 import { mergeStates } from './gist-merge.js';
 import { AgentStateSchema } from './state-schema.js';
 import { StateManager, ensureGistPersistence, getStateManager, resetStateManager } from './state.js';
-import { makeDailyDigest } from './test-utils.js';
-import type { AgentState } from './types.js';
+import { calculateScore } from './repo-score-manager.js';
+import { takeStateNotices } from './state-notices.js';
+import { makeDailyDigest, makeFetchedPR, makeRepoScore } from './test-utils.js';
+import type { AgentState, RepoScore, WorkClaim } from './types.js';
 
 const MID = '2026-06-01T00:00:00.000Z';
 const LATER = '2026-06-05T00:00:00.000Z';
@@ -30,7 +32,7 @@ function stateWith(config: Config = {}, extra: Partial<AgentState> = {}): AgentS
 }
 
 const merge = (base: AgentState, ours: AgentState, theirs: AgentState) =>
-  mergeStates(JSON.stringify(base), ours, theirs);
+  mergeStates(base, ours, theirs).state;
 
 const mergeConfigs = (base: Config, ours: Config, theirs: Config) =>
   merge(stateWith(base), stateWith(ours), stateWith(theirs)).config;
@@ -62,13 +64,17 @@ describe('mergeStates', () => {
     expect(dismissedIssues).toEqual({});
   });
 
-  it('takes a setting from the side that changed it, and ours when both did', () => {
+  it('takes a setting from the side that changed it, and from the state saved later when both did', () => {
     const config = mergeConfigs(
       { minStars: 50, maxActivePRs: 10, dormantThresholdDays: 30 },
       { minStars: 7, maxActivePRs: 10, dormantThresholdDays: 20 },
       { minStars: 50, maxActivePRs: 3, dormantThresholdDays: 25 },
     );
     expect(config).toMatchObject({ minStars: 7, maxActivePRs: 3, dormantThresholdDays: 20 });
+
+    const newer = { ...stateWith({ dormantThresholdDays: 25 }), lastRunAt: LATER };
+    const held = merge(stateWith(), stateWith({ dormantThresholdDays: 20 }), newer);
+    expect(held.config.dormantThresholdDays).toBe(25);
   });
 
   it('merges ledger rows by URL and by field, newest first', () => {
@@ -83,30 +89,64 @@ describe('mergeStates', () => {
     expect(rows[3]).toMatchObject({ openedAt: MID, commentsFetchedAt: LATER });
   });
 
-  it('keeps the claims of two sessions on one issue', () => {
-    const claim = (session: string) => ({
-      session,
-      kind: 'implementation' as const,
-      url: issue(1),
-      status: 'running' as const,
-      startedAt: MID,
-      expiresAt: LATER,
-    });
-    const result = merge(
-      stateWith(),
-      stateWith({}, { workClaims: [claim('a')] }),
-      stateWith({}, { workClaims: [claim('b')] }),
-    );
-    expect(result.workClaims.map(({ session }) => session)).toEqual(['b', 'a']);
+  it('takes the later of two overrides of one PR, however new the state around it is', () => {
+    const override = (status: string, setAt: string) =>
+      ({ statusOverrides: { [pr(1)]: { status, setAt, lastActivityAt: MID } } }) as Config;
+    const ours = { ...stateWith(override('needs_addressing', MID)), lastRunAt: '2026-06-09T00:00:00.000Z' };
+    const theirs = stateWith(override('waiting_on_maintainer', LATER));
+    expect(merge(stateWith(), ours, theirs).config.statusOverrides?.[pr(1)].status).toBe('waiting_on_maintainer');
   });
 
-  it('does not mix two overnight records', () => {
-    const run = (runAt: string, reportPath: string) => ({
-      lastOvernight: { runAt, reportPath, prepareCount: 0, judgmentCount: 0, prepared: [] },
-    });
-    const base = stateWith({}, run(MID, 'base'));
-    const result = merge(base, stateWith({}, run('2026-06-02', 'ours')), stateWith({}, run('2026-06-03', 'theirs')));
-    expect(result.lastOvernight).toMatchObject({ runAt: '2026-06-02', reportPath: 'ours' });
+  const claim = (session: string, n: number): WorkClaim => ({
+    session,
+    kind: 'implementation',
+    url: issue(n),
+    status: 'running',
+    startedAt: MID,
+    expiresAt: '2999-01-01T00:00:00.000Z',
+  });
+
+  it('refuses a claim on an item another session has claimed, and keeps the others', () => {
+    const ours = stateWith({}, { workClaims: [claim('a', 1), claim('a', 2)] });
+    const theirs = stateWith({}, { workClaims: [claim('b', 1)] });
+    const { state, refusedClaims } = mergeStates(stateWith(), ours, theirs);
+    expect(state.workClaims.map(({ session, url }) => [session, url])).toEqual([
+      ['b', issue(1)],
+      ['a', issue(2)],
+    ]);
+    expect(refusedClaims.map(({ url }) => url)).toEqual([issue(1)]);
+  });
+
+  it.each(['lastOvernight', 'lastDigest'] as const)('takes one whole %s, not a mix of two', (key) => {
+    const record = (at: string, url: string) =>
+      key === 'lastDigest'
+        ? { lastDigest: makeDailyDigest({ generatedAt: at, openPRs: [makeFetchedPR({ url })] }) }
+        : { lastOvernight: { runAt: at, reportPath: url, prepareCount: 0, judgmentCount: 0, prepared: [] } };
+    const theirs = stateWith({}, record(LATER, pr(2)));
+    const result = merge(stateWith(), stateWith({}, record(MID, pr(1))), theirs);
+    if (key === 'lastOvernight') expect(result.lastOvernight).toEqual(theirs.lastOvernight);
+    else expect(result.lastDigest?.openPRs).toHaveLength(1);
+  });
+
+  it('keeps a list exactly as the one side that changed it has it', () => {
+    const { languages, localRepoScanPaths } = mergeConfigs(
+      { languages: ['go', 'rust'], localRepoScanPaths: ['/a'] },
+      { languages: ['rust', 'go'], localRepoScanPaths: ['/a'] },
+      { languages: ['go', 'rust'], localRepoScanPaths: ['/a', '/A'] },
+    );
+    expect(languages).toEqual(['rust', 'go']);
+    expect(localRepoScanPaths).toEqual(['/a', '/A']);
+  });
+
+  it('merges a repo score by field, computes it again, and keeps a fresh one the other side pruned', () => {
+    const score = (repo: string, fields: Partial<RepoScore>) => ({ [repo]: makeRepoScore({ repo, ...fields }) });
+    const base = stateWith({}, { repoScores: { ...score('o/both', {}), ...score('o/pruned', {}) } });
+    const ours = { ...score('o/both', { mergedPRCount: 3, score: 9 }), ...score('o/pruned', { mergedPRCount: 1 }) };
+    const theirs = score('o/both', { closedWithoutMergeCount: 4, score: 1 });
+    const { repoScores } = merge(base, stateWith({}, { repoScores: ours }), stateWith({}, { repoScores: theirs }));
+    expect(repoScores['o/both']).toMatchObject({ mergedPRCount: 3, closedWithoutMergeCount: 4 });
+    expect(repoScores['o/both'].score).toBe(calculateScore(repoScores['o/both']));
+    expect(repoScores['o/pruned'].mergedPRCount).toBe(1);
   });
 
   it('keeps a field only a newer release knows', () => {
@@ -205,6 +245,53 @@ describe('a checkpoint that meets a change of another machine', () => {
     server.updateConfig({ minStars: 7 });
     await server.checkpoint();
     expect(t.gists.gists.get('g1')?.['overnight-report.md']).toBe('# Report');
+  });
+
+  it('does not overwrite the other machine after a merge that failed', async () => {
+    const server = await start(t.a);
+    const other = await start(t.b);
+    other.dismissIssue(issue(2), MID);
+    await other.checkpoint();
+
+    vi.stubEnv('HOME', t.a.home);
+    server.updateConfig({ minStars: 7 });
+    const internals = server as unknown as { syncedState: string };
+    const synced = internals.syncedState;
+    internals.syncedState = '{"version":';
+    await expect(server.checkpoint()).rejects.toBeInstanceOf(GistConcurrencyError);
+    await expect(server.checkpoint()).rejects.toBeInstanceOf(GistConcurrencyError);
+    expect(stored().config.dismissedIssues).toHaveProperty([issue(2)]);
+
+    internals.syncedState = synced;
+    expect(await server.checkpoint()).toBe(true);
+    expect(stored().config).toMatchObject({ minStars: 7, dismissedIssues: { [issue(2)]: MID } });
+  });
+
+  it('merges from a Gist an old release wrote before the state version changed', async () => {
+    const old = JSON.parse(JSON.stringify(stored())) as Record<string, unknown>;
+    t.gists.setState('g1', { ...old, version: 3 } as never);
+    const server = await start(t.a);
+    t.gists.setState('g1', userState(LATER, { excludeRepos: ['theirs/x'] }));
+    server.updateConfig({ minStars: 7 });
+    expect(await server.checkpoint()).toBe(true);
+    expect(stored().config).toMatchObject({ minStars: 7, excludeRepos: ['theirs/x'] });
+  });
+
+  it('names a claim it had to drop', async () => {
+    const server = await start(t.a);
+    const claim = (session: string): WorkClaim => ({
+      session,
+      kind: 'implementation',
+      url: issue(5),
+      status: 'running',
+      startedAt: MID,
+      expiresAt: '2999-01-01T00:00:00.000Z',
+    });
+    t.gists.setState('g1', { ...stored(), workClaims: [claim('theirs')] });
+    server.upsertWorkClaim(claim('mine'));
+    await server.checkpoint();
+    expect(stored().workClaims.map(({ session }) => session)).toEqual(['theirs']);
+    expect(takeStateNotices().join('\n')).toContain(`${issue(5)} (session mine)`);
   });
 
   it('gives up when other machines keep writing, and keeps the change for the next sync', async () => {
