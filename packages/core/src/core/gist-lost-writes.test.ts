@@ -29,7 +29,7 @@ vi.mock('node:timers/promises', async (importOriginal) => {
 });
 
 import { claimWork } from '../commands/work.js';
-import { GistConcurrencyError, GistOverwriteError, GistPermissionError } from './errors.js';
+import { GistOverwriteError, GistPermissionError } from './errors.js';
 import { isoAt } from './pacing.js';
 import { StateManager, ensureGistPersistence, getStateManager, maybeCheckpoint, resetStateManager } from './state.js';
 import { takeStateNotices } from './state-notices.js';

@@ -101,7 +101,9 @@ describe('mergeStates', () => {
   });
 
   it('does not mix two overnight records', () => {
-    const run = (runAt: string, reportPath: string) => ({ lastOvernight: { runAt, reportPath, prepared: [] } }) as never;
+    const run = (runAt: string, reportPath: string) => ({
+      lastOvernight: { runAt, reportPath, prepareCount: 0, judgmentCount: 0, prepared: [] },
+    });
     const base = stateWith({}, run(MID, 'base'));
     const result = merge(base, stateWith({}, run('2026-06-02', 'ours')), stateWith({}, run('2026-06-03', 'theirs')));
     expect(result.lastOvernight).toMatchObject({ runAt: '2026-06-02', reportPath: 'ours' });

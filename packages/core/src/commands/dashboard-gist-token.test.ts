@@ -118,7 +118,7 @@ describe('a token revoked while the dashboard runs', () => {
     expect(t.machine.has('state-unsynced.json')).toBe(false);
   });
 
-  it('applies them on top of what another machine pushed meanwhile, and names them', async () => {
+  it('merges them with what another machine pushed meanwhile', async () => {
     const sync = makeSync();
     t.revoked.add('old');
     await move(sync, SHELVED, 'shelved');
@@ -132,10 +132,8 @@ describe('a token revoked while the dashboard runs', () => {
     expect(remote().statusOverrides).toMatchObject({ [WAITING]: { status: 'waiting_on_maintainer' } });
     expect(sync.stateManager).toBe(getStateManager());
     expect(sync.stateManager.getState().config.excludeRepos).toContain('theirs/x');
-    const [notice, ...rest] = sync.withPendingGistWarnings(undefined) ?? [];
-    expect(notice).toContain(`move ${SHELVED} to shelved; move ${WAITING} to waiting`);
-    expect(rest).toEqual([]);
-    expect(takeStateNotices().join('\n')).toContain(`shelved PRs: ${SHELVED}`);
+    expect(sync.withPendingGistWarnings(undefined)).toBeUndefined();
+    expect(takeStateNotices()).toEqual([]);
   });
 
   it('applies an action that comes in during the recovery as well', async () => {
@@ -144,27 +142,31 @@ describe('a token revoked while the dashboard runs', () => {
     await move(sync, SHELVED, 'shelved');
     t.gists.setState('g1', { ...t.gists.state('g1'), lastRunAt: '2026-07-01T00:00:00.000Z' });
     const late = { ...moving(WAITING, 'waiting'), label: 'late move' };
-    // The first read is the push's, the second the bootstrap's.
+    let lateMove: Promise<unknown> = Promise.resolve();
+    // The first read is the push's, the second the merge's.
     t.gists.beforeNextGet = () => {
-      t.gists.beforeNextGet = () => sync.recordGistSyncOutcome('not synced', late);
+      t.gists.beforeNextGet = () => {
+        lateMove = sync.stateManager.runMutation(late.run);
+      };
     };
     await logInAgain(sync);
+    await lateMove;
     expect(remote().shelvedPRUrls).toEqual([SHELVED]);
     expect(remote().statusOverrides).toHaveProperty([WAITING]);
-    expect((sync.withPendingGistWarnings(undefined) ?? []).join('\n')).toContain('late move');
+    expect(sync.withPendingGistWarnings(undefined)).toBeUndefined();
   });
 
-  it('names the change when an ordinary conflict drops it', async () => {
+  it('an ordinary conflict does not drop the change', async () => {
     const sync = makeSync();
     t.gists.failure = Object.assign(new Error('down'), { status: 500 });
     await move(sync, WAITING, 'waiting');
     t.gists.failure = null;
     t.gists.setState('g1', { ...t.gists.state('g1'), lastRunAt: '2026-07-01T00:00:00.000Z' });
     await sync.flushPendingGistSync();
-    expect(await sync.pullFromGist({})).toBe(true);
-    expect((sync.withPendingGistWarnings(undefined) ?? []).join('\n')).toMatch(
-      /1 change\(s\) were still un-pushed \(move \S+ to waiting\)/,
-    );
+    await sync.pullFromGist({ force: true });
+    expect(remote().statusOverrides).toHaveProperty([WAITING]);
+    expect(sync.stateManager.getState().config.statusOverrides).toHaveProperty([WAITING]);
+    expect(sync.withPendingGistWarnings(undefined)).toBeUndefined();
   });
 
   it('pulls what other machines pushed when there is nothing of its own', async () => {
