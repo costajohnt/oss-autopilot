@@ -442,24 +442,6 @@ export const AgentConfigSchema = z
     autoExtractLearnings: z.boolean().default(true),
 
     /**
-     * @deprecated Not read since the hook was removed in #1642; kept for
-     * state-file compatibility. Will be removed in the next major version.
-     */
-    autoFormatBeforePush: z.boolean().default(false),
-
-    /**
-     * @deprecated Not read since the hook was removed in #1642; kept for
-     * state-file compatibility. Will be removed in the next major version.
-     */
-    trustOwnRepoWrites: z.boolean().default(false),
-
-    /**
-     * @deprecated Not read since the hook was removed in #1642; kept for
-     * state-file compatibility. Will be removed in the next major version.
-     */
-    healthCheckFreshnessMinutes: z.number().int().positive().default(30),
-
-    /**
      * Convergence cap for the multi-agent review loop in
      * `workflows/dispatch-review.md` (#1275). When unset, the workflow
      * falls back to per-mode defaults (5 for diff, 3 for plan). Lower
@@ -488,7 +470,15 @@ export const AgentConfigSchema = z
   // Passthrough (#1831): a newer release's config fields survive this
   // version's load/save. Retired fields must be dropped explicitly instead.
   .passthrough()
-  .transform(({ snoozedPRs: _retired, ...config }) => foldRefKeys(config));
+  .transform(
+    ({
+      snoozedPRs: _snoozedPRs,
+      autoFormatBeforePush: _autoFormatBeforePush,
+      trustOwnRepoWrites: _trustOwnRepoWrites,
+      healthCheckFreshnessMinutes: _healthCheckFreshnessMinutes,
+      ...config
+    }) => foldRefKeys(config),
+  );
 
 /** ISO stamp to ms for ranking; an unparseable stamp ranks last. */
 function stampRank(at: string): number {
