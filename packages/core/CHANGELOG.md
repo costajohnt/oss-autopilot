@@ -5,6 +5,36 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [3.46.2](https://github.com/costajohnt/oss-autopilot/compare/core-v3.46.1...core-v3.46.2) (2026-12-23)
+
+
+### Bug Fixes
+
+* check issues only a commit closes, and show vet-list's recommendation ([#2228](https://github.com/costajohnt/oss-autopilot/issues/2228)) ([f564cca](https://github.com/costajohnt/oss-autopilot/commit/f564ccae514c9208ed1861f9627201b31c93a5f3))
+* **ci:** block on the audit, keep write tokens away from installed code ([#2190](https://github.com/costajohnt/oss-autopilot/issues/2190)) ([ca2a2f6](https://github.com/costajohnt/oss-autopilot/commit/ca2a2f6c1aeaa338e541b868cabce881ab22f85c))
+* **cli:** reject bad settings and arguments instead of storing or ignoring them ([#2212](https://github.com/costajohnt/oss-autopilot/issues/2212)) ([a7709a4](https://github.com/costajohnt/oss-autopilot/commit/a7709a4f30eb3d108199ce19516f245c9c3146ae))
+* **dashboard:** keep the dashboard in step with GitHub, the CLI and the token ([#2206](https://github.com/costajohnt/oss-autopilot/issues/2206)) ([6b086d9](https://github.com/costajohnt/oss-autopilot/commit/6b086d90aec31c2dc2f67dd3bebb90633f2c9a78))
+* **dashboard:** repair search, filters, shortcuts, links and narrow layouts ([#2221](https://github.com/costajohnt/oss-autopilot/issues/2221)) ([d86ef94](https://github.com/costajohnt/oss-autopilot/commit/d86ef946152b3789822ac17459e880df941b718b))
+* **deps:** clear the domutils and hono audit advisories ([#2231](https://github.com/costajohnt/oss-autopilot/issues/2231)) ([4dbfd2c](https://github.com/costajohnt/oss-autopilot/commit/4dbfd2cf6a8692697a314af54aa9d0585ae84fa8))
+* **docs:** match the README, setup guide and help text to the code ([#2222](https://github.com/costajohnt/oss-autopilot/issues/2222)) ([3ac22a5](https://github.com/costajohnt/oss-autopilot/commit/3ac22a520d26c22e46d67de3ceb31572b1800ee9))
+* **fork-prune:** keep forks that hold work found nowhere else ([#2203](https://github.com/costajohnt/oss-autopilot/issues/2203)) ([76bb1e2](https://github.com/costajohnt/oss-autopilot/commit/76bb1e2d20960707974d92cbc89d4a40570cf1d4))
+* **github:** never repeat a write whose reply was lost ([#2208](https://github.com/costajohnt/oss-autopilot/issues/2208)) ([d903978](https://github.com/costajohnt/oss-autopilot/commit/d9039783bec6ea29cbb80a96c8f0f872b5262f3e))
+* keep results and retry when commands write state at the same time ([#2220](https://github.com/costajohnt/oss-autopilot/issues/2220)) ([1f54754](https://github.com/costajohnt/oss-autopilot/commit/1f547548621c09acaf7db52020926fdcb63f1e10))
+* keep the state Gist ID out of doctor, and exclusions out of reach of unattended runs ([#2218](https://github.com/costajohnt/oss-autopilot/issues/2218)) ([553eb0f](https://github.com/costajohnt/oss-autopilot/commit/553eb0ffbce233a353bc4389d5eea2f1d8182865))
+* **lists:** keep live entries and notes intact when editing issue lists ([#2204](https://github.com/costajohnt/oss-autopilot/issues/2204)) ([4582a0d](https://github.com/costajohnt/oss-autopilot/commit/4582a0d94654d28ad3beb5ebd667326857650dad))
+* **lists:** treat every copy of a finished issue as finished ([#2217](https://github.com/costajohnt/oss-autopilot/issues/2217)) ([3c8fb99](https://github.com/costajohnt/oss-autopilot/commit/3c8fb99e5b0d74f4595c93cdd394cda9ce231f0c))
+* **overnight:** keep unpushed branches, reports and bundles apart and in state ([#2211](https://github.com/costajohnt/oss-autopilot/issues/2211)) ([1a74d6b](https://github.com/costajohnt/oss-autopilot/commit/1a74d6b0d71bf7f11d44d196e45966ff33ff2895))
+* **pr-create:** run every gate on new PRs and show what is being approved ([#2210](https://github.com/costajohnt/oss-autopilot/issues/2210)) ([db2ad84](https://github.com/costajohnt/oss-autopilot/commit/db2ad84a9b2de9d37dc122f469e3fd90660bfcdf))
+* **pr-create:** use PR body limit not comment limit ([#2123](https://github.com/costajohnt/oss-autopilot/issues/2123)) ([58f3216](https://github.com/costajohnt/oss-autopilot/commit/58f321680ae770b08aad179b7c5acd677ede17ed)), closes [#2119](https://github.com/costajohnt/oss-autopilot/issues/2119)
+* read AI policies, maintainer questions and format logs correctly ([#2216](https://github.com/costajohnt/oss-autopilot/issues/2216)) ([39b7174](https://github.com/costajohnt/oss-autopilot/commit/39b7174e3608ccf70a227b330a8c59b8c57b0e27))
+* read merge rates and linked AI policies correctly in repo-vet and vet ([#2229](https://github.com/costajohnt/oss-autopilot/issues/2229)) ([be899c0](https://github.com/costajohnt/oss-autopilot/commit/be899c01e30e3236c0b13e6bf70074e402b0ff08))
+* **state:** notice and undo Gist writes that replace another machine's ([#2219](https://github.com/costajohnt/oss-autopilot/issues/2219)) ([1d2aebc](https://github.com/costajohnt/oss-autopilot/commit/1d2aebce7d81e332d647d4e3ca9fadf2579a6b3e))
+* **state:** stop losing state when gist sync is unavailable, deleted or switched off ([#2207](https://github.com/costajohnt/oss-autopilot/issues/2207)) ([9b435af](https://github.com/costajohnt/oss-autopilot/commit/9b435af085ec161c8780c9290a1268164cc8f532))
+* **status:** count only real maintainers and show sign-off failures as actionable ([#2215](https://github.com/costajohnt/oss-autopilot/issues/2215)) ([87870c7](https://github.com/costajohnt/oss-autopilot/commit/87870c7aaeedfb676632417c0405fe3b94c99bba))
+* **status:** surface maintainer requests and CI failures that were hidden ([#2202](https://github.com/costajohnt/oss-autopilot/issues/2202)) ([6a75853](https://github.com/costajohnt/oss-autopilot/commit/6a75853280f86e689a80ce8d8f5b7e3183812bed))
+* **vet:** judge issues, repos and strategy from complete data ([#2209](https://github.com/costajohnt/oss-autopilot/issues/2209)) ([6c80b8a](https://github.com/costajohnt/oss-autopilot/commit/6c80b8a5100fbeeee90bff9fb43ff185da73627f))
+* **workflows:** make agent steps and MCP output safe and truthful ([#2213](https://github.com/costajohnt/oss-autopilot/issues/2213)) ([10f4dfb](https://github.com/costajohnt/oss-autopilot/commit/10f4dfbedf588a766336e08f9c0ee02e73d0009c))
+
 ## [3.46.1](https://github.com/costajohnt/oss-autopilot/compare/core-v3.46.0...core-v3.46.1) (2026-12-13)
 
 
