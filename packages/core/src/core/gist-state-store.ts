@@ -59,6 +59,7 @@
 import * as fs from 'node:fs';
 import { AgentState } from './types.js';
 import { AgentStateSchema, NEWER_WRITER_HINT, unknownStateKeys } from './state-schema.js';
+import { isSameSyncedState, serializeSyncedState } from './local-caches.js';
 import { serializeState } from './state-prune.js';
 import {
   assertNotNewerVersion,
@@ -622,7 +623,7 @@ export class GistStateStore {
 
   /** Push merged state; on failure leave it in the cache, which then still holds this machine's exclusions. */
   private async didPushState(state: AgentState): Promise<boolean> {
-    this.setState(serializeState(state));
+    this.setState(serializeSyncedState(state));
     try {
       if (await queueGistPush(() => this.push())) return true;
     } catch (err) {
@@ -762,6 +763,13 @@ export class GistStateStore {
   setState(stateJson: string): void {
     this.cachedFiles.set(STATE_FILE_NAME, stateJson);
     this.markDirty(STATE_FILE_NAME);
+  }
+
+  /** Whether the Gist, as last read or written, holds `stateJson` already, with no earlier change still to send. */
+  isUpToDate(stateJson: string): boolean {
+    const baseline = this.baselineFiles.get(STATE_FILE_NAME);
+    if (this.gistId === null || this.unconfirmed !== null || this.dirtyFiles.has(STATE_FILE_NAME)) return false;
+    return baseline !== undefined && isSameSyncedState(stateJson, baseline);
   }
 
   /**
@@ -1206,7 +1214,7 @@ export class GistStateStore {
             MODULE,
             `Gist file ${filename} is ${bytes} bytes, near or past the 1 MB the Gist API returns inline. ` +
               'Reads fall back to raw_url, which works up to 10 MB; to stay well under that, trim large ' +
-              'state fields (repoScores and searchSeen are usually the biggest).',
+              'state fields (mergedPRs and repoScores are usually the biggest).',
           );
         }
       }
@@ -1463,7 +1471,7 @@ export class GistStateStore {
    */
   private async createGist(): Promise<{ id: string; state: AgentState; created: boolean }> {
     const freshState = createGistModeState();
-    const stateContent = serializeState(freshState);
+    const stateContent = serializeSyncedState(freshState);
 
     let data: GistResponseData;
     try {
@@ -1502,7 +1510,7 @@ export class GistStateStore {
   private async createGistFromState(
     seedState: AgentState,
   ): Promise<{ id: string; state: AgentState; created: boolean }> {
-    const stateContent = serializeState(seedState);
+    const stateContent = serializeSyncedState(seedState);
 
     let data: GistResponseData;
     try {

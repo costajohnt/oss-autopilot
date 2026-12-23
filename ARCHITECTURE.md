@@ -244,6 +244,7 @@ ETag-based caching for GitHub API responses:
 | `repo-score-manager.ts` | Repository score tracking with TTL-based staleness |
 | `gist-state-store.ts` | Gist-based persistence layer for cross-machine state sync |
 | `state-copies.ts` | A Gist machine's own copies: `state-cache.json`, and `state-unsynced.json` for changes the Gist has not taken in yet |
+| `local-caches.ts` | The last digest and the search seen-set of a Gist machine, in `local-caches.json`; `serializeSyncedState` leaves them out of the Gist (#1957) |
 | `gist-adoption.ts` | Merges this machine's exclusions, bans, dismissals and shelves into the Gist it connects to |
 | `state-notices.ts` | What happened to the state (recovered, Gist recreated), kept until `startup` has shown it |
 | `machine-id.ts` | `getMachineId` — the random UUID in `~/.oss-autopilot/machine-id` (local only) that tells work claims which machine a worktree path is on (#1856) |
@@ -363,6 +364,7 @@ PRs are **not** stored in state. On every `daily` run, all open PRs are fetched 
 ├── gist-id               # Gist ID for cross-machine state sync (opt-in)
 ├── machine-id            # Random UUID identifying this machine on work claims (local only, never synced)
 ├── local-config.json     # Per-machine paths and local repo cache (local only, never synced)
+├── local-caches.json     # Last digest and search seen-set in Gist mode (local only, never synced)
 ├── state-cache.json      # Local copy of gist state; the only one read and written while the Gist cannot be used
 ├── state-unsynced.json   # Changes that could not be pushed to the Gist, until a sync has merged them
 ├── state-notices.jsonl   # What happened to the state (recovered, Gist recreated), until `startup` has shown it

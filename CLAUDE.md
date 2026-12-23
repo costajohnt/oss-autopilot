@@ -102,6 +102,7 @@ Repo root (also the Claude Code plugin directory):
 ├── gist-id                              # Gist ID for cross-machine state sync (opt-in)
 ├── machine-id                           # Random UUID identifying this machine on work claims (local only, never synced)
 ├── local-config.json                    # Per-machine paths (issue list, skip file) and local repo cache (local only, never synced)
+├── local-caches.json                    # Last digest and search seen-set in Gist mode (local only, never synced)
 ├── state-cache.json                     # Local copy of gist state; the only one read and written while the Gist cannot be used
 ├── state-unsynced.json                  # Changes saved while the Gist could not be used, until a sync has merged them
 ├── state-notices.jsonl                  # What happened to the state (recovered, Gist recreated), until `startup` has shown it

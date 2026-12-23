@@ -24,6 +24,7 @@ import {
 import { AgentStateSchema, GuidelinesReviewSchema, type GuidelinesReview, type RepoPolicy } from './state-schema.js';
 import { activeWorkClaims, finishWorkClaim, workClaimKey } from './work-claims.js';
 import { PACING_WINDOW_MS, isoAt } from './pacing.js';
+import { readLocalCaches, saveLocalCaches, serializeSyncedState, withLocalCaches } from './local-caches.js';
 import { serializeState } from './state-prune.js';
 import {
   loadState,
@@ -209,7 +210,7 @@ async function pushOrRecover(
   // `reapply` is an absolute set, so this is a no-op in the common case.
   reapply?.();
   try {
-    return await pushOrWarn(stateManager, callerModule);
+    return await pushOrWarn(stateManager, callerModule, reapply === undefined);
   } catch (err) {
     if (err instanceof GistConcurrencyError && reapply)
       return recoverConflict(stateManager, callerModule, reapply, err);
@@ -217,8 +218,8 @@ async function pushOrRecover(
   }
 }
 
-async function pushOrWarn(stateManager: StateManager, callerModule: string): Promise<string | null> {
-  if (await stateManager.checkpointNow()) return null;
+async function pushOrWarn(stateManager: StateManager, callerModule: string, canSkip = false): Promise<string | null> {
+  if (await stateManager.checkpointNow({ canSkip })) return null;
   const msg = `Gist checkpoint push failed after retry; ${unsyncedChange(stateManager)}`;
   warn(callerModule, msg);
   return msg;
@@ -361,6 +362,8 @@ export class StateManager {
   private mergedFile: MergedStateFile | null = null;
   /** Gist machine with no readable copy of its state: the state held here is blank and must not be saved. */
   private hasNoLocalCopy = false;
+  /** Gist mode: the caches as last saved to this machine's own file (#1957). */
+  private savedCaches: Pick<AgentState, 'lastDigest' | 'searchSeen'> | null = null;
 
   /**
    * Create a new StateManager instance.
@@ -386,7 +389,7 @@ export class StateManager {
     this.held = copy?.held ?? null;
     if (copy) {
       this.lastLoadedFileId = null;
-      return copy.state;
+      return withLocalCaches(copy.state, readLocalCaches());
     }
     const result = loadState();
     this.lastLoadedFileId = result.fileId;
@@ -416,6 +419,8 @@ export class StateManager {
     const fileId = local ? local.fileId : leftoverId;
     const wasLive = isLeftoverDamaged && isStateFileNewerThanCache();
     const mergedFile = fileId && { fileId, wasLive, state: local?.state ?? null };
+    // Before the bootstrap writes the Gist's copy, which has no caches, over the state cache.
+    const localCaches = readLocalCaches();
     const result = local ? await gistStore.bootstrapWithMigration(local.state) : await gistStore.bootstrap();
     const localRecovery = local?.recovery ?? null;
     // From here the Gist and the cache hold everything, so state.json must not
@@ -423,7 +428,7 @@ export class StateManager {
     const isMerged = !result.degraded && result.held === undefined;
 
     const manager = new StateManager(true); // start in-memory
-    manager.state = inGistMode(result.state);
+    manager.state = withLocalCaches(inGistMode(result.state), localCaches, local?.state ?? null);
     if (result.gistId) {
       manager.state.gistId = result.gistId;
     }
@@ -431,6 +436,7 @@ export class StateManager {
     // Without an ID the store cannot push: degraded, or the Gist was deleted during the merge.
     manager.gistDegraded = gistStore.getGistId() === null;
     manager.inMemoryOnly = false; // re-enable persistence
+    manager.keepLocalCaches();
     // Surface a recovery that happened while loading the local file for Gist
     // migration — the recovered (or fresh) state is what got migrated.
     manager.loadRecovery = localRecovery;
@@ -580,6 +586,8 @@ export class StateManager {
       return;
     }
 
+    if (this.isCacheOnly || this.gistStore) this.keepLocalCaches();
+
     // No Gist to push to: the next sync has to find this change on disk. Not
     // caught as below, and the unsynced file first: the cache alone would be
     // written over by that sync.
@@ -629,6 +637,14 @@ export class StateManager {
     }
   }
 
+  /** Save the digest and the seen-set to this machine's own file when they changed: the Gist does not have them (#1957). */
+  private keepLocalCaches(): void {
+    const { lastDigest, searchSeen } = this.state;
+    if (this.savedCaches?.lastDigest === lastDigest && this.savedCaches?.searchSeen === searchSeen) return;
+    saveLocalCaches(this.state);
+    this.savedCaches = { lastDigest, searchSeen };
+  }
+
   /**
    * Save on a Gist machine whose Gist this process cannot use: the unsynced
    * file, which the next sync merges, and the cache. Nobody reads either once
@@ -663,15 +679,27 @@ export class StateManager {
     return queueGistPush(task, this.gistStore !== null && !this.inMemoryOnly);
   }
 
-  /** Push current state to Gist (async). Call at well-defined moments (end of daily, after claim). */
+  /**
+   * Push current state to Gist (async). Call at well-defined moments (end of daily, after claim).
+   * Sends nothing when only this machine's own caches changed (#1957).
+   */
   checkpoint(): Promise<boolean> {
-    return this.queuePush(() => this.checkpointNow());
+    return this.queuePush(() => this.checkpointNow({ canSkip: true }));
   }
 
-  /** {@link checkpoint} for a task that runs in the push queue already ({@link queuePush}). */
-  async checkpointNow(): Promise<boolean> {
+  /**
+   * {@link checkpoint} for a task that runs in the push queue already ({@link queuePush}).
+   *
+   * @param options.canSkip - send nothing when the Gist held this state at the
+   *   last read. Not for a change that can be re-applied: one that changes
+   *   nothing here may still undo what another machine wrote since that read,
+   *   and only the push finds that out.
+   */
+  async checkpointNow(options: { canSkip?: boolean } = {}): Promise<boolean> {
     if (!this.gistStore) return true; // not in Gist mode
-    this.gistStore.setState(serializeState(this.state));
+    const payload = serializeSyncedState(this.state);
+    const isSkipped = options.canSkip === true && !this.gistDegraded && this.gistStore.isUpToDate(payload);
+    if (!isSkipped) this.gistStore.setState(payload);
     // What was staged: a save or a hold made while the push runs is not in it.
     const pushedAt = this.saveCount;
     const heldAtStart = this.held;
@@ -1239,7 +1267,8 @@ export class StateManager {
       try {
         rawState = JSON.parse(raw);
         assertNotNewerVersion(rawState, 'Gist state');
-        this.state = inGistMode(AgentStateSchema.parse(rawState));
+        const fetched = inGistMode(AgentStateSchema.parse(rawState));
+        this.state = withLocalCaches(fetched, this.state, readLocalCaches());
       } catch (err) {
         // Not a bad payload: staying on old in-memory state would push it over the newer Gist.
         if (err instanceof NewerStateVersionError) throw err;
