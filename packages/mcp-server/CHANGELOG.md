@@ -1,5 +1,12 @@
 # Changelog
 
+## [5.13.6](https://github.com/costajohnt/oss-autopilot/compare/mcp-v5.13.5...mcp-v5.13.6) (2026-12-23)
+
+
+### Bug Fixes
+
+* **mcp:** bundle MCP SDK 2.6.0 and update the dev dependencies ([#2233](https://github.com/costajohnt/oss-autopilot/issues/2233)) ([1c580cd](https://github.com/costajohnt/oss-autopilot/commit/1c580cdd7cd5d03a15ef00172cd7112c3e11790c))
+
 ## [5.13.5](https://github.com/costajohnt/oss-autopilot/compare/mcp-v5.13.4...mcp-v5.13.5) (2026-12-23)
 
 
