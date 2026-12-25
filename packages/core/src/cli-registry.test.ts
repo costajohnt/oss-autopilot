@@ -163,7 +163,9 @@ vi.mock('./commands/compliance-score.js', () => ({ runComplianceScore: mockRunCo
 const mockRunComments = vi.fn();
 const mockRunPost = vi.fn();
 const mockRunClaim = vi.fn();
-vi.mock('./commands/comments.js', () => ({
+vi.mock('./commands/comments.js', async () => ({
+  // Real title fence: the comments cases below pin that the CLI applies it.
+  ...(await vi.importActual<typeof import('./commands/comments.js')>('./commands/comments.js')),
   runComments: mockRunComments,
   runPost: mockRunPost,
   runClaim: mockRunClaim,
@@ -1595,9 +1597,11 @@ describe('comments command', () => {
 
   const basePR = {
     title: 'Fix flaky test',
+    body: null,
     state: 'open',
     mergeable: true,
     head: 'fix/flaky',
+    headOwner: 'me',
     base: 'main',
     url: PR_URL,
   };
@@ -1616,7 +1620,9 @@ describe('comments command', () => {
     await program.parseAsync(['node', 'cli', 'comments', PR_URL, '--json']);
 
     expect(mockRunComments).toHaveBeenCalledWith({ prUrl: PR_URL, showBots: undefined });
-    expect(mockOutputJson).toHaveBeenCalledWith(emptyComments);
+    // The title reaches an agent fenced, like the bodies runComments fences itself (#2250).
+    const title = `<github-content label="${PR_URL}" source="pr-title">Fix flaky test</github-content>`;
+    expect(mockOutputJson).toHaveBeenCalledWith({ ...emptyComments, pr: { ...basePR, title } });
   });
 
   it('passes --bots through to runComments', async () => {

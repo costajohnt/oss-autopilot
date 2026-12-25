@@ -665,7 +665,9 @@ describe('schedule', () => {
     for (const shell of ['bash', 'sh', 'zsh', 'npx', 'eval']) {
       expect(rules.some((r) => r.startsWith(`Bash(${shell} `))).toBe(false);
     }
-    expect(rules).toContain('Bash(gh pr view *)');
+    expect(rules).toContain('Bash(gh pr checks *)');
+    // Raw `gh pr view` output is unfenced; the fenced read is `node ... comments` (#2250).
+    expect(rules.some((r) => /^Bash\(gh pr (?:view|list)/.test(r))).toBe(false);
     // Raw `gh issue view` output is unfenced; the fenced read is `node ... issue-thread` (#1932).
     expect(rules.some((r) => r.startsWith('Bash(gh issue'))).toBe(false);
     expect(rules).toContain('Bash(git rebase *)');
@@ -688,6 +690,8 @@ describe('schedule', () => {
       'Bash(gh pr comment *)',
       'Bash(gh issue view)',
       'Bash(gh issue view *)',
+      'Bash(gh pr view)',
+      'Bash(gh pr view *)',
       'Bash(gh api *)',
       'Bash(npm publish)',
       'Bash(npm publish *)',

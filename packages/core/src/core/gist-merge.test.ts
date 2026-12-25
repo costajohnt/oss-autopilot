@@ -37,6 +37,28 @@ const merge = (base: AgentState, ours: AgentState, theirs: AgentState) => mergeS
 const mergeConfigs = (base: Config, ours: Config, theirs: Config) =>
   merge(stateWith(base), stateWith(ours), stateWith(theirs)).config;
 
+const picked = (n: number, capturedAt?: string, grade = 5) => ({
+  grade,
+  issueUrl: issue(n),
+  recommendation: 'approve',
+  source: 'vet' as const,
+  ...(capturedAt && { capturedAt }),
+});
+
+const mergePicks = (...sides: Array<AgentState['pickSnapshots']>) => {
+  const [base, ours, theirs] = sides.map((pickSnapshots) => stateWith({}, { pickSnapshots }));
+  return merge(base, { ...ours, lastRunAt: LATER }, theirs).pickSnapshots;
+};
+
+const score = (repo: string, fields: Partial<RepoScore>) => ({ [repo]: makeRepoScore({ repo, ...fields }) });
+
+const mergeScores = (...sides: Array<Record<string, RepoScore>>) => {
+  const [base, ours, theirs] = sides.map((repoScores) => stateWith({}, { repoScores }));
+  return merge(base, ours, theirs).repoScores;
+};
+
+const holding = (policy: unknown) => stateWith({}, { repoPolicies: { 'o/r': policy } });
+
 describe('mergeStates', () => {
   it('keeps what each side added to a list', () => {
     const { excludeRepos } = mergeConfigs(
@@ -156,7 +178,6 @@ describe('mergeStates', () => {
     ['later', { reviewedByUser: false, aiPolicy: 'banned' }, { reviewedByUser: false, aiPolicy: 'allowed' }],
     ['earlier', { reviewedByUser: true, aiPolicy: 'allowed' }, { reviewedByUser: true, aiPolicy: 'banned' }],
   ])('keeps the stronger of two policies beside a %s one (#2247)', (when, stronger, weaker) => {
-    const holding = (policy: unknown) => stateWith({}, { repoPolicies: { 'o/r': policy } });
     const [strong, weak] = [
       { ...stronger, updatedAt: MID },
       { ...weaker, updatedAt: when === 'later' ? LATER : '2026-05-01T00:00:00.000Z' },
@@ -197,18 +218,6 @@ describe('mergeStates', () => {
   });
 
   describe('pick snapshots (#2247)', () => {
-    const picked = (n: number, capturedAt?: string, grade = 5) => ({
-      grade,
-      issueUrl: issue(n),
-      recommendation: 'approve',
-      source: 'vet' as const,
-      ...(capturedAt && { capturedAt }),
-    });
-    const mergePicks = (...sides: Array<AgentState['pickSnapshots']>) => {
-      const [base, ours, theirs] = sides.map((pickSnapshots) => stateWith({}, { pickSnapshots }));
-      return merge(base, { ...ours, lastRunAt: LATER }, theirs).pickSnapshots;
-    };
-
     it('keep the first prediction for an issue, whichever machine saved later', () => {
       const [first, second] = [picked(1, MID, 8), picked(1, LATER, 3)];
       expect(mergePicks([], [first], [second])).toEqual([first]);
@@ -343,12 +352,6 @@ describe('mergeStates', () => {
   });
 
   describe('repo scores', () => {
-    const score = (repo: string, fields: Partial<RepoScore>) => ({ [repo]: makeRepoScore({ repo, ...fields }) });
-    const mergeScores = (...sides: Array<Record<string, RepoScore>>) => {
-      const [base, ours, theirs] = sides.map((repoScores) => stateWith({}, { repoScores }));
-      return merge(base, ours, theirs).repoScores;
-    };
-
     it('are merged by field and computed again', () => {
       const merged = mergeScores(
         score('o/r', {}),

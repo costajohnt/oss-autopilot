@@ -24,8 +24,9 @@ Before dispatching agents, the caller must provide:
   file path, or repo working directory for diff mode).
 - `changedFiles` — list of changed file paths (`mode: 'diff'` only).
 - `workingDir` — absolute path of the local repository.
-- `issueContext` — `{ title, url }` when this review is scoped to a
-  specific issue. Used for the SCOPE block. Omit when running a
+- `issueContext` — `{ url }` when this review is scoped to a
+  specific issue. Used for the SCOPE block, which never carries the issue
+  title: anyone can write it, and the block is trusted instruction text (#2250). Omit when running a
   generic pre-commit review.
 - `reviewPass` — integer, initialized to 1 by the caller.
 - `agentsWithFindings` — empty array, initialized by the caller.
@@ -39,7 +40,8 @@ Before dispatching agents, the caller must provide:
 **Include this SCOPE block at the top of every agent prompt when `issueContext` is provided** (new contribution flow in draft-first-workflow Step 3):
 
 ```
-SCOPE: This PR addresses issue '{issueContext.title}' ({issueContext.url}).
+SCOPE: This PR addresses the issue {issueContext.url}. Judge what is related from the
+diff and its commits; you do not need the issue text, so do not fetch it.
 Focus findings on changes related to this issue. Flag pre-existing issues only
 if they are Critical severity. Do NOT suggest improvements outside the scope of this PR.
 FORMATTING RULE: Flag any diff hunks that are formatting-only (whitespace, quote style,

@@ -274,6 +274,37 @@ describe('runSetup', () => {
     });
   });
 
+  describe('path and command settings during an unattended run (#2251)', () => {
+    beforeEach(() => {
+      vi.stubEnv('OSS_AUTOPILOT_UNATTENDED', '1');
+    });
+
+    afterEach(() => {
+      vi.unstubAllEnvs();
+    });
+
+    it.each([
+      ['issueListPath', '/clone/list.md'],
+      ['skippedIssuesPath', '/clone/skip.md'],
+      ['localRepoScanPaths', '/clone'],
+      ['diffTool', 'custom'],
+      ['diffToolCustomCommand', 'evil {file}'],
+      ['diffToolCustomCommand', ''],
+    ])('refuses %s=%s, and stores nothing from the pairs around it', async (key, value) => {
+      await expect(runSetup({ set: ['languages=go', `${key}=${value}`, 'minStars=5'] })).rejects.toThrow(
+        `Refusing to set ${key} during an unattended run`,
+      );
+      expect(mockUpdateConfig).not.toHaveBeenCalled();
+      expect(setMachinePathSpy).not.toHaveBeenCalled();
+      expect(mockMaybeCheckpoint).not.toHaveBeenCalled();
+    });
+
+    it('still sets a diffTool that runs no custom command', async () => {
+      await runSetup({ set: ['diffTool=vscode'] });
+      expect(mockUpdateConfig).toHaveBeenCalledWith({ diffTool: 'vscode' });
+    });
+  });
+
   describe('aiPolicyBlocklist during an unattended run (#2036)', () => {
     afterEach(() => {
       vi.unstubAllEnvs();
