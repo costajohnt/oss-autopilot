@@ -44,6 +44,8 @@ describe('CONFIG_KEY_REGISTRY', () => {
       'skippedIssuesPath',
       'avoidRepos',
       'boostIssueTypes',
+      'slmTriageModel',
+      'slmTriageHost',
     ];
     for (const key of scoutBridgeReads) {
       expect(isKnownKey(key), `scout-bridge read "${key}" not in registry`).toBe(true);
@@ -99,6 +101,8 @@ describe('getKeyTrust (#2035, #2036)', () => {
       skippedIssuesPath: 'path',
       localRepoScanPaths: 'path',
       diffToolCustomCommand: 'command',
+      slmTriageModel: 'endpoint',
+      slmTriageHost: 'endpoint',
     });
   });
 
@@ -109,7 +113,7 @@ describe('getKeyTrust (#2035, #2036)', () => {
   });
 
   it('states a tier on every entry', () => {
-    const tiers = new Set(['preference', 'path', 'command', 'safeguard']);
+    const tiers = new Set(['preference', 'path', 'command', 'endpoint', 'safeguard']);
     expect(CONFIG_KEY_REGISTRY.filter((def) => !tiers.has(def.trust)).map((def) => def.key)).toEqual([]);
   });
 

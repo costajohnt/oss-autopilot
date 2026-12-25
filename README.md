@@ -259,6 +259,8 @@ Each row names the setting as `config` reads and sets it. `excludeRepos` and `ex
 | `boostIssueTypes` | `[]` | Issue label types to rank higher in search (for example `bug`) |
 | `includeDocIssues` | `true` | Include documentation issues in search |
 | `complexIssues` | `off` | `warm` relaxes issue vetting in repos where you already have a merged PR, so larger and maintainer-filed issues surface there |
+| `slmTriageModel` | (none, off) | [Ollama](https://ollama.com) model (for example `gemma4:e4b`) that gives a first opinion on each vetted issue. Set in a terminal only, not through MCP or an unattended run |
+| `slmTriageHost` | (none, uses `http://127.0.0.1:11434`) | `http(s)` URL of the Ollama server, at localhost or a private address; other addresses are ignored. It receives the text of the issues you vet. Set in a terminal only, like `slmTriageModel` |
 | `autoExtractLearnings` | `true` | After a PR merges, extract what the maintainers asked for into per-repo guidelines |
 | `issueListPath` | (none) | Path to your own curated issue list (set per machine, not synced) |
 | `projectCategories` | `[]` | Categories to prioritize (nonprofit, devtools, and so on) |

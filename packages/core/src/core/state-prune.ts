@@ -17,6 +17,9 @@ export const SCOUT_ROTATION_TTL_DAYS = 7;
  */
 export const SEARCH_SEEN_RETENTION_DAYS = SCOUT_ROTATION_TTL_DAYS + 1;
 
+/** Cap on `state.pickSnapshots` (#1824): ~180 bytes each, so ~55 KB at the cap. */
+export const MAX_PICK_SNAPSHOTS = 300;
+
 /**
  * A repo score with no merge/close history and no tracked PR or issue is only
  * scout's cached observation; scout re-creates it the next time it sees the repo.
