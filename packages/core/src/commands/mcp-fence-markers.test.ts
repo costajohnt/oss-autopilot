@@ -145,7 +145,7 @@ const unfenced = (value: unknown): string[] =>
     .filter(([, text]) => outsideFence(text) !== '')
     .map(([path]) => path);
 
-const fields = (value: unknown): string[] => [...new Set(marked(value).map(([path]) => path))].sort();
+const fields = (value: unknown): Set<string> => new Set(marked(value).map(([path]) => path));
 
 beforeEach(() => {
   mockGetOctokit.mockReturnValue(octokit);
@@ -182,7 +182,7 @@ describe('MCP tool results fence every string a stranger can write (#2250)', () 
     ['verify-issue', () => runVerifyIssue({ issueUrl: ISSUE_URL }), ['linkedPRs[].title', 'title']],
   ])('%s', async (_tool, run, expected) => {
     const result = fenceTitlesDeep(await run());
-    expect(fields(result)).toEqual(expected);
+    expect(fields(result)).toEqual(new Set(expected));
     expect(unfenced(result)).toEqual([]);
   });
 
@@ -205,13 +205,18 @@ describe('MCP tool results fence every string a stranger can write (#2250)', () 
       }),
     );
     const result = fenceTitlesDeep(await runForkPrune({ apply: false }));
-    expect(result.forks.map((fork) => fork.verdict).sort()).toEqual(['KEEP', 'KEEP', 'PRUNE']);
-    expect(fields(result)).toEqual(['forks[].ownBranches[].name', 'forks[].reasons[]', 'forks[].safeBranches[].name']);
+    const verdicts = result.forks.map((fork) => fork.verdict);
+    expect(verdicts).toHaveLength(3);
+    expect(verdicts.filter((verdict) => verdict === 'KEEP')).toHaveLength(2);
+    expect(verdicts).toContain('PRUNE');
+    expect(fields(result)).toEqual(
+      new Set(['forks[].ownBranches[].name', 'forks[].reasons[]', 'forks[].safeBranches[].name']),
+    );
     expect(unfenced(result)).toEqual([]);
   });
 });
 
 it('the comments CLI output fences the PR title and every body; branch names and paths stay raw data (#2250)', async () => {
   const result = fenceCommentsTitle(await runComments({ prUrl: PR_URL }));
-  expect(unfenced(result).sort()).toEqual(['pr.base', 'pr.head', 'reviewComments[].path']);
+  expect(new Set(unfenced(result))).toEqual(new Set(['pr.base', 'pr.head', 'reviewComments[].path']));
 });
