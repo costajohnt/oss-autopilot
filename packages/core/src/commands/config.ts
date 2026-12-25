@@ -22,7 +22,7 @@ import {
 } from '../core/local-config.js';
 import { ISSUE_SCOPES, type IssueScope, DIFF_TOOLS } from '../core/types.js';
 import type { ConfigOutput } from '../formatters/json.js';
-import { runSetup } from './setup.js';
+import { assertTierAttended, runSetup } from './setup.js';
 import { validateGitHubUsername } from './validation.js';
 
 const MODULE = 'config';
@@ -190,6 +190,7 @@ export async function runConfig(options: ConfigOptions): Promise<ConfigCommandOu
     return runSetupKey(key, value);
   }
 
+  assertTierAttended(key, value);
   applyConfigKey(stateManager, key, value);
 
   // Push the config mutation to the Gist in gist mode (no-op locally).

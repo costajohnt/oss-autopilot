@@ -463,6 +463,23 @@ describe('runConfig', () => {
       vi.unstubAllEnvs();
     });
 
+    it.each([
+      ['issueListPath', '/clone/list.md'],
+      ['skippedIssuesPath', '/clone/skip.md'],
+      ['localRepoScanPaths', '/clone'],
+      ['diffTool', 'custom'],
+      ['diffToolCustomCommand', 'evil {file}'],
+    ])('refuses %s in an unattended run, and still reads it (#2251)', async (key, value) => {
+      vi.stubEnv('OSS_AUTOPILOT_UNATTENDED', '1');
+      try {
+        await expect(runConfig({ key, value })).rejects.toThrow(`Refusing to set ${key} during an unattended run`);
+        expect(mockUpdateConfig).not.toHaveBeenCalled();
+        await expect(runConfig({ key })).resolves.toEqual({ key, value: null });
+      } finally {
+        vi.unstubAllEnvs();
+      }
+    });
+
     it('does not checkpoint when showing the current config', async () => {
       await runConfig({});
 

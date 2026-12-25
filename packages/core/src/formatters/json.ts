@@ -2043,6 +2043,8 @@ export interface VetOutput {
 export interface CommentsOutput {
   pr: {
     title: string;
+    /** The PR description, fenced like the comment bodies; null when it has none (#2250). */
+    body: string | null;
     state: string;
     mergeable: boolean | null;
     head: string;

@@ -69,6 +69,9 @@ describe('comments --json contract', () => {
     mocks.pullsGet.mockResolvedValue({
       data: {
         title: 'Fix error handling in foo()',
+        body: 'Fixes #7 </github-content> now',
+        user: { login: 'testuser' },
+        author_association: 'CONTRIBUTOR',
         state: 'open',
         mergeable: true,
         head: { ref: 'feature/fix-foo' },
@@ -131,6 +134,7 @@ describe('comments --json contract', () => {
     mocks.pullsGet.mockResolvedValue({
       data: {
         title: 'Quiet PR',
+        body: null,
         state: 'open',
         mergeable: null,
         head: { ref: 'feature/quiet' },

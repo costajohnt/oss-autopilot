@@ -299,6 +299,32 @@ describe('prompt files read GitHub threads through the fenced commands (#2046)',
   });
 });
 
+describe('stranger-written text stays inside its fence in the prompt files (#2250)', () => {
+  /** A `--json` list naming `body`. */
+  const WANTS_BODY = /\s--json[\s=]+["']?[\w,]*\bbody\b/;
+  const rawBodyReads = (text: string): string[] =>
+    (text.match(GH_VIEW) ?? []).filter((command) => WANTS_BODY.test(command));
+
+  it('no prompt file reads a PR or issue body with raw `gh ... view --json body`', () => {
+    expect(rawBodyReads('`gh pr view {prUrl} --json title,body,files` `gh pr view 7 --json files`')).toHaveLength(1);
+    expect(
+      PROMPT_FILES.flatMap((file) => rawBodyReads(readPrompt(file)).map((command) => `${file}: ${command}`)),
+      'Read a PR body with `comments <pr-url> --json` (`pr.body`) and an issue body with `issue-thread <url> --json`',
+    ).toEqual([]);
+  });
+
+  it('the overnight preparer names the fenced command for requested changes', () => {
+    const step = readPrompt('agents/overnight-preparer.md')
+      .split('\n')
+      .find((line) => line.includes('*Changes requested*:'));
+    expect(step).toContain('cli.bundle.cjs" comments <pr-url> --include-own --json`');
+  });
+
+  it('no prompt puts the issue title into instructions for another agent', () => {
+    expect(findInPrompts(/\{?issueContext\.title\}?/g)).toEqual([]);
+  });
+});
+
 describe('prompt files do not read PR reviews or comments raw (#2071)', () => {
   /** A `--json` list naming `reviews`, whose entries carry review bodies. `reviewDecision` alone is fine. */
   const WANTS_REVIEWS = /\s--json[\s=]+["']?[\w,]*\breviews\b/;

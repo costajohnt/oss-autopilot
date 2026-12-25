@@ -292,7 +292,7 @@ node "${CLAUDE_PLUGIN_ROOT}/packages/core/dist/cli.bundle.cjs" overnight schedul
 
 Run it again after upgrading the plugin: the allowlist is baked into the
 plist when it is written, so a schedule installed before a change to the list
-(such as `gh issue view` leaving it, #1932) keeps the old one until this
+(such as `gh issue view` leaving it, #1932, or `gh pr view` narrowed to one form, #2250) keeps the old one until this
 command rewrites it. `doctor` warns when the installed plist's rules or
 environment differ from what this version would write (#1937). It checks the
 launchd plist only; a systemd unit or cron entry you wrote yourself is not
@@ -315,12 +315,15 @@ headless runs start in manual permission mode where any unapproved tool call
 fails, so the plist pre-approves exactly the tools this command uses and
 nothing that mutates remote state: file tools, Task, the git subcommands the
 procedure uses and never `push` (in both the bare and the `git -C <dir>` form, since a preparer's
-worktree is never its cwd and `cd <dir> && git` is denied), the read side of `gh` (`pr view/checks/diff/list`, `run view/list`,
-`repo view`; no `gh issue view`, whose raw output is unfenced: issue threads
-are read with the CLI's `issue-thread`; no `gh api`; no `gh auth`, which can print the token), and `node`/`pnpm`/`npm` for the CLI
+worktree is never its cwd and `cd <dir> && git` is denied), the read side of `gh` (`pr checks/diff/list`, `run view/list`,
+`repo view`, and `pr view` only as `gh pr view <url> --json headRepositoryOwner,headRefName`;
+no other `gh pr view` and no `gh issue view`, whose raw output is unfenced: PR
+threads are read with the CLI's `comments` and issue threads with `issue-thread`; no `gh api`; no `gh auth`, which can print the token), and `node`/`pnpm`/`npm` for the CLI
 and test suites. No `bash`, `sh`, or `npx`. A deny list (`--disallowedTools`,
 deny beats allow) additionally names `git push` and `git -C <dir> push`, every `gh pr`/`gh issue`
-write, `gh issue view`, `gh run rerun`, `gh api`, the npm/pnpm registry writes
+write, `gh issue view`, `gh pr view` with `--comments` or `-c`, `gh pr view` and
+`gh pr list` with a `--json` list that has `body`, `comments`, `reviews`,
+`latestReviews` or `title` (#2250), `gh run rerun`, `gh api`, the npm/pnpm registry writes
 (`publish`/`unpublish`/`deprecate`), the direct shell escapes inside the
 allowed programs (`npm exec`/`npm x`, `pnpm dlx`/`pnpm exec`, `node
 -e`/`--eval`/`-p`/`--print`), and `AskUserQuestion`. Since #1937 it also names

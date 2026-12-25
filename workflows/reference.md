@@ -465,10 +465,11 @@ attributes:
 **Pre-fenced at the source (#1372)** — these tool/CLI outputs already wrap
 their body fields, so the fence arrives in the payload itself:
 
-- `comments` (MCP tool + CLI `--json`): review, inline-comment, and
-  discussion `body` fields. Use it (with `--include-own` when the user's own
-  comments matter) instead of raw `gh pr view` with `--comments`, which is NOT
-  fenced.
+- `comments` (MCP tool + CLI `--json`): `pr.title`, `pr.body` (null when the
+  PR has no description), and the review, inline-comment, and discussion `body`
+  fields. Use it (with `--include-own` when the user's own comments matter)
+  instead of raw `gh pr view`, whose body and comments are NOT fenced.
+  `pr.head`, `pr.base` and `reviewComments[].path` are fenced on MCP only.
 - `daily` / `startup` (MCP tool + CLI `--json`): `commentedIssues[]`
   comment excerpts (`lastResponseBody`, `userLastCommentBody`), and
   `digest.openPRs[].lastMaintainerComment.body` (#1420).
@@ -478,15 +479,19 @@ their body fields, so the fence arrives in the payload itself:
 - `issue-thread` (MCP tool + CLI, with or without `--json`): the issue
   `title`, `body`, and every `comments[].body` (#1932). Raw `gh issue view`
   output is NOT fenced; read a thread through this command instead.
-- Every MCP tool result (#1931): `title`, `prTitle`, `headRefName`, and
-  `baseRefName` string values, and each entry of an issue or PR row's
-  `labels` (#2046). MCP only; the CLI `--json` output keeps these raw.
+- Every MCP tool result (#1931): `title`, `prTitle`, `headRefName`,
+  `baseRefName`, `head`, and `base` string values, each entry of an issue or
+  PR row's `labels` (#2046), the `path` of an inline review comment, a
+  compliance check's `detail`, and the branch names and reasons of
+  `fork-prune` rows (#2250). MCP only; the CLI `--json` output keeps these
+  raw, except the titles of `comments` and `issue-thread`.
 - `vet` / `vet-list` never print the repo's CONTRIBUTING text
   (`vettingResult.contributionGuidelines.rawContent` is dropped, #2046);
   what vet read from it is in `policy`, and `policy get` returns the quoted
   source lines fenced.
 
-**NOT pre-fenced** — titles in CLI `--json` output, repo names and
+**NOT pre-fenced** — titles in the other CLI `--json` output, branch names
+and file paths in all of it, repo names and
 descriptions everywhere, the other `search` / `vet` / `vet-list` /
 `repo-vet` fields, the `pr-template` template text, and the `summary`
 digest strings (which carry 80-char comment excerpts). Wrap these

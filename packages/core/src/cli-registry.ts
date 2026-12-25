@@ -1069,19 +1069,19 @@ export const commands: CLICommandDef[] = [
         .action((prUrl: string, options: { bots?: boolean; includeOwn?: boolean; json?: boolean }) =>
           executeAction(
             options,
-            async () =>
-              (await import('./commands/comments.js')).runComments({
-                prUrl,
-                showBots: options.bots,
-                includeOwn: options.includeOwn,
-              }),
+            async () => {
+              const { runComments, fenceCommentsTitle } = await import('./commands/comments.js');
+              return fenceCommentsTitle(
+                await runComments({ prUrl, showBots: options.bots, includeOwn: options.includeOwn }),
+              );
+            },
             async (data) => {
               const { formatRelativeTime } = await import('./core/dates.js');
-              // Bodies arrive `<github-content>`-fenced for agent consumers
+              // The title and bodies arrive `<github-content>`-fenced for agent consumers
               // (#1372); unwrap for human terminal display.
               const { safeExtractFromFence } = await import('./core/untrusted-content.js');
               console.log(`\nFetching comments for: ${prUrl}\n`);
-              console.log(`## ${data.pr.title}\n`);
+              console.log(`## ${safeExtractFromFence(data.pr.title)}\n`);
               console.log(`**Status:** ${data.pr.state} | **Mergeable:** ${data.pr.mergeable ?? 'checking...'}`);
               console.log(`**Branch:** ${data.pr.head} -> ${data.pr.base}`);
               console.log(`**URL:** ${data.pr.url}\n`);

@@ -8,6 +8,7 @@ import {
   type StateManager,
   DEFAULT_CONFIG,
   formatUnknownKeyError,
+  getKeyTrust,
   getSetupKeys,
   maybeCheckpoint,
 } from '../core/index.js';
@@ -264,9 +265,20 @@ function parseComplexIssues(value: string): 'off' | 'warm' {
 const MACHINE_LOCAL_KEYS: ReadonlySet<string> = new Set([...MACHINE_PATH_KEYS, 'localRepoScanPaths']);
 
 /**
+ * Refuse, during an unattended run, writing a setting of the `path` or
+ * `command` trust tier (#2251). The `safeguard` tier has its own checks,
+ * because an unattended run may still tighten a safeguard.
+ */
+export function assertTierAttended(key: string, value: string): void {
+  const trust = getKeyTrust(key, value);
+  if (trust === 'path' || trust === 'command') assertAttended(`set ${key}`);
+}
+
+/**
  * Refuse unknown keys, values a setting cannot store (#2154, #2182), path
- * values with a shell metacharacter (#1934), and an unattended run shrinking
- * aiPolicyBlocklist (#2036), before any pair is applied.
+ * values with a shell metacharacter (#1934), and an unattended run setting a
+ * path or a command (#2251) or shrinking aiPolicyBlocklist (#2036), before any
+ * pair is applied.
  */
 function prevalidateSettings(settings: string[], config: Readonly<AgentConfig>): void {
   const knownKeys = new Set(getSetupKeys());
@@ -285,6 +297,7 @@ function prevalidateSettings(settings: string[], config: Readonly<AgentConfig>):
     if (!setting.includes('=')) {
       throw new ValidationError(`Invalid setting "${setting}". Expected ${key}=<value>.`);
     }
+    assertTierAttended(key, setting.slice(key.length + 1));
     VALUE_CHECKS[key]?.(setting.slice(key.length + 1), key);
     if (MACHINE_LOCAL_KEYS.has(key)) {
       assertSafeMachinePath(key, setting.slice(key.length + 1));

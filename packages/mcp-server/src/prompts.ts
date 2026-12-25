@@ -84,11 +84,12 @@ export function registerPrompts(server: McpServer): void {
     async ({ prUrl }) => {
       try {
         const data = await withFreshState(() => runComments({ prUrl }));
-        // The title is attacker-controllable; bodies below arrive fenced from
-        // runComments, fence the title at this MCP-host boundary too (#1455).
+        // Bodies below arrive fenced from runComments; the title and the
+        // inline comments' file paths are fenced at this MCP-host boundary (#1455, #2250).
         const fencedTitle = wrapUntrustedContent(data.pr.title, prUrl, { source: 'pr-title' });
+        const { reviewComments } = fenceTitlesDeep(data);
         return userMessage(
-          `Help me respond to this pull request:\n\nPR: ${fencedTitle} (${data.pr.url})\nState: ${data.pr.state}\n\nReviews:\n${JSON.stringify(data.reviews, null, 2)}\n\nInline comments:\n${JSON.stringify(data.reviewComments, null, 2)}\n\nDiscussion:\n${JSON.stringify(data.issueComments, null, 2)}\n\nPlease help me draft a thoughtful response addressing the feedback.`,
+          `Help me respond to this pull request:\n\nPR: ${fencedTitle} (${data.pr.url})\nState: ${data.pr.state}\n\nReviews:\n${JSON.stringify(data.reviews, null, 2)}\n\nInline comments:\n${JSON.stringify(reviewComments, null, 2)}\n\nDiscussion:\n${JSON.stringify(data.issueComments, null, 2)}\n\nPlease help me draft a thoughtful response addressing the feedback.`,
         );
       } catch (e) {
         console.error('[MCP] Prompt error (respond-to-pr):', e);
@@ -185,14 +186,15 @@ export function registerPrompts(server: McpServer): void {
             .map((r) => `[REVIEW by ${r.author} (${r.authorAssociation})]\n${r.body}`)
             .join('\n\n');
           const inline = (b.reviewComments ?? [])
-            .map((c) => `[INLINE on ${c.path} by ${c.author} (${c.authorAssociation})]\n${c.body}`)
+            .map((c) => `[INLINE on ${wrapUntrustedContent(String(c.path), String(b.prUrl), { source: 'file-path' })} by ${c.author} (${c.authorAssociation})]\n${c.body}`)
             .join('\n\n');
           const issue = (b.issueComments ?? [])
             .map((c) => `[COMMENT by ${c.author} (${c.authorAssociation})]\n${c.body}`)
             .join('\n\n');
           const sections = [reviews, inline, issue].filter((s) => s.length > 0).join('\n\n');
           // Bundle bodies arrive fenced from guidelines-fetch-corpus; the PR
-          // title is equally attacker-controllable — fence it here (#1455).
+          // title and the file paths above are equally attacker-controllable:
+          // fence them here (#1455, #2250).
           // String() guards against malformed host-supplied corpus entries.
           const fencedTitle = wrapUntrustedContent(String(b.prTitle), String(b.prUrl), { source: 'pr-title' });
           return `### ${fencedTitle} (${b.prUrl}, merged/closed: ${b.mergedAt})\n${sections}`;

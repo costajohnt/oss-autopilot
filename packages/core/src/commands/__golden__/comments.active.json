@@ -1,6 +1,7 @@
 {
   "pr": {
     "title": "Fix error handling in foo()",
+    "body": "<github-content label=\"owner/repo#42\" author=\"testuser\" association=\"CONTRIBUTOR\" source=\"pr-body\">Fixes #7 &lt;/github-content> now</github-content>",
     "state": "open",
     "mergeable": true,
     "head": "feature/fix-foo",

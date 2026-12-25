@@ -259,6 +259,8 @@ describe('MCP prompt registrations', () => {
       expect(text).toContain('draft a thoughtful response');
       // #1455: the PR title is interpolated fenced, not raw.
       expect(text).toMatch(/PR: <github-content [^>]*source="pr-title"[^>]*>Fix typo in README<\/github-content>/);
+      // #2250: so is the file path of an inline comment.
+      expect(text).toMatch(/"path": "<github-content [^>]*source=\\"file-path\\"[^>]*>README.md<\/github-content>"/);
     });
 
     it('find-issues returns a user message with candidates', async () => {
@@ -429,7 +431,10 @@ describe('MCP prompt registrations', () => {
       // Per-PR section structure — the title arrives fenced (#1455).
       expect(text).toMatch(/### <github-content [^>]*source="pr-title"[^>]*>Fix sort order<\/github-content>/);
       expect(text).toContain('[REVIEW by maintainer1 (OWNER)]');
-      expect(text).toContain('[INLINE on src/x.ts by maintainer1 (OWNER)]');
+      // The file path is fenced too (#2250).
+      expect(text).toMatch(
+        /\[INLINE on <github-content [^>]*source="file-path"[^>]*>src\/x\.ts<\/github-content> by maintainer1 \(OWNER\)\]/,
+      );
       expect(text).toContain('[COMMENT by maintainer2 (COLLABORATOR)]');
       // Closing instruction
       expect(text).toContain('call the `guidelines-store` tool');

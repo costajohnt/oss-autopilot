@@ -665,7 +665,9 @@ describe('schedule', () => {
     for (const shell of ['bash', 'sh', 'zsh', 'npx', 'eval']) {
       expect(rules.some((r) => r.startsWith(`Bash(${shell} `))).toBe(false);
     }
-    expect(rules).toContain('Bash(gh pr view *)');
+    // Only the head-repository read: any other `gh pr view` prints unfenced text (#2250).
+    const prView = 'Bash(gh pr view * --json headRepositoryOwner*headRefName)';
+    expect(rules.filter((r) => r.startsWith('Bash(gh pr view'))).toEqual([prView]);
     // Raw `gh issue view` output is unfenced; the fenced read is `node ... issue-thread` (#1932).
     expect(rules.some((r) => r.startsWith('Bash(gh issue'))).toBe(false);
     expect(rules).toContain('Bash(git rebase *)');
@@ -673,7 +675,8 @@ describe('schedule', () => {
     expect(rules).not.toContain('Bash(*)');
     // Every Bash rule names one of the five allowed programs and a fixed
     // subcommand; the only wildcard before the subcommand is git's `-C <dir>`.
-    for (const r of rules.filter((x) => x.startsWith('Bash('))) {
+    // `gh pr view` is pinned to one exact form above.
+    for (const r of rules.filter((x) => x.startsWith('Bash(') && x !== prView)) {
       expect(r).toMatch(/^Bash\((git(?: -C \*)?|gh|node|pnpm|npm)( [\w-]+)*( \*)?\)$/);
     }
     // Directory-scoped work is allowed, directory-scoped push is not.

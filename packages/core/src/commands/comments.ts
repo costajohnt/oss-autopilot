@@ -60,6 +60,8 @@ interface ClaimOptions {
 /**
  * Fetch all comments, reviews, and inline review comments for a PR.
  * Filters out the user's own comments (unless `includeOwn`) and optionally bot comments.
+ * Every body comes back fenced; `pr.title` comes back raw, because the MCP server fences titles
+ * itself. The CLI fences it with {@link fenceCommentsTitle}.
  *
  * @param options - Comment fetch options
  * @param options.prUrl - Full GitHub PR URL
@@ -183,6 +185,7 @@ export async function runComments(options: CommentsOptions): Promise<CommentsOut
   return {
     pr: {
       title: pr.title,
+      body: pr.body == null ? null : fence(pr.body, 'pr-body', pr.user?.login, pr.author_association),
       state: pr.state,
       mergeable: pr.mergeable,
       head: pr.head.ref,
@@ -213,6 +216,12 @@ export async function runComments(options: CommentsOptions): Promise<CommentsOut
     },
     ...(warnings.length > 0 && { warnings }),
   };
+}
+
+/** Fence the PR title of a {@link runComments} result: the CLI applies this to what it prints as JSON (#2250). */
+export function fenceCommentsTitle(data: CommentsOutput): CommentsOutput {
+  const title = wrapUntrustedContent(data.pr.title, data.pr.url, { source: 'pr-title' });
+  return { ...data, pr: { ...data.pr, title } };
 }
 
 interface Thread {

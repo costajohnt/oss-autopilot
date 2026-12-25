@@ -1,6 +1,7 @@
 {
   "pr": {
     "title": "Quiet PR",
+    "body": null,
     "state": "open",
     "mergeable": null,
     "head": "feature/quiet",
