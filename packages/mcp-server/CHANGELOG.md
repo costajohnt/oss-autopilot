@@ -1,5 +1,14 @@
 # Changelog
 
+## [5.13.9](https://github.com/costajohnt/oss-autopilot/compare/mcp-v5.13.8...mcp-v5.13.9) (2026-12-25)
+
+
+### Bug Fixes
+
+* expire low repo scores, align stats with status, deprecate dead code ([#2258](https://github.com/costajohnt/oss-autopilot/issues/2258)) ([f4ee5a3](https://github.com/costajohnt/oss-autopilot/commit/f4ee5a34718e48ff16e1212d0cae479ddd8e25df))
+* fence the text strangers write, and keep unattended runs off path and command settings ([#2260](https://github.com/costajohnt/oss-autopilot/issues/2260)) ([532deb6](https://github.com/costajohnt/oss-autopilot/commit/532deb6a9f4dc3f0b8ddda8f56516c9647179b6e))
+* make prompts, features output and docs match what the code returns ([#2259](https://github.com/costajohnt/oss-autopilot/issues/2259)) ([d05ec22](https://github.com/costajohnt/oss-autopilot/commit/d05ec22572b855488f800edc043dfc50a359dbc2))
+
 ## [5.13.8](https://github.com/costajohnt/oss-autopilot/compare/mcp-v5.13.7...mcp-v5.13.8) (2026-12-23)
 
 
