@@ -267,10 +267,7 @@ const BAN_PATTERNS: ReadonlyArray<{ category: AntiLLMCategory; regex: RegExp }> 
   // "all code must be written by humans", "contributions must be human-written".
   ban('explicit_ban', `${RULED_WORK} ${MUST_BE_HUMAN_MADE}`),
   // "human-authored contributions only". Not "Summary (human written only)".
-  ban(
-    'explicit_ban',
-    String.raw`\bhuman[ -]${MADE} ${WORK} only\b|\bonly (?:accepts? |merges? )?human[ -]${MADE}\b`,
-  ),
+  ban('explicit_ban', String.raw`\bhuman[ -]${MADE} ${WORK} only\b|\bonly (?:accepts? |merges? )?human[ -]${MADE}\b`),
 ];
 
 /** Why AI work is refused is not a condition on it: "because we cannot verify its licence". */
