@@ -1898,12 +1898,20 @@
   {
     "from": "made up",
     "expected": "unknown",
+    "caution": true,
+    "label": "conditional",
     "text": "Contributions must be written by people who have signed the CLA."
   },
   { "from": "made up", "expected": "unknown", "text": "PRs must not be AI-generated slop." },
   { "from": "made up", "expected": "unknown", "text": "Code must not be AI-generated and unreviewed." },
   { "from": "made up", "expected": "unknown", "text": "Code must not be blindly AI-generated." },
-  { "from": "made up", "expected": "unknown", "text": "Security code must not be AI-generated." },
+  {
+    "from": "made up",
+    "expected": "unknown",
+    "caution": true,
+    "label": "conditional",
+    "text": "Security code must not be AI-generated."
+  },
   { "from": "made up", "expected": "unknown", "text": "Contributions to the crypto module must not be AI-generated." },
   { "from": "made up", "expected": "unknown", "text": "We do not say that contributions must not be AI-generated." },
   { "from": "made up", "expected": "unknown", "text": "There is no rule that code must be human-written." },
@@ -1921,7 +1929,13 @@
     "expected": "disclosure-required",
     "text": "If we suspect a PR is AI-generated and you did not disclose it, it will be closed."
   },
-  { "from": "made up", "expected": "unknown", "text": "Your first PR must not be AI-generated." },
+  {
+    "from": "made up",
+    "expected": "unknown",
+    "caution": true,
+    "label": "conditional",
+    "text": "Your first PR must not be AI-generated."
+  },
   { "from": "made up", "expected": "unknown", "text": "Code does not need to be human-written." },
   { "from": "made up", "expected": "unknown", "text": "Code need not be human-written." },
   { "from": "made up", "expected": "unknown", "text": "Files that must not be AI-generated are listed below." },
@@ -1992,5 +2006,214 @@
     "expected": "banned",
     "label": "ban",
     "text": "AI-generated code is not accepted; the majority of the code must be written by a human."
+  },
+  {
+    "from": "review, #2249",
+    "expected": "banned",
+    "label": "ban",
+    "text": "All code must be written by a human with no AI assistance."
+  },
+  {
+    "from": "review, #2249",
+    "expected": "banned",
+    "label": "ban",
+    "text": "All code must be written by a human in its entirety."
+  },
+  {
+    "from": "review, #2249",
+    "expected": "banned",
+    "label": "ban",
+    "text": "All code must be written by humans in this project."
+  },
+  {
+    "from": "review, #2249",
+    "expected": "banned",
+    "label": "ban",
+    "text": "All code merged here must be written by a human."
+  },
+  {
+    "from": "review, #2249",
+    "expected": "banned",
+    "label": "ban",
+    "text": "All code we merge must be written by a human."
+  },
+  {
+    "from": "review, #2249",
+    "expected": "banned",
+    "label": "ban",
+    "text": "Code going forward must be written by humans."
+  },
+  {
+    "from": "review, #2249",
+    "expected": "banned",
+    "label": "ban",
+    "text": "Tests and code must not be written by AI."
+  },
+  {
+    "from": "review, #2249",
+    "expected": "banned",
+    "label": "ban",
+    "text": "Code and documentation changes must not be written by AI."
+  },
+  {
+    "from": "review, #2249",
+    "expected": "banned",
+    "label": "ban",
+    "text": "Core contributions must not be written by AI."
+  },
+  {
+    "from": "review, #2249",
+    "expected": "banned",
+    "label": "ban",
+    "text": "From now on code must not be written by AI."
+  },
+  {
+    "from": "review, #2249",
+    "expected": "banned",
+    "label": "ban",
+    "text": "Contributions may not be written using AI, but issues can be."
+  },
+  {
+    "from": "review, #2249",
+    "expected": "banned",
+    "label": "ban",
+    "text": "If your PR is found to be AI-generated, it will be closed."
+  },
+  {
+    "from": "review, #2249",
+    "expected": "banned",
+    "label": "ban",
+    "text": "If your PR is suspected of being AI-generated, it will be closed."
+  },
+  {
+    "from": "review, #2249",
+    "expected": "banned",
+    "label": "ban",
+    "text": "If a PR is deemed to be AI-generated, we will close it."
+  },
+  {
+    "from": "review, #2249",
+    "expected": "banned",
+    "label": "ban",
+    "text": "Contributions must not be AI-generated under any circumstances."
+  },
+  {
+    "from": "review, #2249",
+    "expected": "banned",
+    "label": "ban",
+    "text": "Contributions must not be AI-generated using ChatGPT, Copilot or similar."
+  },
+  {
+    "from": "review, #2249",
+    "expected": "banned",
+    "label": "ban",
+    "text": "Contributions must not be AI-generated with tools such as ChatGPT."
+  },
+  {
+    "from": "review, #2249",
+    "expected": "banned",
+    "label": "ban",
+    "text": "Contributions must be tested and must not be AI-generated."
+  },
+  {
+    "from": "review, #2249",
+    "expected": "banned",
+    "label": "ban",
+    "text": "Use of AI coding tools is rarely acceptable. Contributions must not be AI-generated."
+  },
+  {
+    "from": "review, #2249",
+    "expected": "banned",
+    "label": "ban",
+    "text": "Use of AI coding tools is permitted only for research. Contributions must not be AI-generated."
+  },
+  { "from": "review, #2249", "expected": "unknown", "label": "unrelated", "text": "PR content must be human-written." },
+  {
+    "from": "review, #2249",
+    "expected": "unknown",
+    "label": "unrelated",
+    "text": "Any prose accompanying code must be human-written."
+  },
+  {
+    "from": "review, #2249",
+    "expected": "unknown",
+    "label": "unrelated",
+    "text": "Changes to the README must not be AI-generated."
+  },
+  {
+    "from": "review, #2249",
+    "expected": "unknown",
+    "label": "unrelated",
+    "text": "Contributions to the wiki must not be AI-generated."
+  },
+  {
+    "from": "review, #2249",
+    "expected": "unknown",
+    "label": "unrelated",
+    "text": "Localization PRs must be human-written."
+  },
+  {
+    "from": "review, #2249",
+    "expected": "unknown",
+    "label": "unrelated",
+    "text": "Contributions of music must be human-made."
+  },
+  {
+    "from": "review, #2249",
+    "expected": "unknown",
+    "label": "unrelated",
+    "text": "Contributions do not have to be written by humans."
+  },
+  {
+    "from": "review, #2249",
+    "expected": "unknown",
+    "label": "unrelated",
+    "text": "Not all code must be human-written."
+  },
+  {
+    "from": "review, #2249",
+    "expected": "unknown",
+    "caution": true,
+    "label": "conditional",
+    "text": "Most code must be human-written."
+  },
+  {
+    "from": "review, #2249",
+    "expected": "unknown",
+    "caution": true,
+    "label": "conditional",
+    "text": "At least 50% of the code must be human-written."
+  },
+  {
+    "from": "review, #2249",
+    "expected": "unknown",
+    "caution": true,
+    "label": "conditional",
+    "text": "Some code must be human-written."
+  },
+  {
+    "from": "review, #2249",
+    "expected": "unknown",
+    "caution": true,
+    "label": "conditional",
+    "text": "Code must be written by a human and an AI."
+  },
+  {
+    "from": "public repo, #2249",
+    "expected": "unknown",
+    "label": "unrelated",
+    "text": "Pull request and issue descriptions must be written by a human."
+  },
+  {
+    "from": "made up",
+    "expected": "unknown",
+    "label": "unrelated",
+    "text": "PR and commit messages must be human-written."
+  },
+  {
+    "from": "made up",
+    "expected": "unknown",
+    "label": "unrelated",
+    "text": "PR and issue titles must not be AI-generated."
   }
 ]

@@ -90,6 +90,7 @@ describe('the scans stay linear on hostile text', () => {
     ['repeated human rules', 'the majority of code must be human-written or a-b-'.repeat(4000)],
     ['one long word after a human rule', `contributions must be human-written, or ${'a-'.repeat(100_000)}`],
     ['words after most of the code', `the majority of ${'to be '.repeat(33_000)}must not be AI-generated`],
+    ['repeated parts of the work', `AI code is banned, ${'most of the code '.repeat(12_000)}must be human-written`],
     ['repeated findings', 'if we suspect a PR found to be suspected of being '.repeat(4000)],
     ['one long list of work', `code ${'a, '.repeat(66_000)}must not be AI`],
     ['one long box', `- [ ] not made by AI ${'or if it was '.repeat(15_000)}`],
