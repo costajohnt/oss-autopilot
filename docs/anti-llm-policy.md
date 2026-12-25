@@ -13,9 +13,9 @@ A second scan, in `@oss-scout/core`, looks for bare phrases in more files (`CODE
 
 The same warning is stored for a rule that refuses only some AI work, because a PR prepared with this tool can be exactly what it refuses:
 
-- by how much of the work AI made: *"We do not accept contributions that are wholly or mostly AI generated"*, *"PRs written solely by AI will be closed"*. *"Wholly or partly"* is all of it, and still a ban. So is a sentence that also bans AI work of any amount. A rule beside it that asks to disclose AI use is recorded too.
+- by how much of the work AI made: *"We do not accept contributions that are wholly or mostly AI generated"*, *"PRs written solely by AI will be closed"*, *"contributions must not be entirely AI-generated"*, *"the majority of the code must be written by a human"*. *"Wholly or partly"* is all of it, and still a ban. So is a sentence that also bans AI work of any amount. A rule beside it that asks to disclose AI use is recorded too.
 - because an AI agent sent it: *"We do not accept contributions from AI agents"*, *"automated AI agents or bots will not be tolerated"*. *"AI agents may not open pull requests"* is still a ban.
-- when a maintainer decides: *"If a maintainer believes a contribution was AI generated, they may close it"*, *"AI-generated PRs may be closed"*. *"We may close AI-generated PRs"* is still a ban.
+- when a maintainer decides: *"If a maintainer believes a contribution was AI generated, they may close it"*, *"AI-generated PRs may be closed"*. *"We may close AI-generated PRs"* is still a ban. So is *"if we suspect a PR is AI-generated, it will be closed"*: the doubt is about one PR, not about the rule.
 
 The same warning is stored when one document holds both a ban and a sentence that permits AI help, such as *"You may use AI tools to help write code"* beside *"AI-generated pull requests will be closed"*. Only a person can tell which one holds, so the ban is quoted as the source and never dropped. A ban in another document of the repo still reads as a ban.
 
@@ -29,7 +29,7 @@ A sentence is left out when it:
 
 - denies the ban: *"We do not reject AI contributions."*
 - sets a condition: *"Unreviewed AI-generated code is forbidden"*, *"do not submit AI-generated code that you do not understand"*.
-- is about something other than code: *"Do not use AI to write replies to maintainers"*, *"AI-generated images are not accepted"*.
+- is about something other than code: *"Do not use AI to write replies to maintainers"*, *"AI-generated images are not accepted"*, *"PR descriptions must be human-written"*.
 - covers one directory, one issue label, or large or unsolicited changes only.
 - is about how you talk to people: *"do not use AI to respond to reviewers"*.
 - is one box of a pick-one list (*"No AI was used"* beside *"AI-assisted"* or *"Partially"*), or a box that says what to do when AI was used (*"or AI use is described below"*). In a PR template that reads as a disclosure request.
@@ -59,6 +59,8 @@ The repo directly forbids AI- or LLM-generated contributions.
 - *"The use of AI tools is prohibited."*
 - *"Do not use AI to write code for this project."*
 - *"All code must be written by humans."*
+- *"Contributions must not be AI-generated."*
+- *"All contributions must be human-written."*
 
 ### `tool_ban`
 
@@ -81,6 +83,7 @@ The repo explicitly states that AI contributions will be closed, rejected, or no
 - *"AI-generated code will be closed without review."*
 - *"We do not accept LLM-authored pull requests."*
 - *"AI contributions will be rejected."*
+- *"Any PR found to be AI-generated will be closed."*
 - *"Contributions created with generative AI are not accepted."*
 
 ## What you see when a repo is flagged
