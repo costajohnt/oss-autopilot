@@ -110,7 +110,10 @@ function mergeSet<T>(pick: Merge, base: T | undefined, ours: T | undefined, thei
 
 /** Merge what the user did with one PR. A shelve replaces an override and the other way round, as in `move`. */
 function mergeMove(pick: Merge, base: Move = {}, ours: Move = {}, theirs: Move = {}): Move {
-  const shelf = mergeSet(pick, base.shelf, ours.shelf, theirs.shelf);
+  // Shelved on both sides: a record says more than none, which is all an older release leaves.
+  const stamped = [ours.shelf, theirs.shelf].filter((side) => stampOf(side) !== null);
+  const hasOneRecord = ours.shelf !== undefined && theirs.shelf !== undefined && stamped.length === 1;
+  const shelf = hasOneRecord ? stamped[0] : mergeSet(pick, base.shelf, ours.shelf, theirs.shelf);
   const override = mergeSet(pick, base.override, ours.override, theirs.override);
   const [shelvedAt, setAt] = [stampOf(shelf), stampOf(override)];
   const hadBoth = [ours, theirs].some((side) => side.shelf !== undefined && side.override !== undefined);

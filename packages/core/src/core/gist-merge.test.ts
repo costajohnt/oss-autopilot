@@ -120,6 +120,24 @@ describe('mergeStates', () => {
       expect(leftOf({}, override(LATEST), shelf(LATER))).toEqual({ ...NOTHING, ...override(LATEST) });
     });
 
+    it('leaves a PR that one side has both shelved and overridden as it is', () => {
+      const both = { ...shelf(LATER), ...override(MID) };
+      expect(leftOf(both, both, { ...both, minStars: 7 })).toEqual({ ...NOTHING, ...both });
+    });
+
+    it('keeps a shelve without a record beside an override, since nothing says which is later', () => {
+      expect(leftOf({}, shelf(null), override(LATER))).toEqual({ ...NOTHING, ...shelf(null), ...override(LATER) });
+    });
+
+    it.each([
+      ['new on both sides', {}],
+      ['known without a record', shelf(null)],
+    ])('takes the record when only one side has one, %s', (_, base) => {
+      expect(leftOf(base, shelf(MID), shelf(null))).toEqual({ ...NOTHING, ...shelf(MID) });
+      const older = { ...stateWith(shelf(null)), lastRunAt: LATER };
+      expect(merge(stateWith(base), older, stateWith(shelf(MID))).config).toMatchObject(shelf(MID));
+    });
+
     it('keeps a shelved PR once, with the later record, and no record of a PR that is not shelved', () => {
       const orphan = { ...shelf(MID, other), shelvedPRInfo: { 'o/r#1': { at: MID }, 'o/r#2': { at: MID } } };
       for (const [ours, theirs] of [
@@ -147,8 +165,12 @@ describe('mergeStates', () => {
       expect(merge(base, holding(strong), holding(weak)).repoPolicies).toEqual({ 'o/r': strong });
       expect(merge(base, holding(weak), holding(strong)).repoPolicies).toEqual({ 'o/r': strong });
     }
-    // Only one side changed it: that side, whatever the ranks. And an entry this release cannot read does no harm.
-    expect(merge(holding(strong), holding(weak), holding(strong)).repoPolicies).toEqual({ 'o/r': weak });
+    // Changed on one side only: that side, whatever the ranks. The other repo makes both maps differ from the base.
+    const [old, now] = [MID, LATER].map((updatedAt) => ({ ...weaker, updatedAt }));
+    const pair = (a: unknown, b: unknown) => stateWith({}, { repoPolicies: { 'o/r': a, 'o/other': b } });
+    const oneEach = merge(pair(strong, old), pair(weak, old), pair(strong, now)).repoPolicies;
+    expect(oneEach).toEqual({ 'o/r': weak, 'o/other': now });
+    // An entry this release cannot read does no harm.
     expect(() => merge(stateWith(), holding(null), holding(strong))).not.toThrow();
   });
 
@@ -467,6 +489,46 @@ describe('a checkpoint that meets a change of another machine', () => {
     expect(await server.checkpoint()).toBe(true);
     expect(stored().config).toMatchObject({ minStars: 7 });
     expect(stored().config.dismissedIssues).toEqual({ [issue(1)]: MID });
+  });
+
+  it('a push another machine wrote on before its check read counts as the base too (#2247)', async () => {
+    const server = await start(t.a);
+    server.dismissIssue(issue(2), MID);
+    t.gists.loseNextReply = {
+      afterwards: () => {
+        const state = stored();
+        expect(state.config.dismissedIssues).toHaveProperty([issue(2)]);
+        const config = { ...state.config, dismissedIssues: { [issue(1)]: MID } };
+        t.gists.setState('g1', { ...state, config, lastRunAt: LATER });
+      },
+    };
+    expect(await server.checkpoint()).toBe(true);
+    expect(stored().config.dismissedIssues).toEqual({ [issue(1)]: MID });
+    expect(server.getState().config.dismissedIssues).toEqual({ [issue(1)]: MID });
+  });
+
+  it('a lost push found later does not replace a newer base (#2247)', async () => {
+    const server = await start(t.a);
+    server.dismissIssue(issue(2), MID);
+    t.gists.loseNextReply = {
+      afterwards: () => {
+        t.gists.failure = Object.assign(new Error('Bad Gateway'), { status: 502 });
+        t.gists.failOnly = ['get'];
+      },
+    };
+    expect(await server.checkpoint()).toBe(false);
+    t.gists.failure = null;
+    const writeElsewhere = (config: Config, lastRunAt: string) => {
+      const state = stored();
+      t.gists.setState('g1', { ...state, lastRunAt, config: { ...state.config, ...config } });
+    };
+    writeElsewhere({ excludeRepos: ['old/x', 'theirs/x'] }, LATER);
+    // What a claim does first: a forced refresh inside a mutation, with the lost push still unconfirmed.
+    expect(await server.runMutation(() => server.refreshFromGist({ force: true }))).toBe(true);
+    server.updateConfig({ excludeRepos: ['old/x'] });
+    writeElsewhere({ minStars: 7 }, '2026-06-06T00:00:00.000Z');
+    expect(await server.checkpoint()).toBe(true);
+    expect(stored().config).toMatchObject({ minStars: 7, excludeRepos: ['old/x'] });
   });
 
   it('an override set again elsewhere outlives the one this run cleared (#2247)', async () => {

@@ -245,7 +245,7 @@ ETag-based caching for GitHub API responses:
 | `gist-state-store.ts` | Gist-based persistence layer for cross-machine state sync |
 | `state-copies.ts` | A Gist machine's own copies: `state-cache.json`, and `state-unsynced.json` for changes the Gist has not taken in yet |
 | `gist-caches.ts` | The last digest and the search seen-set, which have their own Gist file, `caches.json` (#1957) |
-| `gist-merge.ts` | `mergeStates` — three-way merge of `state.json` when another machine wrote it meanwhile; a removal on either side wins (#1957) |
+| `gist-merge.ts` | `mergeStates` — three-way merge of `state.json` when another machine wrote it meanwhile; a removal on either side wins (#1957), except over a shelve or status override set again since (#2247) |
 | `gist-adoption.ts` | Merges this machine's exclusions, bans, dismissals and shelves into the Gist it connects to |
 | `state-notices.ts` | What happened to the state (recovered, Gist recreated), kept until `startup` has shown it |
 | `machine-id.ts` | `getMachineId` — the random UUID in `~/.oss-autopilot/machine-id` (local only) that tells work claims which machine a worktree path is on (#1856) |
@@ -336,7 +336,7 @@ Shelving, overrides, and dismissing state lives inside `config: AgentConfig`:
 
 ### Gist files
 
-`state.json` holds the state without `lastDigest`, `lastDigestAt` and `searchSeen`. Every run derives those again, so they are in `caches.json` (#1957). A push of `state.json` is compared with the Gist first. When another machine changed it, a command that can redo its change does so on the new state; any other push (`daily`, a dashboard refresh, `state --sync`) is merged by entry against the state this machine last read, and an entry removed on either side stays removed. `caches.json` is never refused: what the Gist holds is merged in, and the newest digest is the one used. A run that changed only the caches writes only `caches.json`, so it cannot conflict with a change on another machine. An older release reads such a Gist as state without a digest; one it writes back into `state.json` is used while it is the newest. `~/.oss-autopilot/state-cache.json` holds both together.
+`state.json` holds the state without `lastDigest`, `lastDigestAt` and `searchSeen`. Every run derives those again, so they are in `caches.json` (#1957). A push of `state.json` is compared with the Gist first. When another machine changed it, a command that can redo its change does so on the new state; any other push (`daily`, a dashboard refresh, `state --sync`) is merged by entry against the state this machine last read, and an entry removed on either side stays removed, unless it is a shelve or a status override that was set again on the other side since then: there the newer action wins (#2247). `caches.json` is never refused: what the Gist holds is merged in, and the newest digest is the one used. A run that changed only the caches writes only `caches.json`, so it cannot conflict with a change on another machine. An older release reads such a Gist as state without a digest; one it writes back into `state.json` is used while it is the newest. `~/.oss-autopilot/state-cache.json` holds both together.
 
 ### Per-Machine Settings (`~/.oss-autopilot/local-config.json`)
 
