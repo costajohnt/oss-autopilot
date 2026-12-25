@@ -59,7 +59,7 @@ The system has three layers:
 
 ### Key Design Decisions
 
-- **v2 "Fresh Fetch" architecture**: PRs are NOT stored in local state. On each `daily` run, all open PRs are fetched from GitHub's Search API. The `TrackedPR` type and legacy PR arrays have been fully removed.
+- **v2 "Fresh Fetch" architecture**: On each `daily` run, all open PRs are fetched from GitHub's Search API. The run's result is saved (and synced) as `lastDigest`, open PRs included; the dashboard, repo caps and pacing read it, but it is a copy of the last run, never the source of truth for a PR's status. The `TrackedPR` type and legacy PR arrays have been fully removed.
 - **`--json` contract**: Every CLI command supports `--json`, outputting `{ success: boolean, data?: T, error?: string, timestamp: string }` (see `packages/core/src/formatters/json.ts`). The plugin layer parses this structured output.
 - **State lives in `~/.oss-autopilot/`**, not in the repo. This separates user data from plugin code.
 - **GitHub auth**: The CLI checks for a token via `$GITHUB_TOKEN` env var (preferred) or `gh auth token` CLI fallback. Commands that don't need GitHub access are marked `localOnly` in the command registry.
