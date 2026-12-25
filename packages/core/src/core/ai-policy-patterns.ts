@@ -184,7 +184,7 @@ const AMOUNT = `(?:${ALL_OR_MOST}|${SOME}|100%)`;
 const RULED_WORK = [
   String.raw`(?<![\w${SYMBOL.other}${SYMBOL.rest}](?<!\b(?:all|any|each|every|none|majority|lines?|that)) (?:of|in|inside|within|for|on|to|with|from|about) (?:(?:${WORD}|${OTHER}) ){0,3})`,
   String.raw`(?<!(?:\bno|\bnot|n't|\bnever) (?:(?!(?:forget|ignore)\b)[\w-]+ ){1,4}that (?:[\w'-]+ ){0,3})`,
-  String.raw`(?<!${OTHER} |\b(?:first|security|critical|sensitive|core|crypto\w*|tests?|examples?|blog|website|creative)(?:[ -]\w+)? )`,
+  String.raw`(?<!${OTHER} |\b(?:first|security|critical|sensitive|core|crypto\w*|tests?|examples?|blog|website|creative|not)(?:[ -]\w+)? )`,
   WORK,
   String.raw`(?:(?:, (?:${WORD}|${OTHER})){0,3},? (?:and|or) (?:\w+ )?(?:${WORD}|${OTHER}))?`,
   String.raw`(?: here| (?:to|in|for|on|of|submitted|sent|contributed|proposed|(?:that )?you)(?: (?!(?:modules?|director(?:y|ies)|folders?|packages?|crates?|components?|subsystems?|tests?|examples?|tutorials?|website|blog|${CLAUSE})\b)${WORD}){0,6})?`,
@@ -344,9 +344,10 @@ const AI_AMOUNT = phrase(
   String.raw`(?:(?<!, |, or |\b${SOME}(?:, \w+)?(?:,? or |/))(?:\b${ALL_OR_MOST}|\b100%)(?: or (?!${SOME})\w+)? (?:${MADE} )?(?:${BY} ${KIND})?|\bmajority of (?:(?:(?:the|a|an|any|its|your|their) )?(?:${WORK}|work|lines|diff) (?:[\w']+ ){0,4}?)?(?:${BY} )?)${ANY_AI}(?:[ -]${MADE}\b|${TOOLS})(?: or (?:by )?${ANY_AI}(?![ -]${MADE})${TOOLS})?(?! or (?:\w+ )?part)`,
   'gi',
 );
-/** "The majority of the code must be written by a human", "primarily human-written": the rest may be AI's. */
-const MOSTLY_HUMAN = phrase(
-  String.raw`\bmajority of [^,;]{0,80} ${MUST_BE_HUMAN_MADE}|\bbe (?:${MOST} (?:human|${WRITTEN} by)|${WRITTEN} ${MOST} by)\b`,
+/** "The majority of the code must be written by a human", "primarily human-written": the rest may be AI's. "Should be written by humans" only advises. */
+const PARTLY_HUMAN = phrase(
+  String.raw`\bmajority of [^,;]{0,80} ${MUST_BE_HUMAN_MADE}|\bbe (?:${MOST} (?:human|${WRITTEN} by)|${WRITTEN} ${MOST} by)\b|\bshould (?:only )?be (?:\w+ )?(?:human[ -]${WRITTEN}|${WRITTEN} (?:\w+ )?by)\b`,
+  'gi',
 );
 /** "If a maintainer believes a contribution was AI generated, they may close it", "AI-generated PRs may be closed": left to a person, so a caution (#2225). Not "by the linter" or "after 30 days". */
 const MAY_CLOSE = phrase(
@@ -409,9 +410,9 @@ function isBan(rule: string): boolean {
  * refuses all of it.
  */
 function isPartialRule(rule: string): boolean {
-  if (SENT_BY_AGENT.test(withoutAsides(rule)) || MOSTLY_HUMAN.test(rule)) return true;
+  if (SENT_BY_AGENT.test(withoutAsides(rule))) return true;
   if (SENT_BY_AGENT.test(rule)) return !isBan(withoutAsides(rule));
-  const rest = rule.replaceAll(AI_AMOUNT, '');
+  const rest = rule.replaceAll(AI_AMOUNT, '').replaceAll(PARTLY_HUMAN, '');
   // The patterns do not cross a double space.
   return rest !== rule && !isBan(rest.replaceAll(/ {2,}/g, ' '));
 }

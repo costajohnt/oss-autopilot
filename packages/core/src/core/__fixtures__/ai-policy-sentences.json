@@ -1723,7 +1723,13 @@
   },
   { "from": "made up", "expected": "banned", "label": "ban", "text": "All contributions must be written by a human." },
   { "from": "made up", "expected": "banned", "label": "ban", "text": "All code must be human-authored." },
-  { "from": "made up", "expected": "banned", "label": "ban", "text": "Contributions should be human-written." },
+  {
+    "from": "made up",
+    "expected": "unknown",
+    "caution": true,
+    "label": "conditional",
+    "text": "Contributions should be human-written."
+  },
   { "from": "made up", "expected": "banned", "label": "ban", "text": "Code needs to be written by a human." },
   {
     "from": "made up",
@@ -1967,5 +1973,24 @@
     "caution": true,
     "label": "conditional",
     "text": "Use of agentic AI coding tools is permitted in this repository. All contributions must be made by humans."
+  },
+  {
+    "from": "public repo, #2249",
+    "expected": "unknown",
+    "caution": true,
+    "label": "conditional",
+    "text": "Issues and pull requests should be written by humans."
+  },
+  {
+    "from": "public repo, #2249",
+    "expected": "unknown",
+    "label": "unrelated",
+    "text": "Anything not code should be written by humans."
+  },
+  {
+    "from": "made up",
+    "expected": "banned",
+    "label": "ban",
+    "text": "AI-generated code is not accepted; the majority of the code must be written by a human."
   }
 ]
