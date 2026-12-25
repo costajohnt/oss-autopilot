@@ -109,7 +109,7 @@ Bad: `patch-1` (GitHub default), `main`/`master` as source, random strings.
 
 Wiping the upstream PR template is the most common reason a maintainer flags a contribution as careless. This check runs BEFORE the weighted scoring above. It does not contribute to the percentage but a Critical failure here should be surfaced prominently in the output (and typically downgrades the overall rating regardless of score).
 
-**1.** Fetch the repo's template via the `pr-template` CLI (the call is already listed in the Data Access section above). The fields are `data.template`, `data.source`, `data.templates` (every template found, each with its own `template` and `source`) and `data.error`.
+**1.** Fetch the repo's template via `pr-template OWNER/REPO --json` (the call is already listed in the Data Access section above). The fields are `data.template`, `data.source`, `data.templates` (every template found, each with its own `template` and `source`) and `data.error`.
 
 **2.** Decide which template applies:
 
