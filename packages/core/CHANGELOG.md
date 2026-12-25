@@ -5,6 +5,17 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [4.1.1](https://github.com/costajohnt/oss-autopilot/compare/core-v4.1.0...core-v4.1.1) (2026-12-25)
+
+
+### Bug Fixes
+
+* expire low repo scores, align stats with status, deprecate dead code ([#2258](https://github.com/costajohnt/oss-autopilot/issues/2258)) ([f4ee5a3](https://github.com/costajohnt/oss-autopilot/commit/f4ee5a34718e48ff16e1212d0cae479ddd8e25df))
+* fence the text strangers write, and keep unattended runs off path and command settings ([#2260](https://github.com/costajohnt/oss-autopilot/issues/2260)) ([532deb6](https://github.com/costajohnt/oss-autopilot/commit/532deb6a9f4dc3f0b8ddda8f56516c9647179b6e))
+* keep the user's newer actions when two machines merge through the Gist ([#2261](https://github.com/costajohnt/oss-autopilot/issues/2261)) ([ad0da77](https://github.com/costajohnt/oss-autopilot/commit/ad0da77034afeed39ccf5bc2b5f9d98254501309))
+* make prompts, features output and docs match what the code returns ([#2259](https://github.com/costajohnt/oss-autopilot/issues/2259)) ([d05ec22](https://github.com/costajohnt/oss-autopilot/commit/d05ec22572b855488f800edc043dfc50a359dbc2))
+* read plainly worded AI bans such as "must not be AI-generated" ([#2262](https://github.com/costajohnt/oss-autopilot/issues/2262)) ([59fa48b](https://github.com/costajohnt/oss-autopilot/commit/59fa48bc30d9ede02371dce643dfe28d0e0ef212))
+
 ## [4.1.0](https://github.com/costajohnt/oss-autopilot/compare/core-v4.0.0...core-v4.1.0) (2026-12-23)
 
 
