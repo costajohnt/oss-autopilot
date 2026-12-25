@@ -553,7 +553,7 @@ export function registerTools(server: McpServer): void {
     'status',
     {
       description:
-        'Totals from local state: merged and closed PR counts, merge rate, claimed issues, trusted projects, when the last digest was saved, pacing caps, and warnings. No list of PRs and nothing per repo (read the oss://prs resource or run daily for open PRs). Never calls GitHub.',
+        'Totals from local state: merged and closed PR counts, merge rate, trusted projects, when the last digest was saved, pacing caps, and warnings. No list of PRs and nothing per repo (read the oss://prs resource or run daily for open PRs). Never calls GitHub.',
       inputSchema: z.strictObject({
         offline: z
           .boolean()

@@ -103,7 +103,7 @@ export function registerResources(server: McpServer): void {
     {
       title: 'Contribution Totals',
       description:
-        'Totals from local state: merged and closed PR counts, merge rate, claimed issues, trusted projects, when the last digest was saved, pacing caps, and warnings. No list of PRs and nothing per repo (see oss://prs and oss://prs/shelved for those). No GitHub fetch.',
+        'Totals from local state: merged and closed PR counts, merge rate, trusted projects, when the last digest was saved, pacing caps, and warnings. No list of PRs and nothing per repo (see oss://prs and oss://prs/shelved for those). No GitHub fetch.',
       mimeType: 'application/json',
     },
     wrapResource(() => runStatus({ offline: true })),

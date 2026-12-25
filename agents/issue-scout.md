@@ -196,12 +196,13 @@ The composite score is **issue quality + repo quality + relationship modifiers**
 - **Repo quality (0–5):** condensed projection of the canonical health rubric in [`docs/repo-scores.md` §Health score](../docs/repo-scores.md#health-score-theirs) — activity, PR speed/merge rate, responsiveness, guidelines, stability.
 - **Relationship modifiers.** Take each one only from the source named here, and leave out one whose source is missing or fails. Never guess it.
   - Merged PR here **+3**: `repoScore.mergedPRCount` above 0 on a `search` candidate. `vet` output has no `repoScore`: read `data.mergedPRCount` from `repo-cap` (below).
-  - Starred **+2**: `searchPriority: "starred"` on a `search` candidate. `vet` output does not say.
+  - Starred **+2**: the repo is in the `data.value` list of `config starredRepos --json` (below; ignore case), for `search` candidates and `vet` alike. Do not read it from `searchPriority`: a repo that is both starred and in the merged-PR group shows only `merged_pr`.
   - PR closed without merge **−1**: `repoScore.closedWithoutMergeCount` above 0 on a `search` candidate. `vet` output does not say.
   - Open PR here with activity in the last 20 days **+1**, or open PR with none for 20+ days (dormant) **−3**: `updatedAt` in the `gh pr list` output (below). An empty list means no open PR, so neither applies. With both kinds, apply only the −3. A repo with a dormant PR should almost never be recommended unless the issue is exceptional.
 
   ```bash
   GITHUB_TOKEN=$(gh auth token) node "${CLAUDE_PLUGIN_ROOT}/packages/core/dist/cli.bundle.cjs" repo-cap OWNER/REPO --json
+  node "${CLAUDE_PLUGIN_ROOT}/packages/core/dist/cli.bundle.cjs" config starredRepos --json
   gh pr list --repo OWNER/REPO --author "@me" --state open --json number,url,updatedAt
   ```
 

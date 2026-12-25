@@ -327,7 +327,7 @@ pnpm --filter @oss-autopilot/core run bundle
 **My PRs do not show up**
 
 - Run `/setup-oss` and confirm the GitHub username.
-- Only PRs you authored are tracked, and PRs to repos you own are skipped.
+- Only PRs you authored in public repos are tracked, and PRs to repos you own are skipped.
 - Check `untrackedOrgs`. `excludeRepos`, `excludeOrgs` and `minStars` never change which of your PRs are tracked.
 
 **Updating**

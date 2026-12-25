@@ -8,11 +8,11 @@ Have an idea? Open a [Discussion](https://github.com/costajohnt/oss-autopilot/di
 
 ## Now (next 1-2 weeks)
 
-- [ ] Gist sync: one sync state machine, merge by data class (phase 1, the caches in their own file, is done) ([#1957](https://github.com/costajohnt/oss-autopilot/issues/1957))
+Nothing is queued here; see the [open issues](https://github.com/costajohnt/oss-autopilot/issues).
 
 ## Next (next 1-2 months)
 
-Nothing is queued here; see the [open issues](https://github.com/costajohnt/oss-autopilot/issues).
+- [ ] Gist sync: one sync state machine, merge by data class (phase 1, the caches in their own file, is done) ([#1957](https://github.com/costajohnt/oss-autopilot/issues/1957))
 
 ## Later (no fixed timeline)
 
@@ -31,7 +31,7 @@ Have an idea? Open a [Discussion](https://github.com/costajohnt/oss-autopilot/di
 - [x] Block posting text written in a different language than the target repo ([#1909](https://github.com/costajohnt/oss-autopilot/issues/1909))
 - [x] `config` and the MCP `config` tool apply setup-only keys instead of reporting success or rejecting them ([#1887](https://github.com/costajohnt/oss-autopilot/issues/1887), [#1913](https://github.com/costajohnt/oss-autopilot/issues/1913))
 - [x] Block opening a PR whose description is the empty upstream template or whose title has a WIP prefix ([#1910](https://github.com/costajohnt/oss-autopilot/issues/1910))
-- [x] Work through the issues filed by the 2026-11-19 audit: [#1915](https://github.com/costajohnt/oss-autopilot/issues/1915)–[#1954](https://github.com/costajohnt/oss-autopilot/issues/1954) closed; the Gist sync redesign ([#1957](https://github.com/costajohnt/oss-autopilot/issues/1957)) is still open
+- [x] Work through the issues filed by the 2026-11-19 audit: [#1915](https://github.com/costajohnt/oss-autopilot/issues/1915)–[#1954](https://github.com/costajohnt/oss-autopilot/issues/1954) closed; the Gist sync redesign ([#1957](https://github.com/costajohnt/oss-autopilot/issues/1957)) moved to Next
 - [x] `pr-preflight`: one tested gate for upstream drift, base and head branch, competing work and repo cap before a PR opens ([#1952](https://github.com/costajohnt/oss-autopilot/issues/1952))
 - [x] Per-repo contribution policy records (AI policy, disclosure, CLA, commit rules, PR gate), checked before a PR opens ([#1953](https://github.com/costajohnt/oss-autopilot/issues/1953), [#2013](https://github.com/costajohnt/oss-autopilot/issues/2013))
 - [x] Marketplace install ships a prebuilt plugin tree; nothing is installed or built on first run ([#1935](https://github.com/costajohnt/oss-autopilot/issues/1935))

@@ -108,7 +108,7 @@ Use the canonical 1–10 health rubric in [`docs/repo-scores.md` §Health score]
 
 ## Caching
 
-The cached scores in `~/.oss-autopilot/state.json` (returned by the `status` tool, updated automatically when the user's PRs are merged or closed) are **history scores**, not the rubric score this agent computes. Use them for relationship context, never as a stand-in for fresh health. `repo-vet --json` surfaces the cached value as `historyScore` alongside `rubricScore` when one exists.
+The cached scores in `~/.oss-autopilot/state.json` (updated automatically when the user's PRs are merged or closed) are **history scores**, not the rubric score this agent computes. Use them for relationship context, never as a stand-in for fresh health. `repo-vet --json` surfaces the cached value as `historyScore` alongside `rubricScore` when one exists.
 
 ## Red Flags & Green Flags
 
