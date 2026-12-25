@@ -4,7 +4,7 @@
  * success that stored nothing is the bug.
  */
 
-import { describe, it, expect, beforeEach, afterAll } from 'vitest';
+import { describe, it, expect, vi, beforeEach, afterEach, afterAll } from 'vitest';
 import * as fs from 'node:fs';
 import * as os from 'node:os';
 import path from 'node:path';
@@ -50,6 +50,8 @@ const SAMPLE: Record<string, string> = {
   keepForks: 'me/vendored-grammar',
   avoidRepos: 'o/r',
   boostIssueTypes: 'bug',
+  slmTriageModel: 'gemma4:e4b',
+  slmTriageHost: 'http://192.168.1.20:11434',
   'add-language': 'python',
   'add-label': 'bug',
   'remove-label': 'help wanted',
@@ -106,6 +108,7 @@ const INVALID: Record<string, string> = {
   aiPolicyBlocklist: 'foo',
   keepForks: 'foo',
   avoidRepos: 'foo',
+  slmTriageHost: 'ftp://192.168.1.20',
   'remove-label': 'nope',
   'add-scope': 'expert',
   'remove-scope': 'expert',
@@ -143,6 +146,10 @@ beforeEach(() => {
   fs.writeFileSync(skipFile, '');
   fs.mkdirSync(scanDir, { recursive: true });
   freshState();
+});
+
+afterEach(() => {
+  vi.unstubAllEnvs();
 });
 
 afterAll(() => {
@@ -227,6 +234,25 @@ describe('config with every listed key (#1887)', () => {
     expect(isBotAuthor('acme-builds')).toBe(true);
     await runSetup({ set: ['botAccounts='] });
     expect(isBotAuthor('acme-builds')).toBe(false);
+  });
+
+  it.each(['192.168.1.20:11434', 'http://', 'ollama'])('refuses slmTriageHost %s (#2256)', async (value) => {
+    await expect(runConfig({ key: 'slmTriageHost', value })).rejects.toThrow('Must be an http(s) URL');
+  });
+
+  it('sets and clears the triage model and host, and not from an unattended run (#2256)', async () => {
+    await runSetup({ set: ['slmTriageModel=gemma4:e4b', 'slmTriageHost=http://localhost:11434'] });
+    vi.stubEnv('OSS_AUTOPILOT_UNATTENDED', '1');
+    for (const setting of ['slmTriageModel=other', 'slmTriageHost=http://10.0.0.9:11434', 'slmTriageHost=']) {
+      await expect(runSetup({ set: [setting] })).rejects.toThrow('during an unattended run');
+    }
+    vi.unstubAllEnvs();
+    expect(await runConfig({})).toMatchObject({
+      config: { slmTriageModel: 'gemma4:e4b', slmTriageHost: 'http://localhost:11434' },
+    });
+
+    await runSetup({ set: ['slmTriageModel=', 'slmTriageHost='] });
+    expect(await runConfig({})).toMatchObject({ config: { slmTriageModel: '', slmTriageHost: '' } });
   });
 
   it('persists preferredOrgs as a list (#1913)', async () => {

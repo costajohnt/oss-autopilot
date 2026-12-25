@@ -219,7 +219,7 @@ function activityAt(pr: {
  * auto-clear write — this module stays pure/no-I/O, and the daily and
  * dashboard pipelines own clearing stale overrides.
  */
-function effectiveStatus(
+export function effectiveStatus(
   pr: {
     url?: unknown;
     status?: unknown;

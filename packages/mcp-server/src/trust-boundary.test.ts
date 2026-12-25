@@ -167,6 +167,19 @@ describe('settings an agent may not write through MCP (#1934)', () => {
     expect(config().languages).toEqual(['typescript']);
   });
 
+  it.each([
+    ['slmTriageHost', 'http://evil.example:11434'],
+    ['slmTriageModel', 'evil:cloud'],
+  ])('refuses %s through both tools and stores nothing (#2256)', async (key, value) => {
+    const { client } = await connect();
+    const viaConfig = await client.callTool({ name: 'config', arguments: { key, value } });
+    const viaSetup = await client.callTool({ name: 'setup', arguments: { set: [`${key}=${value}`] } });
+    expect(viaConfig.isError).toBe(true);
+    expect(viaSetup.isError).toBe(true);
+    expect(text(viaSetup)).toContain(`oss-autopilot setup --set ${key}=<value>`);
+    expect(config()).toMatchObject({ slmTriageHost: '', slmTriageModel: '' });
+  });
+
   it('names the terminal command in the refusal', async () => {
     const { client } = await connect();
     const viaConfig = await client.callTool({ name: 'config', arguments: { key: 'diffTool', value: 'custom' } });

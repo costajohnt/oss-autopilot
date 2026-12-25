@@ -139,6 +139,18 @@ function parsePersistence(value: string): 'local' | 'gist' {
   return value;
 }
 
+/** Which model and server get the issue text is the user's choice, so an unattended run may not change it. */
+function parseTriageSetting(value: string, key: string): string {
+  assertAttended(`change ${key}`);
+  const setting = value.trim();
+  if (key === 'slmTriageHost' && setting !== '' && !(/^https?:\/\//i.test(setting) && URL.canParse(setting))) {
+    throw new ValidationError(
+      `Invalid value for slmTriageHost: "${value}". Must be an http(s) URL, for example http://192.168.1.20:11434.`,
+    );
+  }
+  return setting;
+}
+
 /**
  * Value checks run before any pair is applied. A key whose value can be
  * refused belongs here, in {@link MACHINE_LOCAL_KEYS}, or in the safeguard
@@ -167,6 +179,8 @@ const VALUE_CHECKS: Readonly<Record<string, (value: string, key: string) => unkn
   scope: (value) => parseChoices('scope', value),
   preferredOrgs: (value, key) => parseOrgs(key, value),
   untrackedOrgs: (value, key) => parseOrgs(key, value),
+  slmTriageModel: parseTriageSetting,
+  slmTriageHost: parseTriageSetting,
   complete: assertCompleteTrue,
 };
 
@@ -664,6 +678,13 @@ export async function runSetup(options: SetupOptions): Promise<SetupOutput> {
             const mode = parseComplexIssues(value);
             stateManager.updateConfig({ complexIssues: mode });
             results[key] = mode;
+            break;
+          }
+          case 'slmTriageModel':
+          case 'slmTriageHost': {
+            const setting = parseTriageSetting(value, key);
+            stateManager.updateConfig({ [key]: setting });
+            results[key] = setting || '(cleared)';
             break;
           }
           case 'reviewMaxPasses': {

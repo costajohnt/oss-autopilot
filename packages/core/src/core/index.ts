@@ -68,9 +68,21 @@ export {
   UNTRUSTED_CLOSE_TAG,
   type UntrustedContentMeta,
 } from './untrusted-content.js';
-export { getOctokit, checkRateLimit, type RateLimitInfo } from './github.js';
+export { getOctokit } from './github.js';
+/**
+ * Use `getOctokit(token).rateLimit.get()` instead.
+ *
+ * @deprecated Since #2256; will be removed in the next major version.
+ */
+export { checkRateLimit, type RateLimitInfo } from './github.js';
 export { parseGitHubUrl, issueRefKey, splitRepo, isOwnRepo } from './urls.js';
-export { daysBetween, formatRelativeTime, byDateDescending } from './dates.js';
+export { daysBetween, formatRelativeTime } from './dates.js';
+/**
+ * Compare the dates in your own sort callback instead.
+ *
+ * @deprecated Since #2256; will be removed in the next major version.
+ */
+export { byDateDescending } from './dates.js';
 export {
   getCLIVersion,
   getDataDir,
@@ -107,9 +119,14 @@ export {
   getHttpStatusCode,
   isRateLimitError,
   isRateLimitOrAuthError,
-  nonFatalCatch,
   resolveErrorCode,
 } from './errors.js';
+/**
+ * Use `isRateLimitOrAuthError` in your own catch handler instead.
+ *
+ * @deprecated Since #2256; will be removed in the next major version.
+ */
+export { nonFatalCatch } from './errors.js';
 export { enableDebug, isDebugEnabled, debug, info, warn, timed } from './logger.js';
 export { HttpCache, getHttpCache, cachedRequest, type CacheEntry } from './http-cache.js';
 export {

@@ -29,6 +29,11 @@ describe('classifyAttentionBucket', () => {
     ).toBe('needs_attention');
   });
 
+  it('a status from a newer release needs attention (#2253)', () => {
+    const status = 'from-a-newer-release' as AttentionInput['status'];
+    expect(classifyAttentionBucket(input({ status }))).toBe('needs_attention');
+  });
+
   it('pending CI past the threshold is stuck_ci', () => {
     expect(classifyAttentionBucket(input({ ciStatus: 'pending', daysSinceActivity: STUCK_CI_THRESHOLD_DAYS }))).toBe(
       'stuck_ci',

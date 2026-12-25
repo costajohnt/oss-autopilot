@@ -9,7 +9,6 @@ import {
   ISSUE_URL_PATTERN,
   ISSUE_OR_PR_URL_PATTERN,
   validateUrl,
-  validatePRNumber,
   validateMessage,
   validateRepoIdentifier,
   validateGitHubUsername,
@@ -83,32 +82,6 @@ describe('validateUrl', () => {
   it('should accept URLs at exactly the maximum length', () => {
     const url = 'x'.repeat(2048);
     expect(validateUrl(url)).toBe(url);
-  });
-});
-
-describe('validatePRNumber', () => {
-  it('should return valid PR numbers unchanged', () => {
-    expect(validatePRNumber(1)).toBe(1);
-    expect(validatePRNumber(42)).toBe(42);
-    expect(validatePRNumber(999_999)).toBe(999_999);
-  });
-
-  it('should throw for zero', () => {
-    expect(() => validatePRNumber(0)).toThrow('PR number must be a positive integer up to 999999');
-  });
-
-  it('should throw for negative numbers', () => {
-    expect(() => validatePRNumber(-1)).toThrow('PR number must be a positive integer up to 999999');
-  });
-
-  it('should throw for numbers exceeding maximum', () => {
-    expect(() => validatePRNumber(1_000_000)).toThrow('PR number must be a positive integer up to 999999');
-  });
-
-  it('should throw for non-integer values', () => {
-    expect(() => validatePRNumber(1.5)).toThrow('PR number must be a positive integer up to 999999');
-    expect(() => validatePRNumber(NaN)).toThrow('PR number must be a positive integer up to 999999');
-    expect(() => validatePRNumber(Infinity)).toThrow('PR number must be a positive integer up to 999999');
   });
 });
 

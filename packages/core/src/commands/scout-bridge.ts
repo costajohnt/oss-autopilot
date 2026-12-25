@@ -5,6 +5,7 @@
 
 import { reposAtCap } from '../core/repo-cap.js';
 import { bannedRepos } from '../core/repo-policy.js';
+import { getExpiredLowScoringRepos } from '../core/repo-score-manager.js';
 import { createScout, type LinkedPR as ScoutLinkedPR, type OssScout, type ScoutState } from '@oss-scout/core';
 import {
   activeWorkClaims,
@@ -282,7 +283,8 @@ export function buildScoutState(diagnostics?: ScoutBridgeDiagnostics, excludeUrl
     // recency term), which differs from autopilot's repo-score-manager
     // formula; daily Phase 2 recomputes every repo it touches with the
     // autopilot formula each run, so the persisted history scores reflect
-    // autopilot's model.
+    // autopilot's model. Expired low scores are the exception: see
+    // ignoreExpiredLowScores.
     repoScores: state.repoScores,
     // Scout #117 added tombstones (deletion records for gist merge). Autopilot
     // synthesizes a fresh ScoutState per operation and tracks no deletions, so
@@ -352,9 +354,29 @@ export async function createAutopilotScout(
   excludeUrls?: readonly string[],
 ): Promise<OssScout> {
   const token = requireGitHubToken();
-  return createScout({
+  const scout = await createScout({
     githubToken: token,
     persistence: 'provided',
     initialState: buildScoutState(diagnostics, excludeUrls),
   });
+  ignoreExpiredLowScores(scout);
+  return scout;
+}
+
+/**
+ * Scout hides a repo with a low score and has no expiry of its own, so report
+ * an expired low score to it as no score (#2252). Only the lookup changes: the
+ * shared record keeps its merge and close counts, which scout reads elsewhere.
+ * Scout's score feedback is skipped for these repos, because it stamps the
+ * record as just evaluated and one search would hide the repo for 30 more days.
+ */
+function ignoreExpiredLowScores(scout: OssScout): void {
+  const expired = getExpiredLowScoringRepos(getStateManager().getState());
+  if (expired.size === 0) return;
+  const getRepoScore = scout.getRepoScore.bind(scout);
+  const updateRepoScore = scout.updateRepoScore.bind(scout);
+  scout.getRepoScore = (repo) => (expired.has(repo) ? null : getRepoScore(repo));
+  scout.updateRepoScore = (repo, update) => {
+    if (!expired.has(repo)) updateRepoScore(repo, update);
+  };
 }

@@ -100,7 +100,7 @@ oss-autopilot setup --set minRepoScoreThreshold=3
 
 ### Staleness
 
-Scores older than 30 days (`SCORE_TTL_MS`) are considered stale and excluded from the low-scoring-repo list. This prevents a one-time bad experience years ago from permanently blocking a repo that may have recovered — the score stays on disk but no longer filters.
+A low score hides its repo from `search` for 30 days (`SCORE_TTL_MS`), counted from the last change to the evidence behind it: a merge, a closed PR, or a responsiveness or hostility signal. After that the repo can show up again and is ranked as if it had no history score; your merged and closed PRs there still count. This prevents a one-time bad experience years ago from permanently blocking a repo that may have recovered — the score stays on disk but no longer filters.
 
 ## Health score (theirs)
 

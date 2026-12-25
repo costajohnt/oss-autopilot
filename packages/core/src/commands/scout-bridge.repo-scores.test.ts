@@ -138,3 +138,56 @@ describe('repoScores aliasing contract (#1458)', () => {
     expect(liveState.mergedPRs).toEqual([]);
   });
 });
+
+describe('expired low scores (#2252)', () => {
+  const THRESHOLD = 4;
+  const daysAgo = (days: number) => new Date(Date.now() - days * 24 * 60 * 60 * 1000).toISOString();
+  const low = (repo: string, days: number) =>
+    makeRepoScore({ repo, score: 3, mergedPRCount: 3, closedWithoutMergeCount: 3, lastEvaluatedAt: daysAgo(days) });
+
+  async function scoutWith(...scores: RepoScore[]) {
+    const state = makeAgentState({
+      config: { minRepoScoreThreshold: THRESHOLD },
+      repoScores: Object.fromEntries(scores.map((score) => [score.repo, score])),
+    });
+    const manager = makeStateManagerMock({ state, config: state.config });
+    mockGetStateManager.mockReturnValue(manager);
+    return { scout: await createAutopilotScout(), state: manager.getState() };
+  }
+
+  /** Scout's low-score filter: `<=` up to 1.14, `<` from 1.15; both skip a repo without a score. */
+  const isHidden = (score: number | null, rule: '<=' | '<') =>
+    score !== null && (rule === '<=' ? score <= THRESHOLD : score < THRESHOLD);
+
+  it.each(['<=', '<'] as const)('hides a repo only while its low score is fresh (scout rule %s)', async (rule) => {
+    const { scout } = await scoutWith(low('a/fresh', 29), low('b/expired', 31));
+
+    expect(isHidden(scout.getRepoScore('a/fresh'), rule)).toBe(true);
+    expect(isHidden(scout.getRepoScore('b/expired'), rule)).toBe(false);
+  });
+
+  it('keeps old scores above the threshold, and what scout knows about the user in an expired repo', async () => {
+    const old = makeRepoScore({ repo: 'c/good', score: 9, lastEvaluatedAt: daysAgo(400) });
+    const { scout, state } = await scoutWith(low('b/expired', 31), old);
+
+    expect(scout.getRepoScore('c/good')).toBe(9);
+    expect(scout.getClosedWithoutMergeCount('b/expired')).toBe(3);
+    // `features` picks its anchor repos from these counts.
+    expect(scout.getState().repoScores).toBe(state.repoScores);
+    expect(scout.getRepoScoreRecord('b/expired')).toMatchObject({ score: 3, mergedPRCount: 3 });
+  });
+
+  it("does not let scout's search feedback restart the 30 days, and still records it for other repos", async () => {
+    const { scout, state } = await scoutWith(low('b/expired', 31), low('a/fresh', 1));
+    const before = structuredClone(state.repoScores['b/expired']);
+
+    for (const repo of ['b/expired', 'a/fresh']) {
+      scout.updateRepoScore(repo, {
+        signals: { hasActiveMaintainers: true, isResponsive: false, hasHostileComments: false },
+      });
+    }
+
+    expect(state.repoScores['b/expired']).toEqual(before);
+    expect(state.repoScores['a/fresh'].signals.hasActiveMaintainers).toBe(true);
+  });
+});
