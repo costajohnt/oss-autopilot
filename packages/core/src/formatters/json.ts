@@ -2046,9 +2046,13 @@ export interface VetOutput {
 export interface CommentsOutput {
   pr: {
     title: string;
+    /** The PR description, fenced like the comment bodies; null when it has none (#2250). */
+    body: string | null;
     state: string;
     mergeable: boolean | null;
     head: string;
+    /** Login that owns the repository `head` is in; null when that fork is gone (#2250). */
+    headOwner: string | null;
     base: string;
     url: string;
   };

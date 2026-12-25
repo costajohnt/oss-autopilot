@@ -18,8 +18,9 @@
  * Runtime wiring (#1372) — body fields are fenced at the last serialization
  * boundary into agent-facing output:
  *
- *  - `runComments` (commands/comments.ts): review / inline / discussion
- *    comment bodies in the `comments` CLI `--json` + MCP tool output.
+ *  - `runComments` (commands/comments.ts): the PR body and the review /
+ *    inline / discussion comment bodies in the `comments` CLI `--json` + MCP
+ *    tool output. The CLI action fences the PR title too (#2250).
  *  - `deduplicateDigest` (formatters/json.ts) and the MCP PR resources:
  *    `openPRs[].lastMaintainerComment.body` via {@link fenceFetchedPR}
  *    (#1420).
@@ -30,8 +31,8 @@
  *    `summary` as one fence (#2173). The producer
  *    (`issue-conversation.ts`) stays raw because the dashboard SPA and the
  *    CLI text renderers consume the same objects.
- *  - MCP-only surfaces (#1455): every title, branch-ref and issue-label
- *    string in MCP tool results (mcp-server tools.ts `wrapTool`, #1931),
+ *  - MCP-only surfaces (#1455): every title, branch-ref, issue-label and
+ *    review-comment path string in MCP tool results (mcp-server tools.ts `wrapTool`, #1931),
  *    resource payloads (resources.ts `resourceContent`) and prompt data
  *    (prompts.ts) via {@link fenceTitlesDeep} (#2144), and stored
  *    guidelines provenance via {@link labelGuidelinesContent}.
@@ -205,7 +206,20 @@ const TITLE_KEY_SOURCES = new Map([
   ['prTitle', 'pr-title'],
   ['headRefName', 'pr-head-ref'],
   ['baseRefName', 'pr-base-ref'],
+  // The same two refs as `comments` and `pr-create` name them (#2250).
+  ['head', 'pr-head-ref'],
+  ['base', 'pr-base-ref'],
+  // A compliance check's text quotes the branch name (#2250).
+  ['detail', 'check-detail'],
   ['displayDescription', 'display-description'],
+]);
+
+/** Lists whose rows carry stranger-written text under one generic key, mapped to that key and the fence `source`. */
+const ROW_FIELD_SOURCES = new Map<string, readonly [field: string, source: string]>([
+  ['classifiedChecks', ['name', 'ci-check-name']],
+  ['reviewComments', ['path', 'file-path']],
+  ['ownBranches', ['name', 'branch-name']],
+  ['safeBranches', ['name', 'branch-name']],
 ]);
 
 /** A plain object (not an array, a Date, or a class instance). */
@@ -234,17 +248,22 @@ function fenceCIField(key: string, field: unknown, label: string): unknown {
   if (key === 'failingCheckNames' && Array.isArray(field)) {
     return field.map((name: unknown) => fenceString(name, label, 'ci-check-name'));
   }
-  if (key === 'classifiedChecks' && Array.isArray(field)) {
-    return field.map((check: unknown) =>
-      isPlainObject(check)
-        ? { ...fenceTitlesDeep(check), name: fenceString(check.name, label, 'ci-check-name') }
-        : fenceTitlesDeep(check),
-    );
-  }
   if (key === 'ciCategorization' && isPlainObject(field) && 'summary' in field) {
     return { ...fenceTitlesDeep(field), summary: fenceString(field.summary, label, 'ci-summary') };
   }
   return undefined;
+}
+
+/** The rows of a {@link ROW_FIELD_SOURCES} list, that one field fenced; undefined for any other entry. */
+function fenceRowField(key: string, rows: unknown, label: string): unknown {
+  const target = ROW_FIELD_SOURCES.get(key);
+  if (!target || !Array.isArray(rows)) return undefined;
+  const [name, source] = target;
+  return rows.map((row: unknown) =>
+    isPlainObject(row) && name in row
+      ? { ...fenceTitlesDeep(row), [name]: fenceString(row[name], label, source) }
+      : fenceTitlesDeep(row),
+  );
 }
 
 /** An `ActionableIssue` or `CompactActionableIssue` row: it names its PR. */
@@ -282,7 +301,9 @@ function fenceRowLabels(obj: Record<string, unknown>, labels: unknown[], label: 
  * Fence every non-empty PR/issue title and branch-ref string anywhere in an
  * MCP tool result (#1931), each label of an issue or PR row (#2046), and the
  * CI check names and the texts rendered from them (`failingCheckNames`,
- * `classifiedChecks[].name`, `ciCategorization.summary`, `displayDescription`).
+ * `classifiedChecks[].name`, `ciCategorization.summary`, `displayDescription`),
+ * the `path` of a review comment, a compliance check's `detail`, and the branch
+ * names and keep reasons of `fork-prune` rows (#2250).
  * Tool results, resource payloads and prompt data reach an arbitrary MCP
  * host LLM that never sees the "Prompt Injection Awareness" block, the same
  * reason {@link fenceFetchedPRTitles} exists for a single PR, but these
@@ -311,8 +332,12 @@ export function fenceTitlesDeep<T>(value: T): T {
 /** One entry of a result object `obj`, fenced by {@link fenceTitlesDeep}'s rules. */
 function fenceEntry(obj: Record<string, unknown>, key: string, field: unknown, label: string): unknown {
   if (key === 'labels' && Array.isArray(field)) return fenceRowLabels(obj, field, label);
-  const ci = fenceCIField(key, field, label);
-  if (ci !== undefined) return ci;
+  const fenced = fenceCIField(key, field, label) ?? fenceRowField(key, field, label);
+  if (fenced !== undefined) return fenced;
+  // A `fork-prune` row's reasons name the fork's branches and tags.
+  if (key === 'reasons' && Array.isArray(field) && Array.isArray(obj.safeBranches)) {
+    return field.map((reason: unknown) => fenceString(reason, label, 'fork-reason'));
+  }
   // The `label` of an actionable-issue row (`[CI Failing (<check names>)]`,
   // daily-logic.ts) quotes check names; rows are the objects that name their
   // PR by `prUrl` or `pr.url`. Action-menu items also have a `label` and stay raw.

@@ -50,10 +50,11 @@ const GIT_SUBCOMMANDS = [
 
 /**
  * The read side of `gh` only: no `gh api` (it can POST), no `gh auth` (it can
- * print the token), no `gh issue view` (raw output is unfenced; the
- * `issue-thread` CLI command is the fenced read, #1932).
+ * print the token), no `gh issue view` or `gh pr view` (raw output is
+ * unfenced; the `issue-thread` and `comments` CLI commands are the fenced
+ * reads, #1932, #2250), no `gh pr list` (no step uses it).
  */
-const GH_READ_SUBCOMMANDS = ['pr view', 'pr checks', 'pr diff', 'pr list', 'run view', 'run list', 'repo view'];
+const GH_READ_SUBCOMMANDS = ['pr checks', 'pr diff', 'run view', 'run list', 'repo view'];
 
 /** `git <tail>` as the first argument, and anywhere after it (`git -C <dir> <tail>`). */
 function gitAnywhere(tail: string): string[] {
@@ -83,6 +84,8 @@ export const OVERNIGHT_DISALLOWED_TOOLS = [
   'Bash(gh issue close *)',
   'Bash(gh issue view)',
   'Bash(gh issue view *)',
+  'Bash(gh pr view)',
+  'Bash(gh pr view *)',
   'Bash(gh run rerun *)',
   'Bash(gh api *)',
   // Registry writes: a token in ~/.npmrc would let them ship a release
