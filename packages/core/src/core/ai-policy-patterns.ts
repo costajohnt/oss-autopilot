@@ -176,17 +176,19 @@ const AMOUNT = `(?:${ALL_OR_MOST}|${SOME}|100%)`;
 
 /**
  * The work a "must be" or "must not be" rule is about: "all code", "any code or
- * tests", "contributions to this project", "code you submit". Not a part of it
+ * tests", "contributions to this project, be they code or docs,", "code you
+ * submit". Not a part of it
  * ("the text in the PR", "comments in code", "documentation changes", "security
  * code"), and not a rule somebody denies ("we do not say that code must not").
  */
 const RULED_WORK = [
-  String.raw`(?<![\w${SYMBOL.other}${SYMBOL.rest}](?<!\b(?:all|any|each|every|none|majority|lines?|that)) (?:of|in|inside|within|for|on|to|with|from|about) (?:${WORD} ){0,3})`,
+  String.raw`(?<![\w${SYMBOL.other}${SYMBOL.rest}](?<!\b(?:all|any|each|every|none|majority|lines?|that)) (?:of|in|inside|within|for|on|to|with|from|about) (?:(?:${WORD}|${OTHER}) ){0,3})`,
   String.raw`(?<!(?:\bno|\bnot|n't|\bnever) (?:(?!(?:forget|ignore)\b)[\w-]+ ){1,4}that (?:[\w'-]+ ){0,3})`,
-  String.raw`(?<!${OTHER} |\b(?:first|security|critical|sensitive|core|crypto\w*|tests?|examples?|blog|website)(?:[ -]\w+)? )`,
+  String.raw`(?<!${OTHER} |\b(?:first|security|critical|sensitive|core|crypto\w*|tests?|examples?|blog|website|creative)(?:[ -]\w+)? )`,
   WORK,
   String.raw`(?:(?:, (?:${WORD}|${OTHER})){0,3},? (?:and|or) (?:\w+ )?(?:${WORD}|${OTHER}))?`,
   String.raw`(?: here| (?:to|in|for|on|of|submitted|sent|contributed|proposed|(?:that )?you)(?: (?!(?:modules?|director(?:y|ies)|folders?|packages?|crates?|components?|subsystems?|tests?|examples?|tutorials?|website|blog|${CLAUSE})\b)${WORD}){0,6})?`,
+  String.raw`(?:, (?:be they|including|such as) (?:(?!\b(?:${CLAUSE})\b)[^.;]){1,100},)?`,
 ].join('');
 /** "must not be", "can't be". Not "may not be AI-generated, but", which guesses. */
 const MUST_NOT_BE = String.raw`(?:(?:must|should|shall|can) ?not|(?:must|should|ca)n't|(?:must|should) never|may not(?![^.;]{0,60},? (?:but|yet|though)\b)) (?:be|have been)`;
@@ -433,13 +435,13 @@ const WELCOME = '(?:welcome|allow|allowed|fine|ok|okay|permitted|accept|accepted
 
 /**
  * "You may use AI tools to help write code", "using AI tools to help write your
- * PR is acceptable", "we welcome AI-assisted development": AI-assisted code is accepted, so "AI-authored PRs are not accepted" in
+ * PR is acceptable", "use of AI coding tools is permitted", "we welcome AI-assisted development": AI-assisted code is accepted, so "AI-authored PRs are not accepted" in
  * the same text is about something narrower.
  */
 const DENIES = /\b(?:no|not|none|never|cannot|without)\b|n't\b/i;
 const HELPS_WITH_CODE = String.raw`(?:(?:help|assist)(?: \w+){0,3} (?:development|coding|programming)\b|(?:help (?:you )?(?:to )?)?(?:${TO_WRITE}) ${OBJECT_GAP}${WORK})`;
 const CODE_WITH_AI_IS_WELCOME = phrase(
-  String.raw`\b(?:you (?:may|can)|(?:free|welcome) to) (?:(?!(?:not|never|only)\b)\w+ )?use (?:\w+ ){0,3}${ANY_AI}${TOOLS} to ${HELPS_WITH_CODE}|${USE_OF_AI} to ${HELPS_WITH_CODE}[^.,;]{0,60}? is (?:(?!not\b)\w+ )?${WELCOME}\b|\b(?:we (?:accept|welcome)|accepts|welcomes) (?:(?!(?:no|only)\b)[\w-]+ ){0,2}${ANY_AI}[ -]assisted (?:\w+ )?(?:${WORK}|development\b)`,
+  String.raw`\b(?:you (?:may|can)|(?:free|welcome) to) (?:(?!(?:not|never|only)\b)\w+ )?use (?:\w+ ){0,3}${ANY_AI}${TOOLS} to ${HELPS_WITH_CODE}|${USE_OF_AI} to ${HELPS_WITH_CODE}[^.,;]{0,60}? is (?:(?!not\b)\w+ )?${WELCOME}\b|\buse of (?:\w+ )?${ANY_AI} coding (?:tools|assistants|agents) is (?:\w+ )?${WELCOME}\b|\b(?:we (?:accept|welcome)|accepts|welcomes) (?:(?!(?:no|only)\b)[\w-]+ ){0,2}${ANY_AI}[ -]assisted (?:\w+ )?(?:${WORK}|development\b)`,
 );
 
 export function isWelcomingAICode(sentence: string): boolean {

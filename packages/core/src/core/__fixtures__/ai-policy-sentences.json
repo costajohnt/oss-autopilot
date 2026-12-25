@@ -1924,5 +1924,48 @@
   { "from": "made up", "expected": "disclosure-required", "text": "Disclose code you generated with an LLM." },
   { "from": "made up", "expected": "unknown", "text": "Images must not be AI-generated." },
   { "from": "made up", "expected": "unknown", "text": "If a PR is AI-generated, it will be labeled." },
-  { "from": "made up", "expected": "unknown", "text": "Issues found to be AI-generated will be closed." }
+  { "from": "made up", "expected": "unknown", "text": "Issues found to be AI-generated will be closed." },
+  {
+    "from": "public repo, #2249",
+    "expected": "banned",
+    "label": "ban",
+    "text": "All contributions to this repository, be they issues, commits, PRs, or comments, must be made by humans."
+  },
+  {
+    "from": "public repo, #2249",
+    "expected": "banned",
+    "label": "ban",
+    "text": "All contributed content, such as description, code, and documentation, must be human-written by the contributor."
+  },
+  {
+    "from": "public repo, #2249",
+    "expected": "unknown",
+    "label": "unrelated",
+    "text": "All communications in issues and pull requests must be human-authored."
+  },
+  {
+    "from": "public repo, #2249",
+    "expected": "unknown",
+    "label": "unrelated",
+    "text": "You may use any tools, but everything except for code must be written by a human."
+  },
+  {
+    "from": "public repo, #2249",
+    "expected": "unknown",
+    "label": "unrelated",
+    "text": "Creative content must be human-authored."
+  },
+  {
+    "from": "public repo, #2249",
+    "expected": "unknown",
+    "label": "conditional",
+    "text": "PRs that touch files under `legacy/` must be human-authored."
+  },
+  {
+    "from": "public repo, #2249",
+    "expected": "unknown",
+    "caution": true,
+    "label": "conditional",
+    "text": "Use of agentic AI coding tools is permitted in this repository. All contributions must be made by humans."
+  }
 ]
