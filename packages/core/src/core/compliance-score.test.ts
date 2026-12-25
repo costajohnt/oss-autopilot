@@ -371,10 +371,10 @@ describe('description check', () => {
     expect(computeComplianceScore(meta({ body })).checks.description.status).toBe('warn');
   });
   it('scores a body of many unclosed comment openers quickly', () => {
-    const body = '<!-- x '.repeat(9000);
+    const body = '<!-- x '.repeat(45_000);
     const start = performance.now();
     computeComplianceScore(meta({ body }));
-    expect(performance.now() - start).toBeLessThan(200);
+    expect(performance.now() - start).toBeLessThan(1000);
   });
   it('treats an unclosed comment opener as text', () => {
     const body = '## Summary\n<!-- not closed, and this is the description';

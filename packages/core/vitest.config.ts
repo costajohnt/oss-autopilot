@@ -72,6 +72,20 @@ export default defineConfig({
         'src/commands/pr-preflight.ts': { statements: 95, branches: 89, functions: 96, lines: 96 },
         'src/core/pr-preflight.ts': { statements: 95, branches: 94, functions: 96, lines: 96 },
         'src/core/repo-policy.ts': { statements: 94, branches: 91, functions: 96, lines: 96 },
+        // The Gist merge, the state it works on and the two commands that write
+        // to GitHub (#2248), same rule, measured on 2026-12-25:
+        //   commands/fork-prune.ts    96.00 / 89.40 / 100   / 98.52
+        //   commands/pr-create.ts     98.96 / 91.91 / 100   / 99.34
+        //   core/fork-prune.ts        99.12 / 92.66 / 100   / 99.64
+        //   core/gist-caches.ts       100   / 89.65 / 100   / 100
+        //   core/gist-merge.ts        100   / 90.97 / 100   / 100
+        //   core/state.ts             94.39 / 92.65 / 94.17 / 94.74
+        'src/commands/fork-prune.ts': { statements: 92, branches: 85, functions: 96, lines: 94 },
+        'src/commands/pr-create.ts': { statements: 94, branches: 87, functions: 96, lines: 95 },
+        'src/core/fork-prune.ts': { statements: 95, branches: 88, functions: 96, lines: 95 },
+        'src/core/gist-caches.ts': { statements: 96, branches: 85, functions: 96, lines: 96 },
+        'src/core/gist-merge.ts': { statements: 96, branches: 86, functions: 96, lines: 96 },
+        'src/core/state.ts': { statements: 90, branches: 88, functions: 90, lines: 90 },
       },
     },
   },

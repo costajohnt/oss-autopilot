@@ -26,7 +26,7 @@ import { activeWorkClaims, finishWorkClaim, workClaimKey } from './work-claims.j
 import { PACING_WINDOW_MS, isoAt } from './pacing.js';
 import { CACHES_FILE_NAME, withCaches, withNewestCaches } from './gist-caches.js';
 import { mergeStates, parseGistState } from './gist-merge.js';
-import { serializeState } from './state-prune.js';
+import { MAX_PICK_SNAPSHOTS, serializeState } from './state-prune.js';
 import {
   loadState,
   saveState,
@@ -158,9 +158,6 @@ function upgradeLedgerFields(existing: LedgerFields, incoming: LedgerFields): bo
   }
   return changed;
 }
-
-/** Cap on `state.pickSnapshots` (#1824): ~180 bytes each, so ~55 KB at the cap. */
-export const MAX_PICK_SNAPSHOTS = 300;
 
 /**
  * Push state to the backing Gist when Gist mode is active. Best-effort:
@@ -440,6 +437,10 @@ export class StateManager {
     }
     manager.gistStore = gistStore;
     manager.syncedState = gistStore.syncedState();
+    // Without this the next merge takes what that write added for new here, and undoes its removal elsewhere.
+    gistStore.onConfirmed = ({ content, replaced }) => {
+      if (manager.syncedState === replaced) manager.syncedState = content;
+    };
     // Without an ID the store cannot push: degraded, or the Gist was deleted during the merge.
     manager.gistDegraded = gistStore.getGistId() === null;
     manager.inMemoryOnly = false; // re-enable persistence

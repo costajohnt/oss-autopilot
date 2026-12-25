@@ -381,6 +381,8 @@ export class GistStateStore {
   private lastRead: GistResponseData | null = null;
   /** A write whose outcome is not known: finding it in the Gist later is no conflict. */
   private unconfirmed: SentState | null = null;
+  /** Told of a write whose reply was lost and that the Gist turns out to have taken, replacing nobody's (#2247). */
+  onConfirmed: ((sent: SentState) => void) | null = null;
   /** The state whose caches were staged last, to merge with what the Gist holds when they are sent (#1957). */
   private cachesFrom: AgentState | null = null;
   private octokit: OctokitLike;
@@ -944,7 +946,10 @@ export class GistStateStore {
         this.mergeStagedCaches(this.baselineFiles.get(CACHES_FILE_NAME));
       }
       // This change is not sent yet, so whatever comes of it, it has to be made again.
-      if (earlier !== null && this.lastRead !== null) await this.assertNothingReplaced(this.lastRead, earlier, false);
+      if (earlier !== null && this.lastRead !== null) {
+        const isStored = await this.assertNothingReplaced(this.lastRead, earlier, false);
+        if (isStored || remoteStateJson === earlier.content) this.onConfirmed?.(earlier);
+      }
       if (isConflict) throw new GistConcurrencyError(preReadEtag, remoteEtag);
     } else if (this.dirtyFiles.has(CACHES_FILE_NAME)) {
       await this.refreshCachesBaseline(this.gistId);
@@ -970,7 +975,7 @@ export class GistStateStore {
     if (outcome.kind === 'unknown') return false;
     this.unconfirmed = null;
     if (outcome.kind === 'conflict') {
-      if (sent) await this.assertNothingReplaced(outcome.data, sent);
+      if (sent && (await this.assertNothingReplaced(outcome.data, sent))) this.onConfirmed?.(sent);
       throw new GistConcurrencyError(this.lastFetchedEtag, null);
     }
 
@@ -1122,23 +1127,29 @@ export class GistStateStore {
    * The version another machine wrote between the read before `sent` and
    * `sent` itself, going by the history in `current`, a reply from after the
    * write; null when there is none, or the replies had no history (#2197).
-   * Versions on top of ours were made from ours or are for their own writer
-   * to settle. One that only changed a document replaced nothing.
+   * `isStored` says whether `sent` itself was found. Versions on top of ours
+   * were made from ours or are for their own writer to settle. One that only
+   * changed a document replaced nothing.
    */
-  private async findOverwritten(current: GistResponseData, sent: SentState): Promise<OverwrittenVersion | null> {
+  private async findOverwritten(
+    current: GistResponseData,
+    sent: SentState,
+  ): Promise<{ isStored: boolean; overwritten: OverwrittenVersion | null }> {
     const versions = (current.history ?? []).flatMap((entry) => entry.version ?? []);
     const readAt = sent.readVersion === undefined ? 0 : versions.indexOf(sent.readVersion);
     const [head, ...before] = readAt === -1 ? versions : versions.slice(0, readAt);
-    if (before.length === 0) return null;
+    if (before.length === 0) return { isStored: false, overwritten: null };
     let isOursSeen = false;
+    let isStored = false;
     for (const version of [head, ...before]) {
       const state = await this.readRevision(current.id, version);
       const isOurs = state === sent.content;
-      if (isOursSeen && !isOurs) return state === sent.replaced ? null : { version, state };
+      if (isOursSeen && !isOurs) return { isStored, overwritten: state === sent.replaced ? null : { version, state } };
+      if (isOurs) isStored = true;
       // An unreadable one is taken for ours: a false alarm is better than a loss nobody hears of.
       if (isOurs || state === null) isOursSeen = true;
     }
-    return null;
+    return { isStored, overwritten: null };
   }
 
   /** `state.json` as it was in `version`; null when it cannot be read. */
@@ -1161,11 +1172,17 @@ export class GistStateStore {
    * would have thrown is thrown: the caller's recovery then makes its change
    * on top. When that fails the user is told what is missing.
    *
+   * Returns whether `sent` was found in the history, so that it was stored for certain.
+   *
    * @param isLastChange - `sent` holds the change being pushed, not only an earlier one
    */
-  private async assertNothingReplaced(current: GistResponseData, sent: SentState, isLastChange = true): Promise<void> {
-    const overwritten = await this.findOverwritten(current, sent);
-    if (overwritten === null) return;
+  private async assertNothingReplaced(
+    current: GistResponseData,
+    sent: SentState,
+    isLastChange = true,
+  ): Promise<boolean> {
+    const { isStored, overwritten } = await this.findOverwritten(current, sent);
+    if (overwritten === null) return isStored;
     warn(MODULE, `This push replaced version ${overwritten.version}, which another machine wrote meanwhile`);
     const { missing, isOursStored } = await this.putBack(overwritten, sent.content);
     // Whatever the Gist holds now, this change has to be compared and sent again.
@@ -1196,7 +1213,8 @@ export class GistStateStore {
       const outcome = await this.write(this.gistId, { [STATE_FILE_NAME]: { content } });
       if (outcome.kind !== 'stored') return { isOursStored, missing: overwritten };
       const readVersion = data.history?.[0]?.version;
-      const missing = await this.findOverwritten(outcome.data, { content, readVersion, replaced: ours });
+      const putBack = { content, readVersion, replaced: ours };
+      const { overwritten: missing } = await this.findOverwritten(outcome.data, putBack);
       return { missing, isOursStored };
     } catch (err) {
       warn(MODULE, `Could not put version ${version} back: ${errorMessage(err)}`);

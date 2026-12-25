@@ -273,6 +273,7 @@ const mockGuidelinesStore = vi.fn();
 const mockGuidelinesReset = vi.fn();
 const mockFetchCorpus = vi.fn();
 const mockMarkProposed = vi.fn();
+const mockMarkExtracted = vi.fn();
 const mockPolicyGet = vi.fn();
 const mockPolicySet = vi.fn();
 const mockPolicyReset = vi.fn();
@@ -289,6 +290,7 @@ vi.mock('./commands/guidelines.js', () => ({
   runGuidelinesReset: mockGuidelinesReset,
   runFetchCorpus: mockFetchCorpus,
   runMarkProposed: mockMarkProposed,
+  runMarkExtracted: mockMarkExtracted,
 }));
 
 const mockReadApprovedDraft = vi.fn();
@@ -473,27 +475,25 @@ describe('retry of a state-only command after a concurrent write (#2200)', () =>
     expect(processExitSpy).not.toHaveBeenCalled();
   });
 
-  it('work claim runs again after a conflict too', async () => {
-    mockRunWorkClaim.mockRejectedValueOnce(conflict()).mockResolvedValueOnce({
-      outcome: 'claimed',
-      claim: { kind: 'pr', url: PR_URL, session: 's', expiresAt: '2026-01-02T00:00:00Z' },
-      synced: true,
-    });
+  it.each([
+    [['config', 'minStars', '5'], mockRunConfig],
+    [['setup', '--set', 'minStars=5'], mockRunSetup],
+    [['move', PR_URL, 'shelved'], mockRunMove],
+    [['dismiss', ISSUE_URL], mockRunDismiss],
+    [['undismiss', ISSUE_URL], mockRunUndismiss],
+    [['work', 'claim', PR_URL, '--kind', 'pr', '--session', 's'], mockRunWorkClaim],
+    [['work', 'finish', ISSUE_URL], mockRunWorkFinish],
+    [['work', 'release', ISSUE_URL], mockRunWorkRelease],
+    [['guidelines', 'mark-extracted', '--repo', 'o/r'], mockMarkExtracted],
+    [['guidelines', 'mark-proposed', '--repo', 'o/r'], mockMarkProposed],
+    [['policy', 'set', '--repo', 'o/r', '--ai-policy', 'allowed'], mockPolicySet],
+    [['policy', 'reset', '--repo', 'o/r'], mockPolicyReset],
+  ])('%j runs again after a conflict (#2248)', async (argv, run) => {
+    run.mockRejectedValueOnce(conflict()).mockResolvedValueOnce({});
 
-    await buildProgram('work').parseAsync([
-      'node',
-      'cli',
-      'work',
-      'claim',
-      PR_URL,
-      '--kind',
-      'pr',
-      '--session',
-      's',
-      '--json',
-    ]);
+    await buildProgram(argv[0]).parseAsync(['node', 'cli', ...argv, '--json']);
 
-    expect(mockRunWorkClaim).toHaveBeenCalledTimes(2);
+    expect(run).toHaveBeenCalledTimes(2);
     expect(processExitSpy).not.toHaveBeenCalled();
   });
 
