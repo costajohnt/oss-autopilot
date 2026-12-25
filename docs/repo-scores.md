@@ -70,7 +70,7 @@ If maintainer-health signals mark the repo as responsive (see `computeRepoSignal
 
 #### Hostility (−2)
 
-If any of the user's closed PRs here was closed under an AI-contribution policy (ledger `closeReason: 'ai-policy'`, set by `ledger-backfill`), subtract 2. Daily re-derives this from the ledger each run (`computeLedgerRepoSignals` in `daily-logic.ts`), so correcting a mislabeled close clears it. This is a strong negative signal — combined with a few closed PRs, a repo can drop below the default `minRepoScoreThreshold` (4) and stop surfacing in `search` results entirely.
+If any of the user's closed PRs here was closed under an AI-contribution policy (ledger `closeReason: 'ai-policy'`, set by `ledger-backfill`), subtract 2. Daily re-derives this from the ledger each run (`computeLedgerRepoSignals` in `daily-logic.ts`), so correcting a mislabeled close clears it. This is a strong negative signal — combined with a few closed PRs, a repo can drop below the default `minRepoScoreThreshold` (4) and stop surfacing in `search` results for 30 days (see [Staleness](#staleness)). To keep it out for good, exclude the repo or add it to `aiPolicyBlocklist`.
 
 #### Clamp [1, 10]
 
@@ -83,8 +83,8 @@ Final result is clamped so the UI and agents can rely on a fixed range.
 | 9–10 | Healthy relationship — multiple merges, recent activity, responsive maintainers. Top priority for discovery. |
 | 7–8 | Good fit — at least one merge or strong signals, no red flags. |
 | 5–6 | Unknown/neutral — first-time or balanced-with-closures. |
-| 3–4 | Below default `minRepoScoreThreshold`. Excluded from `search` unless the threshold is lowered. |
-| 1–2 | Hostile and/or consistently closes PRs. Actively avoided. |
+| 3–4 | Below default `minRepoScoreThreshold`. Excluded from `search` for 30 days (see [Staleness](#staleness)) unless the threshold is lowered. |
+| 1–2 | Hostile and/or consistently closes PRs. Excluded from `search` for 30 days in the same way. |
 
 ### Threshold interaction
 

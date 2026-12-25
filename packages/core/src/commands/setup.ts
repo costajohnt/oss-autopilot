@@ -142,12 +142,14 @@ function parsePersistence(value: string): 'local' | 'gist' {
 /** Which model and server get the issue text is the user's choice, so an unattended run may not change it. */
 function parseTriageSetting(value: string, key: string): string {
   assertAttended(`change ${key}`);
-  const setting = value.trim();
+  let setting = value.trim();
   if (key === 'slmTriageHost' && setting !== '' && !(/^https?:\/\//i.test(setting) && URL.canParse(setting))) {
     throw new ValidationError(
       `Invalid value for slmTriageHost: "${value}". Must be an http(s) URL, for example http://192.168.1.20:11434.`,
     );
   }
+  // Scout 1.14 appends `/api/chat` as is, and `//api/chat` fails without a word.
+  while (setting.endsWith('/')) setting = setting.slice(0, -1);
   return setting;
 }
 

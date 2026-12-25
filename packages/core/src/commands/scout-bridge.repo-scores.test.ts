@@ -11,7 +11,7 @@
  *    repo score. This is the redundancy proof behind deleting the phase.
  * 2. checkpoint() under persistence:'provided' has no store; it reports
  *    success while persisting nothing.
- * 3. For a PR NOT in the ledger, scout's updateRepoScore mutates the SHARED
+ * 3. For a PR NOT in the ledger, in a repo without counted PRs, scout's updateRepoScore mutates the SHARED
  *    repoScores object in place (the alias is real and write-through), using
  *    scout's own score formula — while its ledger append replaces the array
  *    and does NOT flow back into AgentState. Anything relying on the alias
@@ -177,17 +177,31 @@ describe('expired low scores (#2252)', () => {
     expect(scout.getRepoScoreRecord('b/expired')).toMatchObject({ score: 3, mergedPRCount: 3 });
   });
 
-  it("does not let scout's search feedback restart the 30 days, and still records it for other repos", async () => {
-    const { scout, state } = await scoutWith(low('b/expired', 31), low('a/fresh', 1));
-    const before = structuredClone(state.repoScores['b/expired']);
+  it("does not let scout's search feedback rescore a known repo or restart its 30 days", async () => {
+    // One merge, three closed: 5 while the merge is under 90 days old, 4 (low) after.
+    const notLowYet = makeRepoScore({
+      repo: 'c/not-low-yet',
+      score: 5,
+      mergedPRCount: 1,
+      closedWithoutMergeCount: 3,
+      lastMergedAt: daysAgo(89),
+      lastEvaluatedAt: daysAgo(89),
+    });
+    const onlySeen = makeRepoScore({ repo: 'e/only-seen', mergedPRCount: 0, lastEvaluatedAt: daysAgo(13) });
+    const { scout, state } = await scoutWith(low('b/expired', 31), low('a/fresh', 1), notLowYet, onlySeen);
+    const before = structuredClone(state.repoScores);
 
-    for (const repo of ['b/expired', 'a/fresh']) {
+    for (const repo of [...Object.keys(before), 'd/new']) {
       scout.updateRepoScore(repo, {
         signals: { hasActiveMaintainers: true, isResponsive: false, hasHostileComments: false },
       });
     }
 
-    expect(state.repoScores['b/expired']).toEqual(before);
-    expect(state.repoScores['a/fresh'].signals.hasActiveMaintainers).toBe(true);
+    for (const repo of ['b/expired', 'a/fresh', 'c/not-low-yet']) {
+      expect(state.repoScores[repo]).toEqual(before[repo]);
+    }
+    expect(state.repoScores['d/new'].signals.hasActiveMaintainers).toBe(true);
+    // Its stamp is when a search last saw the repo; state-prune.ts drops the record 14 days after.
+    expect(state.repoScores['e/only-seen'].lastEvaluatedAt > before['e/only-seen'].lastEvaluatedAt).toBe(true);
   });
 });

@@ -17,8 +17,8 @@ import {
   restoreUnchangedEvaluations,
 } from './repo-score-manager.js';
 import { renameRepo } from './repo-rename.js';
+import { issueRefKey } from './urls.js';
 import { computeContributionStats } from './stats.js';
-import { toShelvedPRRef } from './daily-logic.js';
 import type { FetchedPR } from './types.js';
 import { makeAgentState, makeDailyDigest, makeFetchedPR, makeRepoScore } from './test-utils.js';
 
@@ -616,9 +616,14 @@ describe('getStats', () => {
       makeFetchedPR({ number, url: `https://github.com/o/r/pull/${number}`, status: 'needs_addressing', ...overrides });
     const moved = pr(6, { status: 'waiting_on_maintainer', actionReason: undefined });
     const answered = pr(7, { actionReason: 'needs_response' });
+    const shelved = pr(5, { actionReason: 'needs_response', lastMaintainerActivityAt: '2026-01-01T00:00:00Z' });
     const override = (status: string) => ({ status, setAt: '2099-01-01', lastActivityAt: '2099-01-01' });
     const state = makeAgentState({
       config: {
+        shelvedPRUrls: [shelved.url],
+        shelvedPRInfo: {
+          [issueRefKey(shelved.url) ?? '']: { at: '2026-02-01T00:00:00Z', reasons: ['needs_response'] },
+        },
         statusOverrides: {
           [moved.url]: override('needs_addressing'),
           [answered.url]: override('waiting_on_maintainer'),
@@ -630,16 +635,18 @@ describe('getStats', () => {
           pr(2, { actionReason: 'failing_ci' }),
           pr(3, { status: 'waiting_on_maintainer', actionReason: undefined }),
           pr(4, { status: 'from-a-newer-release' as FetchedPR['status'], actionReason: undefined }),
-          pr(5, { actionReason: 'needs_response' }),
+          shelved,
           moved,
           answered,
+          pr(8, { actionReason: 'needs_response' }),
         ],
-        shelvedPRs: [toShelvedPRRef(pr(5, {}))],
+        // Shelved at the last run, unshelved since: the current config decides.
+        shelvedPRs: [{ ...pr(8, {}), status: 'needs_addressing' }],
       }),
     });
 
-    // 1, the unknown status (4) and the PR the user moved to attention (6).
-    expect(getStats(state).needsResponse).toBe(3);
+    // 1, the unknown status (4), the PR the user moved to attention (6) and the unshelved one (8).
+    expect(getStats(state).needsResponse).toBe(4);
   });
 
   it('reports the same totals as the stats command (#2253)', () => {

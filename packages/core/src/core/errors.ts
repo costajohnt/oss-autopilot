@@ -445,6 +445,8 @@ export function isTransientNetworkError(err: unknown): boolean {
  *   prMonitor.fetchRecentlyClosedPRs().catch(
  *     nonFatalCatch({ module: MODULE, label: 'fetch recently closed PRs', fallback: [] as ClosedPR[] })
  *   );
+ *
+ * @deprecated Since #2256; use `isRateLimitOrAuthError` in your own handler. Will be removed in the next major version.
  */
 export function nonFatalCatch<T>(params: { module: string; label: string; fallback: T }): (err: unknown) => T {
   return (err: unknown) => {

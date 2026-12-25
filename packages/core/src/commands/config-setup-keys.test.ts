@@ -241,7 +241,7 @@ describe('config with every listed key (#1887)', () => {
   });
 
   it('sets and clears the triage model and host, and not from an unattended run (#2256)', async () => {
-    await runSetup({ set: ['slmTriageModel=gemma4:e4b', 'slmTriageHost=http://localhost:11434'] });
+    await runSetup({ set: ['slmTriageModel=gemma4:e4b', 'slmTriageHost=http://localhost:11434//'] });
     vi.stubEnv('OSS_AUTOPILOT_UNATTENDED', '1');
     for (const setting of ['slmTriageModel=other', 'slmTriageHost=http://10.0.0.9:11434', 'slmTriageHost=']) {
       await expect(runSetup({ set: [setting] })).rejects.toThrow('during an unattended run');

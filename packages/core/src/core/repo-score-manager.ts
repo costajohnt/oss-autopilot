@@ -8,9 +8,10 @@
  * explanation of the formula and what a given score means.
  */
 
-import { AgentState, RepoScore, RepoScoreUpdate, StoredMergedPR, StoredClosedPR } from './types.js';
+import { AgentState, FetchedPRStatus, RepoScore, RepoScoreUpdate, StoredMergedPR, StoredClosedPR } from './types.js';
 import { debug, warn } from './logger.js';
 import { parseGitHubUrl, isUntrackedOrg } from './urls.js';
+import { isShelvedForDisplay } from './shelving.js';
 import { sumOutcomes } from './stats.js';
 import { effectiveStatus } from './strategy.js';
 
@@ -545,17 +546,20 @@ export function findRepoTransfers(
   return transfers;
 }
 
-/** Count the PRs `daily` would list as `[Needs Response]`, from the stored digest, which keeps raw statuses. */
+/**
+ * Count the PRs that need a response, as `daily` labels them, from the stored
+ * digest. It keeps raw statuses, so the overrides and shelves in effect now
+ * are applied here. A PR whose status a newer release added counts too,
+ * unless it has another reason; `daily` does not list those.
+ */
 function countNeedsResponse(state: Readonly<AgentState>): number {
-  const digest = state.lastDigest;
-  if (!digest) return 0;
-  const shelved = new Set(digest.shelvedPRs.map((pr) => pr.url));
-  return digest.openPRs.filter((pr) => {
-    const status = effectiveStatus(pr, state);
-    if (shelved.has(pr.url) || status === 'waiting_on_maintainer') return false;
-    // A status the user set has no reason of its own; daily reads that as needs_response.
-    const reason = status === pr.status ? pr.actionReason : undefined;
-    return (reason ?? 'needs_response') === 'needs_response';
+  const openPRs = state.lastDigest?.openPRs ?? [];
+  return openPRs.filter((pr) => {
+    const status = effectiveStatus(pr, state) as FetchedPRStatus;
+    // Same reason applyStatusOverrides gives a PR the user moved to attention.
+    const current = status === pr.status ? pr : { ...pr, status, actionReason: 'needs_response' as const };
+    if (status === 'waiting_on_maintainer' || isShelvedForDisplay(current, state.config)) return false;
+    return (current.actionReason ?? 'needs_response') === 'needs_response';
   }).length;
 }
 
