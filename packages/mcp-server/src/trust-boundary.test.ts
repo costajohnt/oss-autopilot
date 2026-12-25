@@ -291,6 +291,8 @@ describe('paths and the AI-policy ban list are terminal-only (#2035, #2036)', ()
     'maxNewForksPerDay',
     'aiPolicyBlocklist',
     'keepForks',
+  'slmTriageModel',
+  'slmTriageHost',
     'remove-exclude-repo',
     'remove-exclude-org',
     'issueListPath',
