@@ -40,13 +40,10 @@ Task(general-purpose, "Check ink#863...")
 Before dispatching agents, check which repos are available locally:
 
 ```bash
-# Check common OSS working directories
-for dir in ~/Documents/oss ~/dev ~/projects ~/code; do
-  ls "$dir" 2>/dev/null
-done
+node "${CLAUDE_PLUGIN_ROOT}/packages/core/dist/cli.bundle.cjs" local-repos --json
 ```
 
-Build a map of `repo → local_path`. Pass this to agents so they know:
+It scans the folders in `localRepoScanPaths`, or the default ones when that is unset. `data.repos` is a map from `owner/repo` to the clone (`path`, `currentBranch`). If a repo you need is not listed, run it once more with `--scan` added, since the first answer can be a cached scan up to a day old. A fork's clone is listed under the fork's `owner/repo`, so look for the PR's head repository too. Pass this to agents so they know:
 - Which repos they can rebase directly
 - Which repos need to be cloned first
 

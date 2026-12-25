@@ -259,6 +259,8 @@ Each row names the setting as `config` reads and sets it. `excludeRepos` and `ex
 | `boostIssueTypes` | `[]` | Issue label types to rank higher in search (for example `bug`) |
 | `includeDocIssues` | `true` | Include documentation issues in search |
 | `complexIssues` | `off` | `warm` relaxes issue vetting in repos where you already have a merged PR, so larger and maintainer-filed issues surface there |
+| `slmTriageModel` | (none, off) | [Ollama](https://ollama.com) model (for example `gemma4:e4b`) that gives a first opinion on each vetted issue. Set in a terminal only, not through MCP or an unattended run |
+| `slmTriageHost` | (none, uses `http://127.0.0.1:11434`) | `http(s)` URL of the Ollama server, at localhost or a private address; other addresses are ignored. It receives the text of the issues you vet. Set in a terminal only, like `slmTriageModel` |
 | `autoExtractLearnings` | `true` | After a PR merges, extract what the maintainers asked for into per-repo guidelines |
 | `issueListPath` | (none) | Path to your own curated issue list (set per machine, not synced) |
 | `projectCategories` | `[]` | Categories to prioritize (nonprofit, devtools, and so on) |
@@ -277,7 +279,7 @@ Each row names the setting as `config` reads and sets it. `excludeRepos` and `ex
 
 - **One core, three front ends.** The plugin calls the CLI with `--json`. The MCP server imports the same functions. The dashboard is served by the CLI. They share one state file.
 - **The logic is code, not prompts.** PR status, CI failure categories (your bug, fork limitation, auth gate, flaky infrastructure), staleness, and repo scores are computed in TypeScript with tests. The model reads structured JSON and does the parts that need language: reading a review thread, drafting a reply, proposing a fix.
-- **Nothing is cached about your PRs.** Each run fetches your open PRs fresh from GitHub's Search API and enriches them with CI status, review decisions, and conflict state. Local state holds your config, your merged and closed history, per-repo scores, and learned guidelines.
+- **Every run fetches your PRs fresh.** Each daily run gets your open PRs from GitHub's Search API and enriches them with CI status, review decisions, and conflict state. The last result is kept in local state (and synced, if you turn sync on) so the dashboard can open at once and the open-PR caps can count. Local state also holds your config, your merged and closed history, per-repo scores, and learned guidelines.
 - **It is careful with the API.** ETag-based HTTP caching, rate-limit backoff, bounded concurrency, and GraphQL batching keep a daily run well inside GitHub's limits.
 - **Text from GitHub is treated as untrusted.** Issue bodies, comments, and review text are fenced and labeled before an agent sees them.
 
@@ -327,7 +329,7 @@ pnpm --filter @oss-autopilot/core run bundle
 **My PRs do not show up**
 
 - Run `/setup-oss` and confirm the GitHub username.
-- Only PRs you authored are tracked, and PRs to repos you own are skipped.
+- Only PRs you authored in public repos are tracked, and PRs to repos you own are skipped.
 - Check `untrackedOrgs`. `excludeRepos`, `excludeOrgs` and `minStars` never change which of your PRs are tracked.
 
 **Updating**

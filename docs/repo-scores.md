@@ -7,7 +7,7 @@ OSS Autopilot quotes **two different 1–10 numbers** for a repository. They sha
 | **Measures** | Your own relationship with the repo: merges, closures, hostility, responsiveness toward *you* | The repo's current public health: activity, PR speed, merge rate, guidelines, stability |
 | **Freshness** | Cached in `~/.oss-autopilot/state.json` (`repoScores`), updated when your PRs merge/close | Computed fresh on every `repo-vet` run |
 | **Source** | [`packages/core/src/core/repo-score-manager.ts`](../packages/core/src/core/repo-score-manager.ts) | [`packages/core/src/core/repo-vet.ts`](../packages/core/src/core/repo-vet.ts) |
-| **Surfaced by** | `search` / `status` / `vet` (`repoScore`), the issue-scout agent | `repo-vet` (`rubricScore`), the repo-evaluator agent |
+| **Surfaced by** | `search` / `features` (`repoScore`), `repo-vet` (`historyScore`), the issue-scout agent | `repo-vet` (`rubricScore`), the repo-evaluator agent |
 
 A repo where you merged four PRs two years ago can carry a history score of 9 while its current health score is 3 (maintainers left, PRs pile up unreviewed). The numbers are **not comparable** — never present one as the other.
 
@@ -70,7 +70,7 @@ If maintainer-health signals mark the repo as responsive (see `computeRepoSignal
 
 #### Hostility (−2)
 
-If any of the user's closed PRs here was closed under an AI-contribution policy (ledger `closeReason: 'ai-policy'`, set by `ledger-backfill`), subtract 2. Daily re-derives this from the ledger each run (`computeLedgerRepoSignals` in `daily-logic.ts`), so correcting a mislabeled close clears it. This is a strong negative signal — combined with a few closed PRs, a repo can drop below the default `minRepoScoreThreshold` (4) and stop surfacing in `search` results entirely.
+If any of the user's closed PRs here was closed under an AI-contribution policy (ledger `closeReason: 'ai-policy'`, set by `ledger-backfill`), subtract 2. Daily re-derives this from the ledger each run (`computeLedgerRepoSignals` in `daily-logic.ts`), so correcting a mislabeled close clears it. This is a strong negative signal — combined with a few closed PRs, a repo can drop below the default `minRepoScoreThreshold` (4) and stop surfacing in `search` results for 30 days (see [Staleness](#staleness)). To keep it out for good, exclude the repo or add it to `aiPolicyBlocklist`.
 
 #### Clamp [1, 10]
 
@@ -83,8 +83,8 @@ Final result is clamped so the UI and agents can rely on a fixed range.
 | 9–10 | Healthy relationship — multiple merges, recent activity, responsive maintainers. Top priority for discovery. |
 | 7–8 | Good fit — at least one merge or strong signals, no red flags. |
 | 5–6 | Unknown/neutral — first-time or balanced-with-closures. |
-| 3–4 | Below default `minRepoScoreThreshold`. Excluded from `search` unless the threshold is lowered. |
-| 1–2 | Hostile and/or consistently closes PRs. Actively avoided. |
+| 3–4 | Below default `minRepoScoreThreshold`. Excluded from `search` for 30 days (see [Staleness](#staleness)) unless the threshold is lowered. |
+| 1–2 | Hostile and/or consistently closes PRs. Excluded from `search` for 30 days in the same way. |
 
 ### Threshold interaction
 
@@ -100,7 +100,7 @@ oss-autopilot setup --set minRepoScoreThreshold=3
 
 ### Staleness
 
-Scores older than 30 days (`SCORE_TTL_MS`) are considered stale and excluded from the low-scoring-repo list. This prevents a one-time bad experience years ago from permanently blocking a repo that may have recovered — the score stays on disk but no longer filters.
+A low score hides its repo from `search` for 30 days (`SCORE_TTL_MS`), counted from the last change to the evidence behind it: a merge, a closed PR, or a responsiveness or hostility signal. After that the repo can show up again and is ranked as if it had no history score; your merged and closed PRs there still count. This prevents a one-time bad experience years ago from permanently blocking a repo that may have recovered — the score stays on disk but no longer filters.
 
 ## Health score (theirs)
 
