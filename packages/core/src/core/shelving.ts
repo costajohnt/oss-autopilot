@@ -98,7 +98,7 @@ export function isDormantShelved(pr: ShelvePartitionPR): boolean {
   return pr.stalenessTier === 'dormant' && !CRITICAL_STATUSES.has(pr.status as FetchedPR['status']);
 }
 
-type ShelvePartitionPR = Pick<FetchedPR, 'url'> &
+export type ShelvePartitionPR = Pick<FetchedPR, 'url'> &
   Partial<
     Pick<
       FetchedPR,

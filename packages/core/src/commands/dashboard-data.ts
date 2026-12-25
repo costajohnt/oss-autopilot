@@ -24,7 +24,7 @@ import {
   MERGED_LEDGER_TRUNCATED_MESSAGE,
   type PRsSinceResult,
 } from '../core/github-stats.js';
-import { isShelvedForDisplay } from '../core/shelving.js';
+import { isShelvedForDisplay, type ShelvePartitionPR } from '../core/shelving.js';
 import { parseGitHubUrl, issueRefKey, isUntrackedOrg } from '../core/urls.js';
 import {
   isBelowMinStars,
