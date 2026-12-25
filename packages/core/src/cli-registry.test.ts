@@ -1328,6 +1328,17 @@ describe('status command', () => {
     expect(consoleLogSpy).not.toHaveBeenCalled();
   });
 
+  it('prints Needs Response only once a digest exists (#2253)', async () => {
+    mockRunStatus.mockResolvedValue(statusData);
+    await buildProgram('status').parseAsync(['node', 'cli', 'status']);
+    expect(logged()).toContain('Needs Response: 2');
+
+    consoleLogSpy.mockClear();
+    mockRunStatus.mockResolvedValue({ ...statusData, lastRunAt: undefined });
+    await buildProgram('status').parseAsync(['node', 'cli', 'status']);
+    expect(logged()).not.toContain('Needs Response');
+  });
+
   it('renders a pacing line per set cap, and none without (#1911)', async () => {
     const pacing = { prs: { cap: 5, count: 5, atCap: true, freesAt: '2026-07-24T10:00:00.000Z' }, countedAt: null };
     mockRunStatus.mockResolvedValue({ ...statusData, pacing });

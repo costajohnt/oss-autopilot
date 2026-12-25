@@ -30,11 +30,13 @@ export type SettableVia = 'setup' | 'config' | 'both' | 'auto';
  *   - `path`: a file or directory the tool then reads as the user's own input
  *     (a value set by the user skips the foreign-checkout check) or rewrites.
  *   - `command`: a value a later workflow runs as a command.
+ *   - `endpoint`: where issue text is sent, a server or the model that reads it
+ *     (some Ollama models run in its cloud).
  *   - `safeguard`: a setting that stops the tool from acting (the AI-policy
  *     ban list, the pacing caps, the forks fork-prune keeps, the excluded repos
  *     and orgs); removing an entry, or raising or clearing a cap, lifts a limit.
  */
-export type ConfigTrust = 'preference' | 'path' | 'command' | 'safeguard';
+export type ConfigTrust = 'preference' | 'path' | 'command' | 'endpoint' | 'safeguard';
 
 export interface ConfigKeyDef {
   /** The key as users type it (may differ from the underlying state field, e.g. `dormantDays` → `dormantThresholdDays`). */
@@ -249,6 +251,21 @@ export const CONFIG_KEY_REGISTRY: readonly ConfigKeyDef[] = [
     settableVia: 'setup',
     valueHint: 'comma-separated list (e.g. bug,good first issue)',
     trust: 'preference',
+  },
+  {
+    key: 'slmTriageModel',
+    description: 'Ollama model that gives a first opinion on each vetted issue. Empty (default) = off.',
+    settableVia: 'setup',
+    valueHint: 'Ollama model name (e.g. gemma4:e4b)',
+    trust: 'endpoint',
+  },
+  {
+    key: 'slmTriageHost',
+    description:
+      'Ollama server slmTriageModel runs on, at localhost or a private address; vetting sends it the issue text. Empty = http://127.0.0.1:11434.',
+    settableVia: 'setup',
+    valueHint: 'http(s) URL (e.g. http://192.168.1.20:11434)',
+    trust: 'endpoint',
   },
 
   // ── Exclusion list mutators (config-only) ────────────────────────────
