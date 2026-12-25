@@ -195,7 +195,7 @@ const AI_MADE_END = String.raw`(?=$|[^\w ]| (?:[^\w ]|(?:or|nor|even|because|sin
 /** Not "human-assisted" or "human-driven", which leave the writing to AI. */
 const WRITTEN = '(?:written|authored|made|created|generated|produced|coded|crafted|developed|implemented|built|drafted)';
 /** "must be human-written", "has to be written by a person". Not "human-written or reviewed", or "by people who signed the CLA". */
-const MUST_BE_HUMAN_MADE = String.raw`(?:must|shall|should|needs? to|ha(?:s|ve) to|(?:is|are) (?:required|expected) to) (?:only )?be (?:(?!(?:not|never|either|${SOME})\b)\w+ )?(?:human[ -]${WRITTEN}|${WRITTEN} (?:\w+ )?by (?:an? )?(?:actual |real )?(?:humans?|people|person))\b(?! (?:who|that|with|in|on|from|for|other)\b)(?!,? or (?:[\w-]+[ -]){0,3}?(?:${ANY_AI}|(?:review|verifi|check|approv|test|edit|curat|validat|vett|supervis|audit|mark|label|disclos)\w*))`;
+const MUST_BE_HUMAN_MADE = String.raw`(?:must|shall|should|needs? to|ha(?:s|ve) to|(?:is|are) (?:required|expected) to) (?:only )?be (?:(?!(?:not|never|either|${SOME})\b)\w+ )?(?:human[ -]${WRITTEN}|${WRITTEN} (?:\w+ )?by (?:an? )?(?:actual |real )?(?:humans?|people|person))\b(?! (?:who|that|with|in|on|from|for|other)\b)(?!,? or (?:\w+[ -]){0,3}?(?:${ANY_AI}|(?:review|verifi|check|approv|test|edit|curat|validat|vett|supervis|audit|mark|label|disclos)\w*))`;
 
 function ban(category: AntiLLMCategory, source: string): { category: AntiLLMCategory; regex: RegExp } {
   return { category, regex: phrase(source) };
