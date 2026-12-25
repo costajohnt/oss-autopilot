@@ -137,7 +137,7 @@ interface PolicyRank {
 }
 
 /** The user's own record first, then a ban, then the later one. */
-function isStrongerPolicy(a: PolicyRank, b: PolicyRank): boolean {
+export function isStrongerPolicy(a: PolicyRank, b: PolicyRank): boolean {
   const isReviewed = a.reviewedByUser === true;
   if (isReviewed !== (b.reviewedByUser === true)) return isReviewed;
   const isBan = a.aiPolicy === 'banned';

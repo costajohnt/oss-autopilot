@@ -16,8 +16,9 @@ import { AgentStateSchema } from './state-schema.js';
 import { StateManager, ensureGistPersistence, getStateManager, resetStateManager } from './state.js';
 import { calculateScore } from './repo-score-manager.js';
 import { takeStateNotices } from './state-notices.js';
+import { MAX_PICK_SNAPSHOTS } from './state-prune.js';
 import { makeDailyDigest, makeFetchedPR, makeRepoScore } from './test-utils.js';
-import type { AgentState, RepoScore, WorkClaim } from './types.js';
+import type { AgentState, RepoScore, TrackedIssue, WorkClaim } from './types.js';
 
 const MID = '2026-06-01T00:00:00.000Z';
 const LATER = '2026-06-05T00:00:00.000Z';
@@ -63,6 +64,144 @@ describe('mergeStates', () => {
     expect(dismissedIssues).toEqual({});
   });
 
+  describe('a shelve or an override removed on one side (#2247)', () => {
+    const EARLIER = '2026-05-01T00:00:00.000Z';
+    const LATEST = '2026-06-09T00:00:00.000Z';
+    const override = (setAt: string, url = pr(1)): Config => ({
+      statusOverrides: { [url]: { setAt, status: 'waiting_on_maintainer', lastActivityAt: setAt } },
+    });
+    const shelf = (at: string | null, url = pr(1)): Config => ({
+      shelvedPRUrls: [url],
+      shelvedPRInfo: at === null ? {} : { 'o/r#1': { at } },
+    });
+    /** What is left of the entry when one side removed it and the other holds `kept`, whichever side that is. */
+    const leftOf = (base: Config, kept: Config, gone: Config = {}) => {
+      const [first, second] = [mergeConfigs(base, kept, gone), mergeConfigs(base, gone, kept)];
+      expect(first).toEqual(second);
+      const { statusOverrides, shelvedPRUrls, shelvedPRInfo } = first;
+      return { statusOverrides: statusOverrides ?? {}, shelvedPRUrls, shelvedPRInfo };
+    };
+    const NOTHING = { statusOverrides: {}, shelvedPRUrls: [], shelvedPRInfo: {} };
+    const other = 'https://github.com/O/R/issues/1';
+
+    it.each([
+      ['an override', override],
+      ['a shelve', shelf],
+    ])('%s stays when it was set again since, and is gone when it was not', (_, set) => {
+      expect(leftOf(set(MID), set(LATER))).toEqual({ ...NOTHING, ...set(LATER) });
+      expect(leftOf(set(MID), set(MID))).toEqual(NOTHING);
+      expect(leftOf(set(MID), set(EARLIER))).toEqual(NOTHING);
+      expect(leftOf(set(MID), { ...set(MID), minStars: 7 })).toEqual(NOTHING);
+    });
+
+    it.each([
+      ['an override', override],
+      ['a shelve', shelf],
+    ])('%s is the same one under another form of the URL', (_, set) => {
+      expect(leftOf(set(MID, other), set(LATER))).toEqual({ ...NOTHING, ...set(LATER) });
+      expect(leftOf(set(MID, other), set(MID))).toEqual(NOTHING);
+    });
+
+    it('goes by the record of a shelve, which older releases did not write', () => {
+      expect(leftOf(shelf(null), shelf(null))).toEqual(NOTHING);
+      expect(leftOf(shelf(MID), shelf(null))).toEqual(NOTHING);
+      expect(leftOf(shelf(null), shelf(MID))).toEqual({ ...NOTHING, ...shelf(MID) });
+    });
+
+    it('a record that only gained its reasons is no new shelve', () => {
+      const withReasons = { ...shelf(MID), shelvedPRInfo: { 'o/r#1': { at: MID, reasons: ['ci_failing'] } } };
+      expect(leftOf(shelf(MID), withReasons)).toEqual(NOTHING);
+    });
+
+    it('the later move wins when one side shelved the PR and the other gave it a status', () => {
+      expect(leftOf(shelf(MID), shelf(LATER), override(LATEST))).toEqual({ ...NOTHING, ...override(LATEST) });
+      expect(leftOf(shelf(MID), shelf(LATEST), override(LATER))).toEqual({ ...NOTHING, ...shelf(LATEST) });
+      expect(leftOf(override(MID), override(LATER), shelf(LATEST))).toEqual({ ...NOTHING, ...shelf(LATEST) });
+      expect(leftOf({}, override(LATEST), shelf(LATER))).toEqual({ ...NOTHING, ...override(LATEST) });
+    });
+
+    it('keeps a shelved PR once, with the later record, and no record of a PR that is not shelved', () => {
+      const orphan = { ...shelf(MID, other), shelvedPRInfo: { 'o/r#1': { at: MID }, 'o/r#2': { at: MID } } };
+      for (const [ours, theirs] of [
+        [shelf(LATER), orphan],
+        [orphan, shelf(LATER)],
+      ]) {
+        const { shelvedPRUrls, shelvedPRInfo } = mergeConfigs({}, ours, theirs);
+        expect(shelvedPRUrls).toEqual(theirs.shelvedPRUrls);
+        expect(shelvedPRInfo).toEqual(shelf(LATER).shelvedPRInfo);
+      }
+    });
+  });
+
+  it.each([
+    ['later', { reviewedByUser: true, aiPolicy: 'allowed' }, { reviewedByUser: false, aiPolicy: 'banned' }],
+    ['later', { reviewedByUser: false, aiPolicy: 'banned' }, { reviewedByUser: false, aiPolicy: 'allowed' }],
+    ['earlier', { reviewedByUser: true, aiPolicy: 'allowed' }, { reviewedByUser: true, aiPolicy: 'banned' }],
+  ])('keeps the stronger of two policies beside a %s one (#2247)', (when, stronger, weaker) => {
+    const holding = (policy: unknown) => stateWith({}, { repoPolicies: { 'o/r': policy } });
+    const [strong, weak] = [
+      { ...stronger, updatedAt: MID },
+      { ...weaker, updatedAt: when === 'later' ? LATER : '2026-05-01T00:00:00.000Z' },
+    ];
+    for (const base of [stateWith(), holding({ ...weaker, updatedAt: '2026-04-01T00:00:00.000Z' })]) {
+      expect(merge(base, holding(strong), holding(weak)).repoPolicies).toEqual({ 'o/r': strong });
+      expect(merge(base, holding(weak), holding(strong)).repoPolicies).toEqual({ 'o/r': strong });
+    }
+    // Only one side changed it: that side, whatever the ranks. And an entry this release cannot read does no harm.
+    expect(merge(holding(strong), holding(weak), holding(strong)).repoPolicies).toEqual({ 'o/r': weak });
+    expect(() => merge(stateWith(), holding(null), holding(strong))).not.toThrow();
+  });
+
+  it('takes the head, or its absence, from the dismissal that won (#2247)', () => {
+    const dismissed = (at: string, head?: string, url = pr(1)): Config => ({
+      dismissedIssues: { [url]: at },
+      dismissedPRHeads: head === undefined ? {} : { [url]: head },
+    });
+    const both = (base: Config, a: Config, b: Config) => {
+      const [first, second] = [mergeConfigs(base, a, b), mergeConfigs(base, b, a)];
+      expect(first).toEqual(second);
+      return { dismissedIssues: first.dismissedIssues, dismissedPRHeads: first.dismissedPRHeads };
+    };
+    for (const base of [{}, dismissed('2026-05-01T00:00:00.000Z', 'old')]) {
+      expect(both(base, dismissed(MID, 'aaa'), dismissed(LATER, 'bbb'))).toEqual(dismissed(LATER, 'bbb'));
+      expect(both(base, dismissed(MID, 'aaa'), dismissed(LATER))).toEqual(dismissed(LATER));
+      expect(both(base, dismissed(MID), dismissed(LATER, 'bbb'))).toEqual(dismissed(LATER, 'bbb'));
+    }
+    const upper = 'https://github.com/O/R/pull/1';
+    expect(both(dismissed(MID, 'aaa', upper), {}, dismissed(LATER, 'bbb'))).toEqual({
+      dismissedIssues: {},
+      dismissedPRHeads: {},
+    });
+  });
+
+  describe('pick snapshots (#2247)', () => {
+    const picked = (n: number, capturedAt?: string, grade = 5) => ({
+      grade,
+      issueUrl: issue(n),
+      recommendation: 'approve',
+      source: 'vet' as const,
+      ...(capturedAt && { capturedAt }),
+    });
+    const mergePicks = (...sides: Array<AgentState['pickSnapshots']>) => {
+      const [base, ours, theirs] = sides.map((pickSnapshots) => stateWith({}, { pickSnapshots }));
+      return merge(base, { ...ours, lastRunAt: LATER }, theirs).pickSnapshots;
+    };
+
+    it('keep the first prediction for an issue, whichever machine saved later', () => {
+      const [first, second] = [picked(1, MID, 8), picked(1, LATER, 3)];
+      expect(mergePicks([], [first], [second])).toEqual([first]);
+      expect(mergePicks([], [second], [first])).toEqual([first]);
+    });
+
+    it('stay oldest first and capped', () => {
+      const day = (n: number) => new Date(Date.UTC(2025, 0, n)).toISOString();
+      const old = Array.from({ length: MAX_PICK_SNAPSHOTS }, (_, i) => picked(i, i === 5 ? undefined : day(i + 1)));
+      const [early, late] = [picked(1001, day(1001)), picked(1002, day(1002))];
+      const merged = mergePicks(old, [...old.slice(1), early], [...old.slice(1), late]);
+      expect(merged).toEqual([...old.slice(2), early, late]);
+    });
+  });
+
   it('takes a setting from the side that changed it, and from the state saved later when both did', () => {
     const config = mergeConfigs(
       { minStars: 50, maxActivePRs: 10, dormantThresholdDays: 30 },
@@ -76,14 +215,20 @@ describe('mergeStates', () => {
     expect(held.config.dormantThresholdDays).toBe(25);
   });
 
-  it('merges ledger rows by URL and by field, newest first', () => {
-    const base = stateWith({}, { mergedPRs: [merged(1, '01')] });
-    const ours = stateWith({}, { mergedPRs: [merged(3, '03'), { ...merged(1, '01'), openedAt: MID }] });
-    const theirs = stateWith(
-      {},
-      { mergedPRs: [merged(4, '04'), merged(2, '02'), { ...merged(1, '01'), commentsFetchedAt: LATER }] },
-    );
-    const rows = merge(base, ours, theirs).mergedPRs ?? [];
+  it.each([
+    ['mergedPRs', 'mergedAt'],
+    ['closedPRs', 'closedAt'],
+  ] as const)('merges %s by URL and by field, newest first', (ledger, stamp) => {
+    const row = (n: number, extra = {}) => ({
+      url: pr(n),
+      title: `PR ${n}`,
+      [stamp]: `2026-05-0${n}T00:00:00.000Z`,
+      ...extra,
+    });
+    const holding = (...rows: unknown[]) => stateWith({}, { [ledger]: rows });
+    const ours = holding(row(3), row(1, { openedAt: MID }));
+    const theirs = holding(row(4), row(2), row(1, { commentsFetchedAt: LATER }));
+    const rows = merge(holding(row(1)), ours, theirs)[ledger] ?? [];
     expect(rows.map((row) => row.url)).toEqual([pr(4), pr(3), pr(2), pr(1)]);
     expect(rows[3]).toMatchObject({ openedAt: MID, commentsFetchedAt: LATER });
   });
@@ -94,6 +239,32 @@ describe('mergeStates', () => {
     const ours = { ...stateWith(override('needs_addressing', MID)), lastRunAt: '2026-06-09T00:00:00.000Z' };
     const theirs = stateWith(override('waiting_on_maintainer', LATER));
     expect(merge(stateWith(), ours, theirs).config.statusOverrides?.[pr(1)].status).toBe('waiting_on_maintainer');
+  });
+
+  const tracked: TrackedIssue = {
+    id: 1,
+    url: issue(1),
+    repo: 'o/r',
+    number: 1,
+    title: 'Issue 1',
+    status: 'candidate',
+    labels: [],
+    createdAt: MID,
+    updatedAt: MID,
+    vetted: false,
+  };
+
+  const override = { status: 'needs_addressing' as const, lastActivityAt: MID };
+
+  it.each<[string, (at: string) => AgentState]>([
+    ['at', (at) => stateWith({ shelvedPRUrls: [pr(1)], shelvedPRInfo: { 'o/r#1': { at } } })],
+    ['setAt', (setAt) => stateWith({ statusOverrides: { [pr(1)]: { ...override, setAt } } })],
+    ['updatedAt', (at) => stateWith({}, { activeIssues: [{ ...tracked, updatedAt: at }] })],
+    ['reviewedAt', (at) => stateWith({}, { guidelinesReviews: { 'o/r': { reviewedAt: at, sha256: 'x' } } })],
+  ])('goes by `%s`, not by the age of the state around it', (_, holding) => {
+    const lastRunAt = '2026-06-09T00:00:00.000Z';
+    const merged = merge(stateWith(), { ...holding(MID), lastRunAt }, holding(LATER));
+    expect(merged).toEqual({ ...holding(LATER), lastRunAt });
   });
 
   const claim = (session: string, n: number): WorkClaim => ({
@@ -243,6 +414,80 @@ describe('a checkpoint that meets a change of another machine', () => {
     expect(daily.hasUnpushedChanges()).toBe(false);
     // The run's changes are still in the state, so it must not be told that they were swapped out.
     expect(daily.refreshGeneration).toBe(generation);
+  });
+
+  it.each([
+    ['it pushed itself', (server: StateManager) => server.checkpoint()],
+    ['it read in a refresh', (server: StateManager) => server.refreshFromGist({ force: true })],
+  ])('an entry %s and another machine removed since stays removed (#2248)', async (how, sync) => {
+    const server = await start(t.a);
+    const isPush = how.includes('pushed');
+    const first = isPush ? server : await start(t.b);
+    first.dismissIssue(issue(2), MID);
+    if (!isPush) await first.checkpoint();
+    vi.stubEnv('HOME', t.a.home);
+    expect(await sync(server)).toBe(true);
+    expect(server.getState().config.dismissedIssues).toHaveProperty([issue(2)]);
+
+    const other = await start(t.b);
+    other.undismissIssue(issue(2));
+    await other.checkpoint();
+
+    vi.stubEnv('HOME', t.a.home);
+    server.updateConfig({ minStars: 7 });
+    expect(await server.checkpoint()).toBe(true);
+    expect(stored().config.minStars).toBe(7);
+    expect(stored().config.dismissedIssues).toEqual({ [issue(1)]: MID });
+  });
+
+  it.each([
+    ['another machine removed an entry of it', true],
+    ['another machine did so only while the next push ran', false],
+  ])('a push stored without a reply or a check counts as the base when %s (#2247)', async (_, isRemovedFirst) => {
+    const server = await start(t.a);
+    server.dismissIssue(issue(2), MID);
+    t.gists.loseNextReply = {
+      afterwards: () => {
+        t.gists.failure = Object.assign(new Error('Bad Gateway'), { status: 502 });
+        t.gists.failOnly = ['get'];
+      },
+    };
+    expect(await server.checkpoint()).toBe(false);
+    t.gists.failure = null;
+
+    const removeElsewhere = () => {
+      const state = stored();
+      const { [issue(2)]: removed, ...rest } = state.config.dismissedIssues;
+      expect(removed).toBe(MID);
+      t.gists.setState('g1', { ...state, lastRunAt: LATER, config: { ...state.config, dismissedIssues: rest } });
+    };
+    if (isRemovedFirst) removeElsewhere();
+    else t.gists.beforeNextUpdate = removeElsewhere;
+    server.updateConfig({ minStars: 7 });
+    expect(await server.checkpoint()).toBe(true);
+    expect(stored().config).toMatchObject({ minStars: 7 });
+    expect(stored().config.dismissedIssues).toEqual({ [issue(1)]: MID });
+  });
+
+  it('an override set again elsewhere outlives the one this run cleared (#2247)', async () => {
+    const old = stored();
+    const statusOverrides = {
+      [pr(1)]: { setAt: MID, status: 'waiting_on_maintainer' as const, lastActivityAt: MID },
+    };
+    t.gists.setState('g1', { ...old, config: { ...old.config, statusOverrides, shelvedPRUrls: [pr(2)] } });
+    const daily = await start(t.a);
+    const other = await start(t.b);
+    other.setStatusOverride(pr(1), 'waiting_on_maintainer', LATER);
+    other.shelvePR(pr(2));
+    await other.checkpoint();
+
+    vi.stubEnv('HOME', t.a.home);
+    expect(daily.getStatusOverride(pr(1), LATER)).toBeUndefined();
+    daily.unshelvePR(pr(2));
+    expect(await daily.checkpoint()).toBe(true);
+    expect(stored().config.statusOverrides?.[pr(1)].lastActivityAt).toBe(LATER);
+    expect(stored().config.shelvedPRUrls).toEqual([pr(2)]);
+    expect(Object.keys(stored().config.shelvedPRInfo)).toEqual(['o/r#2']);
   });
 
   it('keeps a change made while the Gist is read again', async () => {

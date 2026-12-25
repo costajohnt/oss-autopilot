@@ -236,7 +236,8 @@ describe('runStateSync', () => {
 
     const result = await runStateSync();
 
-    expect(sm.checkpoint).toHaveBeenCalledOnce();
+    // Skipping an unchanged state would report a push without contacting GitHub (#2248).
+    expect(sm.checkpoint).toHaveBeenCalledExactlyOnceWith({ canSkip: false });
     expect(result).toEqual({ pushed: true, gistId: 'abc123' });
   });
 

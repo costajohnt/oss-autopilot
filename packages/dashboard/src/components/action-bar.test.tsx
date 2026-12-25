@@ -70,6 +70,19 @@ describe('ActionBar', () => {
     });
   });
 
+  it('calls onAction with move auto on unshelve button click', async () => {
+    const onAction = vi.fn().mockResolvedValue(undefined);
+    const pr = makePR();
+
+    const { container } = renderActionBar({ pr, onAction, isShelved: true });
+
+    fireEvent.click(container.querySelector('.action-btn--unshelve') as HTMLButtonElement);
+
+    await waitFor(() => {
+      expect(onAction).toHaveBeenCalledWith({ action: 'move', url: pr.url, target: 'auto' });
+    });
+  });
+
   it('calls onAction with move waiting on override button click', async () => {
     const onAction = vi.fn().mockResolvedValue(undefined);
     const pr = makePR({ status: 'needs_addressing' });

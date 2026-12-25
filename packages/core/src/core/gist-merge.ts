@@ -8,19 +8,30 @@
  *   changed it. An old copy on one machine does not bring back what the user
  *   removed on another. A repo score that was only pruned for its age is no
  *   removal: a fresh one stays.
+ * - A shelve or status override is the exception (#2247): one set again since
+ *   `base` stays although the other side removed the older one. Only the user
+ *   sets these and `daily` clears them too, so the newer action wins, even
+ *   over a removal by the user. An unchanged or older one stays removed.
+ *   Dismissals keep the general rule: `daily` removes those as well, but a
+ *   lost one shows an item again, while one brought back hides it.
  * - Changed on both sides: the later change, going by its own time stamp, or
- *   by when the two states were saved.
+ *   by when the two states were saved. Of two policies for a repo the stronger
+ *   one stays, and of two predictions for an issue the first.
  */
 
 import { isDeepStrictEqual } from 'node:util';
+import { shelveKeyOf } from './gist-adoption.js';
+import { isStrongerPolicy } from './repo-rename.js';
 import { calculateScore } from './repo-score-manager.js';
 import { migrateState } from './state-persistence.js';
-import { pruneStateForPersist } from './state-prune.js';
+import { MAX_PICK_SNAPSHOTS, pruneStateForPersist } from './state-prune.js';
 import { AgentStateSchema } from './state-schema.js';
-import type { AgentState, WorkClaim } from './types.js';
+import type { AgentState, PickSnapshot, WorkClaim } from './types.js';
+import { findRefKey } from './urls.js';
 import { heldByOtherSession } from './work-claims.js';
 
 type Fields = Record<string, unknown>;
+type Config = AgentState['config'];
 type Merge = (base: unknown, ours: unknown, theirs: unknown) => unknown;
 
 /** Lists and maps whose entries are merged field by field: a run fills in what it learns. Other entries are one value. */
@@ -69,6 +80,98 @@ function byId(list: unknown[]): Fields {
   return Object.fromEntries(list.map((entry) => [idOf(entry), entry]));
 }
 
+/** Whether the user moved a PR to the shelf or to another status, or both (older releases). */
+interface Move {
+  /** The shelve record; empty for a PR shelved before there was one. */
+  shelf?: Fields;
+  override?: unknown;
+}
+
+/** The moves in `config`, under one key for every form of a PR's URL. */
+function movesOf(config: Config): Map<string, Move> {
+  const moves = new Map<string, Move>();
+  for (const url of config.shelvedPRUrls ?? []) {
+    const key = shelveKeyOf(url);
+    moves.set(key, { shelf: config.shelvedPRInfo?.[key] ?? {} });
+  }
+  for (const [url, override] of Object.entries(config.statusOverrides ?? {})) {
+    const key = shelveKeyOf(url);
+    moves.set(key, { ...moves.get(key), override });
+  }
+  return moves;
+}
+
+/** Merge one shelve or override: gone on one side, it stays only if it was set again since `base`. */
+function mergeSet<T>(pick: Merge, base: T | undefined, ours: T | undefined, theirs: T | undefined): T | undefined {
+  if (base === undefined || (ours !== undefined && theirs !== undefined)) return pick(base, ours, theirs) as T;
+  const left = ours ?? theirs;
+  return (stampOf(left) ?? 0) > (stampOf(base) ?? 0) ? left : undefined;
+}
+
+/** Merge what the user did with one PR. A shelve replaces an override and the other way round, as in `move`. */
+function mergeMove(pick: Merge, base: Move = {}, ours: Move = {}, theirs: Move = {}): Move {
+  const shelf = mergeSet(pick, base.shelf, ours.shelf, theirs.shelf);
+  const override = mergeSet(pick, base.override, ours.override, theirs.override);
+  const [shelvedAt, setAt] = [stampOf(shelf), stampOf(override)];
+  const hadBoth = [ours, theirs].some((side) => side.shelf !== undefined && side.override !== undefined);
+  if (hadBoth || shelvedAt === null || setAt === null) return { shelf, override };
+  return setAt > shelvedAt ? { override } : { shelf };
+}
+
+/** The shelf, its records and the overrides, merged PR by PR so that they agree with each other. */
+function mergeMoves(pick: Merge, base: Config, ours: Config, theirs: Config): Partial<Config> {
+  const [before, here, there] = [base, ours, theirs].map((config) => movesOf(config));
+  const moveOf = (url: string): Move => {
+    const key = shelveKeyOf(url);
+    return mergeMove(pick, before.get(key), here.get(key), there.get(key));
+  };
+  const shelvedPRUrls: string[] = [];
+  const shelvedPRInfo: Fields = {};
+  const seen = new Set<string>();
+  for (const url of [...(theirs.shelvedPRUrls ?? []), ...(ours.shelvedPRUrls ?? [])]) {
+    const key = shelveKeyOf(url);
+    const { shelf } = moveOf(url);
+    if (shelf === undefined || seen.has(key)) continue;
+    seen.add(key);
+    shelvedPRUrls.push(url);
+    if (Object.keys(shelf).length > 0) shelvedPRInfo[key] = shelf;
+  }
+  const shelves = { shelvedPRUrls, shelvedPRInfo } as Partial<Config>;
+  if (ours.statusOverrides === undefined && theirs.statusOverrides === undefined) return shelves;
+  // An override under two forms of one URL is folded into one when the state is parsed.
+  const urls = Object.keys({ ...theirs.statusOverrides, ...ours.statusOverrides });
+  const overrides = urls.map((url) => [url, moveOf(url).override] as const);
+  const statusOverrides = Object.fromEntries(overrides.filter(([, override]) => override !== undefined));
+  return { ...shelves, statusOverrides } as Partial<Config>;
+}
+
+/** Dismissals, each with the head it was recorded with, or without one. */
+function mergeDismissals(pick: Merge, base: Config, ours: Config, theirs: Config): Partial<Config> {
+  const dismissalOf = ({ dismissedIssues, dismissedPRHeads }: Config, url: string) => {
+    const key = findRefKey(dismissedIssues, url);
+    return key === undefined ? undefined : { at: dismissedIssues[key], head: dismissedPRHeads?.[key] };
+  };
+  const merged: Pick<Config, 'dismissedIssues' | 'dismissedPRHeads'> = { dismissedIssues: {}, dismissedPRHeads: {} };
+  for (const url of Object.keys({ ...theirs.dismissedIssues, ...ours.dismissedIssues })) {
+    const [before, here, there] = [base, ours, theirs].map((config) => dismissalOf(config, url));
+    const dismissal = pick(before, here, there) as typeof before;
+    if (dismissal === undefined) continue;
+    merged.dismissedIssues[url] = dismissal.at;
+    if (dismissal.head !== undefined) merged.dismissedPRHeads[url] = dismissal.head;
+  }
+  return merged;
+}
+
+/** Oldest first, as `recordPickSnapshots` leaves them. One without a stamp stays behind the one before it. */
+function sortedPicks(picks: PickSnapshot[]): PickSnapshot[] {
+  let at = '';
+  const stamped = picks.map((pick) => {
+    at = pick.capturedAt ?? at;
+    return { at, pick };
+  });
+  return stamped.sort((a, b) => a.at.localeCompare(b.at)).map(({ pick }) => pick);
+}
+
 /**
  * The merge of a root field.
  *
@@ -97,9 +200,25 @@ function rootMerge(isOursLater: boolean, prunable: ReadonlySet<string>): (key: s
       mergeEntry(ours === undefined || theirs === undefined ? undefined : base, ours, theirs);
   };
 
+  /** Of two reads or reviews of one repo, the stronger. */
+  const mergePolicy: Merge = (base, ours, theirs) => {
+    const isBothChanged = [ours, theirs].every((side) => isFields(side) && !isDeepStrictEqual(side, base));
+    if (!isBothChanged) return pick(base, ours, theirs);
+    return isStrongerPolicy(ours as Fields, theirs as Fields) ? ours : theirs;
+  };
+
+  /** The first prediction for an issue is the one that picked it. */
+  const mergePick: Merge = (base, ours, theirs) => {
+    const [ourAt, theirAt] = [ours, theirs].map((side) => Date.parse(String((side as Fields | undefined)?.capturedAt)));
+    if (ourAt < theirAt) return ours;
+    return theirAt < ourAt ? theirs : pick(base, ours, theirs);
+  };
+
+  const entryMerges: Record<string, Merge> = { repoPolicies: mergePolicy, pickSnapshots: mergePick };
+
   /** Merge a list or a map entry by entry, and anything else as one value. */
   const mergeCollection = (name: string): Merge => {
-    const entryMerge = FIELDWISE.has(name) ? mergeEntry : pick;
+    const entryMerge = FIELDWISE.has(name) ? mergeEntry : (entryMerges[name] ?? pick);
     const mergeOf = (key: string) => (name === 'repoScores' ? mergeScore(key) : entryMerge);
     return (base, ours, theirs) => {
       // Before any list is taken apart: one that only one side changed stays exactly as it is.
@@ -112,8 +231,14 @@ function rootMerge(isOursLater: boolean, prunable: ReadonlySet<string>): (key: s
     };
   };
 
-  const mergeConfig: Merge = (base, ours, theirs) =>
-    mergeFields(base as Fields, ours as Fields, theirs as Fields, mergeCollection);
+  const mergeConfig: Merge = (base, ours, theirs) => {
+    const sides = [base as Config, ours as Config, theirs as Config] as const;
+    return {
+      ...mergeFields(base as Fields, ours as Fields, theirs as Fields, mergeCollection),
+      ...mergeDismissals(pick, ...sides),
+      ...mergeMoves(pick, ...sides),
+    };
+  };
   return (key) => (key === 'config' ? mergeConfig : mergeCollection(key));
 }
 
@@ -146,6 +271,7 @@ export function mergeStates(base: AgentState, ours: AgentState, theirs: AgentSta
   // Newest first: the ledgers' watermark is their first row.
   state.mergedPRs?.sort((a, b) => b.mergedAt.localeCompare(a.mergedAt));
   state.closedPRs?.sort((a, b) => b.closedAt.localeCompare(a.closedAt));
+  state.pickSnapshots = sortedPicks(state.pickSnapshots).slice(-MAX_PICK_SNAPSHOTS);
   // Each side computed its score from its own counts.
   for (const [repo, score] of Object.entries(state.repoScores)) {
     const isMixed = [ours, theirs].every((side) => !isDeepStrictEqual(side.repoScores[repo], score));
