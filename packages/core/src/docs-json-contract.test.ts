@@ -221,6 +221,12 @@ describe('plugin markdown `data.<field>` references match the --json output sche
     expect(checked).toContainEqual(
       expect.objectContaining({ command: 'repo-cap', file: 'agents/pr-responder.md', path: 'data.mergedPRCount' }),
     );
+    // Written with the `data.` prefix so the check below covers them (#2254).
+    for (const field of ['data.template', 'data.templates', 'data.error']) {
+      expect(checked).toContainEqual(
+        expect.objectContaining({ command: 'pr-template', file: 'agents/pr-compliance-checker.md', path: field }),
+      );
+    }
   });
 
   it('every referenced field exists in its command schema', () => {
