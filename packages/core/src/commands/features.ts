@@ -13,16 +13,13 @@
  * formatter.
  */
 
-import type { LinkedPR as ScoutLinkedPR, ProjectHealth } from '@oss-scout/core';
-import { buildCandidateLinkedPR, createAutopilotScout } from './scout-bridge.js';
+import { createAutopilotScout } from './scout-bridge.js';
+import { toSearchCandidate } from './search-candidate.js';
 import { getStateManager } from '../core/index.js';
-import { type FeaturesOutput, type FeaturesCandidate, type SearchCandidate } from '../formatters/json.js';
-import { gradeFromCandidate, reconcileRecommendation } from '../core/issue-grading.js';
-import { warn } from '../core/logger.js';
+import { type FeaturesOutput } from '../formatters/json.js';
+import { storedBans } from '../core/repo-policy.js';
 
 export { type FeaturesOutput, type FeaturesCandidate } from '../formatters/json.js';
-
-const MODULE = 'features';
 
 /**
  * Hard cap on feature-search result count, matching `MAX_SEARCH_RESULTS`
@@ -37,93 +34,6 @@ interface FeaturesOptions {
   anchorThreshold?: number;
   /** Override `featuresSplitRatio` for this call (0-1). */
   splitRatio?: number;
-}
-
-/**
- * Coerce scout's raw `viabilityScore` into a trustworthy 0-100 number.
- * Same defensive boundary check as `runSearch` — kept inline (not
- * imported) so this command remains self-contained per the existing
- * autopilot convention. See #1043.
- */
-function sanitizeViabilityScore(raw: unknown): number {
-  if (typeof raw !== 'number' || !Number.isFinite(raw) || raw < 0 || raw > 100) {
-    warn(MODULE, `Ignoring out-of-contract viabilityScore from scout: ${JSON.stringify(raw)}`);
-    return 0;
-  }
-  return raw;
-}
-
-/**
- * Map one scout `FeatureCandidate` into the autopilot output shape.
- * Mirrors the candidate-mapping branch in `runSearch` and stamps the
- * `horizon` field.
- */
-function toFeaturesCandidate(
-  scoutCandidate: {
-    issue: { repo: string; number: number; title: string; url: string; labels: string[] };
-    recommendation: SearchCandidate['recommendation'];
-    reasonsToApprove: string[];
-    reasonsToSkip: string[];
-    searchPriority: SearchCandidate['searchPriority'];
-    complexityUnlocked?: true;
-    viabilityScore: unknown;
-    horizon: FeaturesCandidate['horizon'];
-    /** Optional — present on real scout candidates, omitted in some test fixtures. */
-    vettingResult?: { linkedPR?: ScoutLinkedPR | null };
-    /** Health scout fetched while vetting; a fixture without one grades from history alone. */
-    projectHealth?: ProjectHealth;
-  },
-  getState: ReturnType<typeof getStateManager>,
-): FeaturesCandidate {
-  const repoScoreRecord = getState.getRepoScore(scoutCandidate.issue.repo);
-  // Grade from the health scout fetched while vetting (#332); see runSearch.
-  const grade = gradeFromCandidate({
-    repo: scoutCandidate.issue.repo,
-    projectHealth: scoutCandidate.projectHealth ?? {
-      repo: scoutCandidate.issue.repo,
-      checkFailed: true,
-      failureReason: 'health not supplied by the caller',
-    },
-    getRepoScore: (repo) => {
-      const score = getState.getRepoScore(repo);
-      return score
-        ? {
-            mergedPRCount: score.mergedPRCount,
-            closedWithoutMergeCount: score.closedWithoutMergeCount,
-            avgResponseDays: score.avgResponseDays ?? null,
-          }
-        : undefined;
-    },
-  });
-  const linkedPR = buildCandidateLinkedPR(scoutCandidate.vettingResult?.linkedPR);
-  return {
-    issue: {
-      repo: scoutCandidate.issue.repo,
-      repoUrl: `https://github.com/${scoutCandidate.issue.repo}`,
-      number: scoutCandidate.issue.number,
-      title: scoutCandidate.issue.title,
-      url: scoutCandidate.issue.url,
-      labels: scoutCandidate.issue.labels,
-    },
-    recommendation: reconcileRecommendation(scoutCandidate.recommendation, grade),
-    reasonsToApprove: scoutCandidate.reasonsToApprove,
-    reasonsToSkip: scoutCandidate.reasonsToSkip,
-    searchPriority: scoutCandidate.searchPriority,
-    ...(scoutCandidate.complexityUnlocked && { complexityUnlocked: true as const }),
-    viabilityScore: sanitizeViabilityScore(scoutCandidate.viabilityScore),
-    grade,
-    repoScore: repoScoreRecord
-      ? {
-          score: repoScoreRecord.score,
-          mergedPRCount: repoScoreRecord.mergedPRCount,
-          closedWithoutMergeCount: repoScoreRecord.closedWithoutMergeCount,
-          isResponsive: repoScoreRecord.signals?.isResponsive ?? false,
-          lastMergedAt: repoScoreRecord.lastMergedAt,
-        }
-      : undefined,
-    ...(linkedPR && { linkedPR }),
-    horizon: scoutCandidate.horizon,
-  };
 }
 
 /**
@@ -163,10 +73,15 @@ export async function runFeatures(options: FeaturesOptions): Promise<FeaturesOut
   const stateManager = getStateManager();
 
   const featuresOutput: FeaturesOutput = {
-    quickWins: result.quickWins.map((c) => toFeaturesCandidate(c, stateManager)),
-    biggerBets: result.biggerBets.map((c) => toFeaturesCandidate(c, stateManager)),
+    quickWins: result.quickWins.map((c) => ({ ...toSearchCandidate(c, stateManager), horizon: c.horizon })),
+    biggerBets: result.biggerBets.map((c) => ({ ...toSearchCandidate(c, stateManager), horizon: c.horizon })),
     anchorRepos: result.anchorRepos,
     message: result.message,
   };
+  // Unreviewed bans stay searchable (#1953); list them as search does (#2255).
+  const policyBannedRepos = storedBans(stateManager.getState());
+  if (policyBannedRepos.length > 0) {
+    featuresOutput.policyBannedRepos = policyBannedRepos;
+  }
   return featuresOutput;
 }
