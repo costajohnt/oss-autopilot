@@ -25,8 +25,8 @@ Prose in the agent body is advisory; the allowlist must be kept narrow.
 
 ## Per-agent allowlists
 
-Every agent additionally grants `AskUserQuestion` — each one runs a mandatory
-user-confirmation gate (see "AskUserQuestion Validation Protocol" in
+Every agent except `learnings-extractor` and `overnight-preparer` grants
+`AskUserQuestion`: each one runs a mandatory user-confirmation gate (see "AskUserQuestion Validation Protocol" in
 `workflows/reference.md`), so the tool is part of the design, not a
 convenience. The frontmatter `tools:` line in each agent file is the source of
 truth; `packages/core/src/agents-contract.test.ts` enforces that every tool an
@@ -40,7 +40,7 @@ agent's body instructs with is actually granted (#1377).
 - `pr-health-checker` — `Bash`, `Read`, `Grep`, `AskUserQuestion`, `mcp__...__track`, `mcp__...__comments`. (Reads config via the CLI `config --json`; the MCP config tool is a get-or-set mutator and is deliberately not granted.)
 - `pr-responder` — `Bash`, `Read`, `Edit`, `Write`, `Glob`, `Grep`, `AskUserQuestion`, `mcp__...__track`, `mcp__...__comments`, `mcp__...__guidelines-get` (keeps `Write` for drafting response files in the tool's draft directory, `~/.oss-autopilot/tmp`, and `Edit` for formatting reverts; it posts only on the user's explicit request, through the CLI `post --body-file ... --expect-sha256 ...` via `Bash`, which refuses a file that differs from the text the user saw).
 - `pre-commit-reviewer` — `Bash`, `Read`, `Glob`, `Grep`, `AskUserQuestion`, `mcp__...__guidelines-get` (local git/diff review).
-- `repo-evaluator` — `Bash`, `Read`, `Glob`, `AskUserQuestion`, `mcp__...__vet`, `mcp__...__repo-vet`, `mcp__...__status`.
+- `repo-evaluator` — `Bash`, `Read`, `Glob`, `AskUserQuestion`, `mcp__...__vet`, `mcp__...__repo-vet`.
 
 `track` here is the v2 read-only snapshot tool — it no longer mutates
 `~/.oss-autopilot/state.json`, which is why it can be granted despite the
@@ -67,7 +67,7 @@ Opus should not burn tokens on `pr-compliance-checker`'s deterministic rubric.
 
 | Agent | Tier | Workload |
 |-------|------|---------|
-| `contribution-strategist` | `haiku` | Aggregates `status --json` into a markdown summary. Bounded scope, no judgment calls. |
+| `contribution-strategist` | `haiku` | Aggregates `strategy --json` into a markdown summary. Bounded scope, no judgment calls. |
 | `issue-scout` | `sonnet` | Judgment on issue viability + anti-AI policy detection; reads scout-bridge output and filters. |
 | `pr-compliance-checker` | `haiku` | Deterministic 6-weight rubric emission against a PR. Structured output, minimal ambiguity. |
 | `learnings-extractor` | `sonnet` | Separates durable maintainer preferences from PR-specific noise in an untrusted comment corpus, and has to recognize instruction-like comments and leave them out. |

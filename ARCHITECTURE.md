@@ -311,7 +311,7 @@ interface AgentState {
   lastRunAt: string;
   lastDigestAt?: string;
   lastStrategyAt?: string;          // Last strategy snapshot embedded in a daily run (#1270)
-  lastDigest?: DailyDigest;         // Cached for dashboard rendering
+  lastDigest?: DailyDigest;         // The last run's result, with its open PRs (see below)
   monthlyMergedCounts?: Record<string, number>;
   monthlyClosedCounts?: Record<string, number>;
   monthlyOpenedCounts?: Record<string, number>;
@@ -355,9 +355,9 @@ Until every machine runs a release with this change, an older client can still o
 
 To correct a wrong local value (for example a path adopted or probed by mistake), run `setup --set issueListPath=<path>` or `setup --set skippedIssuesPath=<path>` on that machine; `=` with no value clears it. An explicit set overrides whatever was adopted. `config` with no arguments shows the two paths in effect on this machine, with their sources under `machinePathSources`. A `local-config.json` that cannot be parsed is renamed to `local-config.json.rejected-<timestamp>` and treated as empty.
 
-### What's NOT Stored (v2 Design)
+### Open PRs Are Fetched Fresh (v2 Design)
 
-PRs are **not** stored in state. On every `daily` run, all open PRs are fetched fresh from GitHub's Search API. This eliminates stale-state bugs — the only source of truth for PR status is GitHub itself.
+There is no tracked-PR list to maintain. Every `daily` run fetches all open PRs from GitHub's Search API and replaces `lastDigest`, which keeps that run's result, open PRs included. With Gist sync the digest is synced too (`caches.json`). The dashboard's first render, the per-repo open-PR caps in discovery, pacing, `strategy` and the `oss://prs` MCP resource read it, so they are as fresh as the last run. The old digest is not a source of PR status, with two exceptions: a PR that a partial fetch could not load is carried over (listed in `carriedPRs`), and a merge-conflict state GitHub leaves unknown keeps its previous value (#1915).
 
 ### File Layout
 
