@@ -232,12 +232,17 @@ Use AskUserQuestion with these options:
 | Option | Description |
 |--------|-------------|
 | "Search for issues to contribute to (Recommended)" | "Find open source issues matching your skills and interests" |
-| "Import existing PRs" | "If you have PRs that didn't show up, reimport from GitHub" |
+| "My PRs are missing" | "You have open PRs that are not shown here: check the username and the filters" |
 | "Just exploring" | "Take a look around — run /oss again anytime" |
 
 **Routing:**
 - **Search for issues** → Invoke `/oss-search` directly (passing session state: `hasIssueList`, `availableCount`, `completedCount`, `issueListPath`). No intermediate hop.
-- **Import existing PRs** → Run the import command: `GITHUB_TOKEN=$(gh auth token 2>/dev/null || echo "$GITHUB_TOKEN") node "${CLAUDE_PLUGIN_ROOT}/packages/core/dist/cli.bundle.cjs" init "$(gh api user --jq '.login')" --json`. If it succeeds, re-run `startup --json` (`OSS_LOG_DIR="$HOME/.oss-autopilot/logs"; mkdir -p -m 700 "$OSS_LOG_DIR"; GITHUB_TOKEN=$(gh auth token 2>/dev/null || echo "$GITHUB_TOKEN") node "${CLAUDE_PLUGIN_ROOT}/packages/core/dist/cli.bundle.cjs" startup --json 2>"$OSS_LOG_DIR/oss-startup-stderr.log"`) and parse the result from the top (same routing as the initial startup call). If it fails, show the error and suggest checking `gh auth status`.
+- **My PRs are missing** → There is nothing to import: every run fetches the user's open PRs fresh from GitHub. Find out why some are left out:
+  1. Read the username in use with `node "${CLAUDE_PLUGIN_ROOT}/packages/core/dist/cli.bundle.cjs" config username --json` (the `value` field) and the signed-in account with `gh api user --jq '.login'`. If they differ (ignoring case), show both and ask which one is right. Only when the user picks the other one, save it with `node "${CLAUDE_PLUGIN_ROOT}/packages/core/dist/cli.bundle.cjs" setup --set username=USERNAME --json`.
+  2. Read `node "${CLAUDE_PLUGIN_ROOT}/packages/core/dist/cli.bundle.cjs" config untrackedOrgs --json`. PRs to repos of those orgs are not tracked. If a missing PR is in one of them, offer to take that org off the list: `node "${CLAUDE_PLUGIN_ROOT}/packages/core/dist/cli.bundle.cjs" setup --set untrackedOrgs="<the remaining orgs, comma-separated>" --json` (an empty value clears the list).
+  3. Say what else is left out by design: PRs the user did not author, PRs to repos the user owns, PRs in private repos (the search covers public ones only), and shelved PRs (`data.daily.digest.shelvedPRs`), which do not count as active. `excludeRepos`, `excludeOrgs` and `minStars` never hide the user's own PRs.
+
+  If a setting changed, re-run `startup --json` (`OSS_LOG_DIR="$HOME/.oss-autopilot/logs"; mkdir -p -m 700 "$OSS_LOG_DIR"; GITHUB_TOKEN=$(gh auth token 2>/dev/null || echo "$GITHUB_TOKEN") node "${CLAUDE_PLUGIN_ROOT}/packages/core/dist/cli.bundle.cjs" startup --json 2>"$OSS_LOG_DIR/oss-startup-stderr.log"`) and parse the result from the top (same routing as the initial startup call). If a command fails, show the error and suggest checking `gh auth status`. If nothing changed, return to the options above.
 - **Just exploring** → Show a brief tip: "Run `/oss` whenever you want to check on your contributions. It works best when you have a few open PRs to track." Then end.
 
 **Skip this step** if `totalActivePRs > 0` — go directly to **Action Menu**.
@@ -319,32 +324,6 @@ When the user selects an action from the menu above, **read the relevant workflo
 **If a workflow file fails to load** (Read tool returns error): Tell the user which file could not be loaded and the error. Suggest reinstalling the plugin (`/plugin install oss-autopilot@oss-autopilot`). Do NOT attempt to reconstruct the workflow from memory.
 
 For CLI command syntax and agent names, read: `${CLAUDE_PLUGIN_ROOT}/workflows/reference.md`
-
-### Handle "View Waiting PRs"
-
-Show when `capacity.hasCapacity === false` (user has critical issues to address first).
-
-Look up waiting PRs by resolving each URL in `data.daily.digest.waitingOnMaintainerPRs` against `data.daily.digest.openPRs`:
-
-```javascript
-const waitingPRs = data.daily.digest.waitingOnMaintainerPRs.map(url =>
-  data.daily.digest.openPRs.find(pr => pr.url === url)
-);
-```
-
-```
-Waiting on Others (no action needed):
-
-- owner/repo#123 - Title here (approved, CI passing)
-  https://github.com/owner/repo/pull/123
-- owner/repo#456 - Title here (waiting for review)
-  https://github.com/owner/repo/pull/456
-...
-
-These PRs are progressing normally. Focus on the {count} issues that need attention.
-```
-
-Then return to **Action Menu** to present action choices again.
 
 ### Handle "Find New Issues"
 

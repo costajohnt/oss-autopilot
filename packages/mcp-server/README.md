@@ -116,7 +116,7 @@ The token persists across restarts. To rotate, delete the file and restart — a
 | Tool | Description | Read-only |
 |------|-------------|-----------|
 | `daily` | Run daily PR monitoring check with prioritized summary | No |
-| `status` | Show current PR tracking status | Yes |
+| `status` | Show PR totals, merge rate and pacing from local state (no list of PRs) | Yes |
 | `search` | Search GitHub for contributable issues; records the issues it showed in state (`seenRecordError` in the result means that record failed and the next search may show the same issues again). `full: true` runs every discovery strategy in one call instead of one per call in rotation (the CLI's `--full`) | No |
 | `features` | Find feature-scoped opportunities in repos with 3+ merged PRs (relationship-anchored) | Yes |
 | `vet` | Analyze an issue for contribution suitability; records the vet-time prediction and issue traits (labels, author association, competing PRs, first PR in the repo) for calibration | No |
@@ -169,7 +169,7 @@ Tool arguments come from a model that also reads text written by strangers, so t
 
 | Resource URI | Description |
 |-------------|-------------|
-| `oss://status` | PR tracking status (cached local state) |
+| `oss://status` | PR totals, merge rate and pacing from local state (no list of PRs) |
 | `oss://config` | Current configuration |
 | `oss://prs` | Active open PRs from last daily digest |
 | `oss://prs/shelved` | Shelved PRs |

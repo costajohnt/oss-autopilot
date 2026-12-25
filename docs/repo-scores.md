@@ -7,7 +7,7 @@ OSS Autopilot quotes **two different 1–10 numbers** for a repository. They sha
 | **Measures** | Your own relationship with the repo: merges, closures, hostility, responsiveness toward *you* | The repo's current public health: activity, PR speed, merge rate, guidelines, stability |
 | **Freshness** | Cached in `~/.oss-autopilot/state.json` (`repoScores`), updated when your PRs merge/close | Computed fresh on every `repo-vet` run |
 | **Source** | [`packages/core/src/core/repo-score-manager.ts`](../packages/core/src/core/repo-score-manager.ts) | [`packages/core/src/core/repo-vet.ts`](../packages/core/src/core/repo-vet.ts) |
-| **Surfaced by** | `search` / `status` / `vet` (`repoScore`), the issue-scout agent | `repo-vet` (`rubricScore`), the repo-evaluator agent |
+| **Surfaced by** | `search` / `features` (`repoScore`), `repo-vet` (`historyScore`), the issue-scout agent | `repo-vet` (`rubricScore`), the repo-evaluator agent |
 
 A repo where you merged four PRs two years ago can carry a history score of 9 while its current health score is 3 (maintainers left, PRs pile up unreviewed). The numbers are **not comparable** — never present one as the other.
 

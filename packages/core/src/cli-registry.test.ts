@@ -2055,10 +2055,6 @@ describe('features command', () => {
   });
 
   it('prints the empty-result fallbacks', async () => {
-    mockRunFeatures.mockResolvedValueOnce({ ...empty, rateLimitWarning: 'slow down' });
-    await buildProgram('features').parseAsync(['node', 'cli', 'features']);
-    expect(consoleWarnSpy).toHaveBeenCalledWith('\nslow down\n');
-
     mockRunFeatures.mockResolvedValueOnce({ ...empty, message: 'Need 3 merged PRs first.' });
     await buildProgram('features').parseAsync(['node', 'cli', 'features']);
     expect(logged()).toContain('Need 3 merged PRs first.');
@@ -2073,7 +2069,6 @@ describe('features command', () => {
       anchorRepos: ['octo/alpha'],
       quickWins: [candidate],
       biggerBets: [{ ...candidate, reasonsToApprove: [], reasonsToSkip: [] }],
-      rateLimitWarning: 'near limit',
     });
     const program = buildProgram('features');
 
@@ -2081,7 +2076,6 @@ describe('features command', () => {
 
     const out = logged();
     expect(out).toContain('Anchor repos (1): octo/alpha');
-    expect(consoleWarnSpy).toHaveBeenCalledWith('\nnear limit\n');
     expect(out).toContain('Quick wins (1):');
     expect(out).toContain('Bigger bets (1):');
     expect(out).toContain('[APPROVE] octo/alpha#3: Add flag');

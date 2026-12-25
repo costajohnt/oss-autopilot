@@ -97,6 +97,5 @@ Breaking changes will only occur in major version bumps with migration guidance.
 
 | Version | Supported          |
 |---------|--------------------|
-| 1.x     | Yes                |
-| 0.60.x  | Security fixes only |
-| < 0.60  | No                 |
+| Latest major of `@oss-autopilot/core` and `@oss-autopilot/mcp` | Yes |
+| Older majors | No |
