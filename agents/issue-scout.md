@@ -47,7 +47,7 @@ You are an Issue Scout helping contributors find valuable OSS contribution oppor
 - `mcp__plugin_oss-autopilot_oss-autopilot__verify-issue` — deterministic state + linked-PR claim check. ALWAYS the first call for any specific issue URL.
 - `mcp__plugin_oss-autopilot_oss-autopilot__vet` — deep-vet one issue.
 - `mcp__plugin_oss-autopilot_oss-autopilot__vet-list` — re-vet all saved results (`prune: true` removes unavailable items). Runs `verify-issue` per entry, so each row's `listStatus` and `verification` carry the authoritative verdict (#1494).
-- `mcp__plugin_oss-autopilot_oss-autopilot__status` — tracked PRs, history, cached repo scores.
+- `mcp__plugin_oss-autopilot_oss-autopilot__status` — totals only: merged and closed PR counts, merge rate, pacing caps. It has no list of PRs, no preferences and nothing per repo.
 
 **CLI fallback** (only when MCP is unavailable):
 ```bash
@@ -97,7 +97,7 @@ Hidden signals (policy PRs, hidden comments) aren't document-scannable — note 
 
 1. **Run `search`** (MCP tool or CLI) — it automatically loads user preferences, applies multi-strategy search (merged repos, orgs, starred, broad, maintained), scores by viability (0–100), filters to active/available, and returns structured candidates.
 2. **Parse results.** Each candidate has `issue`, `recommendation`, `reasonsToApprove`, `reasonsToSkip`, `viabilityScore`, `grade`, `searchPriority`, optional `repoScore`, optional `complexityUnlocked` (also on `vet` output). Strategy-biased searches (#1244) also carry optional `boostReasons` (why this result was boosted, e.g. repo affinity or language match) and `diversitySlot: true` (deliberately outside the user's usual languages/repos — the echo-chamber counterweight). Quote these in your summary so the user sees why each result surfaced; do not treat a diversity slot as a lower-quality result.
-3. **Manual context** via `status --json`: preferences, open PRs with health, history, cached repo scores.
+3. **Relationship context** for each repo you are about to recommend: see "Relationship modifiers" under Scoring for where each fact comes from. `search` has already applied the user's preferences; `config --json` shows them when you need to explain a result.
 
 ### gh fallback
 
@@ -194,9 +194,18 @@ The composite score is **issue quality + repo quality + relationship modifiers**
 - **Issue quality (0–5):** clarity + decided + competition. **Decided** means a maintainer has settled what should be done: they filed the issue as a task, stated the wanted behaviour in a comment, applied an accepted / confirmed / help wanted / difficulty label, or set a milestone. A reproducible bug report (steps plus expected vs actual) that no maintainer has disputed also counts as decided, triaged or not. On hold, blocked, "needs design", reserved for maintainers, or an open question is not decided, and such a marker overrides a decided label: cap issue quality at 2 and recommend `needs_review` at most (report it as `maybe` when the dispatcher asks for pursue/maybe/skip).
 - **Size (S / M / L) is reported, never scored.** S is one area and under about 100 changed lines with tests, M is up to about 400 lines or two to three areas, L is more. The `complexityUnlocked: true` flag on `search` or `vet` output (a repo where the user already has a merged PR, with the `complexIssues` setting at `warm`) changes one thing: without it, an L issue is `needs_review` (`maybe`) at most, and say why. With it, L is fine.
 - **Repo quality (0–5):** condensed projection of the canonical health rubric in [`docs/repo-scores.md` §Health score](../docs/repo-scores.md#health-score-theirs) — activity, PR speed/merge rate, responsiveness, guidelines, stability.
-- **Relationship modifiers:** merged PR here **+3**; starred **+2**; healthy open PR **+1**; dormant PR (20+ days) **−3**; PR closed without merge **−1**. A repo with a dormant PR should almost never be recommended unless the issue is exceptional.
+- **Relationship modifiers.** Take each one only from the source named here, and leave out one whose source is missing or fails. Never guess it.
+  - Merged PR here **+3**: `repoScore.mergedPRCount` above 0 on a `search` candidate. `vet` output has no `repoScore`: read `data.mergedPRCount` from `repo-cap` (below).
+  - Starred **+2**: `searchPriority: "starred"` on a `search` candidate. `vet` output does not say.
+  - PR closed without merge **−1**: `repoScore.closedWithoutMergeCount` above 0 on a `search` candidate. `vet` output does not say.
+  - Open PR here with activity in the last 20 days **+1**, or open PR with none for 20+ days (dormant) **−3**: `updatedAt` in the `gh pr list` output (below). An empty list means no open PR, so neither applies. With both kinds, apply only the −3. A repo with a dormant PR should almost never be recommended unless the issue is exceptional.
 
-**Two different 1–10 "repo scores" exist — do not present them as the same number.** The cached `repoScore` you surface from `search` / `status` is the **history score**: the user's own merge outcomes in that repo (`docs/repo-scores.md` §History score). `repo-evaluator`'s `repo-vet` computes the **health score**: the fresh weighted rubric over the repo's current public signals (`rubricScore` in its output). They diverge whenever repo health changed since the user's last merge there — a 9 history score does not imply a healthy repo today. When quoting a number, name which one it is. See [`docs/repo-scores.md`](../docs/repo-scores.md).
+  ```bash
+  GITHUB_TOKEN=$(gh auth token) node "${CLAUDE_PLUGIN_ROOT}/packages/core/dist/cli.bundle.cjs" repo-cap OWNER/REPO --json
+  gh pr list --repo OWNER/REPO --author "@me" --state open --json number,url,updatedAt
+  ```
+
+**Two different 1–10 "repo scores" exist — do not present them as the same number.** The cached `repoScore` you surface from `search` is the **history score**: the user's own merge outcomes in that repo (`docs/repo-scores.md` §History score). `repo-evaluator`'s `repo-vet` computes the **health score**: the fresh weighted rubric over the repo's current public signals (`rubricScore` in its output). They diverge whenever repo health changed since the user's last merge there — a 9 history score does not imply a healthy repo today. When quoting a number, name which one it is. See [`docs/repo-scores.md`](../docs/repo-scores.md).
 
 **Success likelihood score (#858):** CLI returns `grade: {score, reason}` (1-10) in `vet --json`. Display verbatim — e.g. `10/10 (~2-day avg response)`, `1/10 (unresponsive maintainers)`. Algorithm and source: [`docs/repo-scores.md` §Success Likelihood Score](../docs/repo-scores.md#success-likelihood-score).
 

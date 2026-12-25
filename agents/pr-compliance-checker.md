@@ -109,11 +109,16 @@ Bad: `patch-1` (GitHub default), `main`/`master` as source, random strings.
 
 Wiping the upstream PR template is the most common reason a maintainer flags a contribution as careless. This check runs BEFORE the weighted scoring above. It does not contribute to the percentage but a Critical failure here should be surfaced prominently in the output (and typically downgrades the overall rating regardless of score).
 
-**1.** Fetch the repo's template via the `pr-template` CLI (the call is already listed in the Data Access section above). The response shape is `{ template, source, error? }`.
+**1.** Fetch the repo's template via the `pr-template` CLI (the call is already listed in the Data Access section above). The fields are `data.template`, `data.source`, `data.templates` (every template found, each with its own `template` and `source`) and `data.error`.
 
-**2.** If `template` is `null` or empty, skip this check (✅ Pass / Not Applicable — the repo has no template, so there's nothing to preserve).
+**2.** Decide which template applies:
 
-**3.** If a template exists, compare the PR description against it:
+- `data.template` is set: use it. If `data.error` is set too, say, with the error, that the repo may have others.
+- `data.template` is null and `data.templates` has entries: the repo has one or more templates and none is the default. Pick the one whose `source` matches the change (bug fix, feature, docs), ask the user when none clearly does, and treat its `template` as the template below.
+- `data.templates` is empty and there is no `data.error`: the repo has no template, so there is nothing to preserve. Skip this check (✅ Pass / Not Applicable).
+- The command failed, or `data.error` is set with no template: the repo may have one nobody has seen. Report this check as ⚠️ not checked, with the error. Never report it as a pass.
+
+**3.** With a template, compare the PR description against it:
 
 - **Headings:** every level-1, level-2, and level-3 heading from the template must appear (verbatim) in the PR description. Reordering is OK; renaming or removal is not.
 - **HTML comments:** any `<!-- ... -->` blocks in the template (often used by maintainer bots to look up metadata) must be preserved verbatim in the description.

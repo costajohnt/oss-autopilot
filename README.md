@@ -277,7 +277,7 @@ Each row names the setting as `config` reads and sets it. `excludeRepos` and `ex
 
 - **One core, three front ends.** The plugin calls the CLI with `--json`. The MCP server imports the same functions. The dashboard is served by the CLI. They share one state file.
 - **The logic is code, not prompts.** PR status, CI failure categories (your bug, fork limitation, auth gate, flaky infrastructure), staleness, and repo scores are computed in TypeScript with tests. The model reads structured JSON and does the parts that need language: reading a review thread, drafting a reply, proposing a fix.
-- **Nothing is cached about your PRs.** Each run fetches your open PRs fresh from GitHub's Search API and enriches them with CI status, review decisions, and conflict state. Local state holds your config, your merged and closed history, per-repo scores, and learned guidelines.
+- **Every run fetches your PRs fresh.** Each daily run gets your open PRs from GitHub's Search API and enriches them with CI status, review decisions, and conflict state. The last result is kept in local state (and synced, if you turn sync on) so the dashboard can open at once and the open-PR caps can count. Local state also holds your config, your merged and closed history, per-repo scores, and learned guidelines.
 - **It is careful with the API.** ETag-based HTTP caching, rate-limit backoff, bounded concurrency, and GraphQL batching keep a daily run well inside GitHub's limits.
 - **Text from GitHub is treated as untrusted.** Issue bodies, comments, and review text are fenced and labeled before an agent sees them.
 

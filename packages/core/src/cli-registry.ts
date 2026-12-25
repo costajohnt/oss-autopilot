@@ -630,17 +630,8 @@ export const commands: CLICommandDef[] = [
                 console.log('');
               }
               if (data.quickWins.length === 0 && data.biggerBets.length === 0) {
-                if (data.rateLimitWarning) {
-                  console.warn(`\n${data.rateLimitWarning}\n`);
-                } else if (data.message) {
-                  console.log(data.message);
-                } else {
-                  console.log('No feature opportunities found.');
-                }
+                console.log(data.message ?? 'No feature opportunities found.');
                 return;
-              }
-              if (data.rateLimitWarning) {
-                console.warn(`\n${data.rateLimitWarning}\n`);
               }
               const printBucket = (heading: string, candidates: typeof data.quickWins) => {
                 if (candidates.length === 0) return;

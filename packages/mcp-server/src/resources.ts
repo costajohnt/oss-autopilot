@@ -85,7 +85,7 @@ async function resourceGistInit(): Promise<void> {
  * Registers all OSS Autopilot MCP resources on the given server.
  *
  * Static resources:
- *   - oss://status   — Current PR tracking status (offline mode)
+ *   - oss://status   — Totals from local state: PR counts, merge rate, pacing
  *   - oss://config   — Current configuration
  *   - oss://prs      — Active (open) PRs from last daily digest
  *   - oss://prs/shelved — Shelved PRs from last daily digest
@@ -96,14 +96,14 @@ async function resourceGistInit(): Promise<void> {
  *   - oss://pr/{owner}/{repo}/{number} — Detail for a specific PR
  */
 export function registerResources(server: McpServer): void {
-  // 1. status — Current PR tracking status (offline, no GitHub fetch)
+  // 1. status — Totals from local state (no GitHub fetch)
   server.registerResource(
     'status',
     'oss://status',
     {
-      title: 'PR Tracking Status',
+      title: 'Contribution Totals',
       description:
-        'Current PR tracking status including open PRs, shelved PRs, and dismissed issues. Uses cached local state only (no GitHub fetch).',
+        'Totals from local state: merged and closed PR counts, merge rate, claimed issues, trusted projects, when the last digest was saved, pacing caps, and warnings. No list of PRs and nothing per repo (see oss://prs and oss://prs/shelved for those). No GitHub fetch.',
       mimeType: 'application/json',
     },
     wrapResource(() => runStatus({ offline: true })),

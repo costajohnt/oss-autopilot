@@ -552,12 +552,15 @@ export function registerTools(server: McpServer): void {
   server.registerTool(
     'status',
     {
-      description: 'Show current PR tracking status including open PRs, shelved PRs, and dismissed issues.',
+      description:
+        'Totals from local state: merged and closed PR counts, merge rate, claimed issues, trusted projects, when the last digest was saved, pacing caps, and warnings. No list of PRs and nothing per repo (read the oss://prs resource or run daily for open PRs). Never calls GitHub.',
       inputSchema: z.strictObject({
         offline: z
           .boolean()
           .optional()
-          .describe('If true, show only locally cached state without fetching from GitHub'),
+          .describe(
+            'If true, add offline: true and lastUpdated (when the last digest was saved). Status reads local state either way.',
+          ),
       }),
       annotations: { readOnlyHint: true },
     },
@@ -611,7 +614,7 @@ export function registerTools(server: McpServer): void {
     'features',
     {
       description:
-        'Surface feature-scoped contribution opportunities in repos where you already have 3+ merged PRs. Returns two ranked buckets: "quick wins" (low maintainer-commitment) and "bigger bets" (milestone / roadmap / accepted-RFC labels). Read-only.',
+        'Surface feature-scoped contribution opportunities in repos where you already have 3+ merged PRs. Returns two ranked buckets: "quick wins" (low maintainer-commitment) and "bigger bets" (milestone / roadmap / accepted-RFC labels). Candidates have the same fields as those of search, including the stored contribution policy; stored AI-policy bans are listed in policyBannedRepos. Read-only.',
       inputSchema: z.strictObject({
         maxResults: z
           .number()
