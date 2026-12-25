@@ -2215,5 +2215,17 @@
     "expected": "unknown",
     "label": "unrelated",
     "text": "PR and issue titles must not be AI-generated."
+  },
+  {
+    "from": "review, #2249",
+    "expected": "banned",
+    "label": "ban",
+    "text": "Changes to modules must not be written by AI."
+  },
+  {
+    "from": "review, #2249",
+    "expected": "banned",
+    "label": "ban",
+    "text": "Code for modules must not be written by AI."
   }
 ]
