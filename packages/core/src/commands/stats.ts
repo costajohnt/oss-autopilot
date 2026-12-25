@@ -16,6 +16,7 @@ export async function runStats(): Promise<StatsOutput> {
   const stats = computeContributionStats({
     repoScores: state.repoScores ?? {},
     activePRCount,
+    minStars: state.config.minStars,
   });
 
   return {

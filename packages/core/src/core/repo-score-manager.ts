@@ -8,9 +8,12 @@
  * explanation of the formula and what a given score means.
  */
 
-import { AgentState, RepoScore, RepoScoreUpdate, StoredMergedPR, StoredClosedPR, isBelowMinStars } from './types.js';
+import { AgentState, FetchedPRStatus, RepoScore, RepoScoreUpdate, StoredMergedPR, StoredClosedPR } from './types.js';
 import { debug, warn } from './logger.js';
 import { parseGitHubUrl, isUntrackedOrg } from './urls.js';
+import { isShelvedForDisplay } from './shelving.js';
+import { sumOutcomes } from './stats.js';
+import { effectiveStatus } from './strategy.js';
 
 const MODULE = 'scoring';
 
@@ -44,7 +47,7 @@ const HOSTILITY_PENALTY = 2;
 const SCORE_MIN = 1;
 const SCORE_MAX = 10;
 
-/** Repo scores older than this are considered stale and excluded from low-scoring lists. */
+/** A low score older than this no longer hides its repo from search (#487, #2252). */
 const SCORE_TTL_MS = 30 * 24 * 60 * 60 * 1000; // 30 days
 
 /**
@@ -159,7 +162,7 @@ export function updateRepoScore(state: AgentState, repo: string, updates: RepoSc
   const repoScore = state.repoScores[repo];
 
   // The fields the score is computed from. `lastEvaluatedAt` moves only when
-  // one of them actually changes value: getLowScoringRepos uses it to expire a
+  // one of them actually changes value: isScoreExpired uses it to expire a
   // low score after 30 days (#487), and daily calls this for every known repo
   // on every run (star/language refresh, re-writing the same merged counts).
   // Bumping on every touch meant the expiry could never be reached.
@@ -252,25 +255,32 @@ export function getHighScoringRepos(state: Readonly<AgentState>, minScore?: numb
     .map((rs) => rs.repo);
 }
 
+/** Whether the evidence behind a score is older than {@link SCORE_TTL_MS}. */
+function isScoreExpired(rs: RepoScore): boolean {
+  const age = Date.now() - new Date(rs.lastEvaluatedAt).getTime();
+  if (!Number.isFinite(age)) {
+    warn(MODULE, `Invalid lastEvaluatedAt for repo ${rs.repo}: "${rs.lastEvaluatedAt}", treating as stale`);
+    return true;
+  }
+  return age > SCORE_TTL_MS;
+}
+
 /**
  * Get repositories with a score at or below the given threshold, sorted lowest first.
+ * Expired scores are left out.
  */
 export function getLowScoringRepos(state: Readonly<AgentState>, maxScore?: number): string[] {
   const threshold = maxScore ?? state.config.minRepoScoreThreshold;
-  const now = Date.now();
   return Object.values(state.repoScores)
-    .filter((rs) => {
-      if (rs.score > threshold) return false;
-      // Stale scores (>30 days) should not permanently block repos (#487)
-      const age = now - new Date(rs.lastEvaluatedAt).getTime();
-      if (!Number.isFinite(age)) {
-        warn(MODULE, `Invalid lastEvaluatedAt for repo ${rs.repo}: "${rs.lastEvaluatedAt}", treating as stale`);
-        return false;
-      }
-      return age <= SCORE_TTL_MS;
-    })
+    .filter((rs) => rs.score <= threshold && !isScoreExpired(rs))
     .sort((a, b) => a.score - b.score)
     .map((rs) => rs.repo);
+}
+
+/** The repositories whose score is low but expired, so it must not hide them from search (#2252). */
+export function getExpiredLowScoringRepos(state: Readonly<AgentState>): Set<string> {
+  const low = Object.entries(state.repoScores).filter(([, rs]) => rs.score <= state.config.minRepoScoreThreshold);
+  return new Set(low.filter(([, rs]) => isScoreExpired(rs)).map(([repo]) => repo));
 }
 
 /**
@@ -281,15 +291,23 @@ export interface Stats {
   mergedPRs: number;
   /** Total PRs closed without merge across scored repositories (above minStars threshold). */
   closedPRs: number;
-  /** Number of active issues. Always 0 in v2 (sourced from fresh fetch instead). */
+  /**
+   * Always 0. No list of active issues is kept: a claim stays stored after its PR merges.
+   *
+   * @deprecated Since #2253; will be removed in the next major version.
+   */
   activeIssues: number;
-  /** Number of trusted projects. */
+  /**
+   * Number of repositories a daily run has seen a merged PR in.
+   *
+   * @deprecated Since #2256; will be removed in the next major version.
+   */
   trustedProjects: number;
   /** Merge success rate as a percentage string (e.g. "75.0%"). */
   mergeRate: string;
   /** Number of scored repositories (above minStars threshold). */
   totalTracked: number;
-  /** Number of PRs needing a response. Always 0 in v2 (sourced from fresh fetch instead). */
+  /** PRs the last digest left waiting for the user's reply (`[Needs Response]` in `daily`); 0 before the first one. */
   needsResponse: number;
 }
 
@@ -529,30 +547,35 @@ export function findRepoTransfers(
 }
 
 /**
+ * Count the PRs that need a response, as `daily` labels them, from the stored
+ * digest. It keeps raw statuses, so the overrides and shelves in effect now
+ * are applied here. A PR whose status a newer release added counts too,
+ * unless it has another reason; `daily` does not list those.
+ */
+function countNeedsResponse(state: Readonly<AgentState>): number {
+  const openPRs = state.lastDigest?.openPRs ?? [];
+  return openPRs.filter((pr) => {
+    const status = effectiveStatus(pr, state) as FetchedPRStatus;
+    // Same reason applyStatusOverrides gives a PR the user moved to attention.
+    const current = status === pr.status ? pr : { ...pr, status, actionReason: 'needs_response' as const };
+    if (status === 'waiting_on_maintainer' || isShelvedForDisplay(current, state.config)) return false;
+    return (current.actionReason ?? 'needs_response') === 'needs_response';
+  }).length;
+}
+
+/**
  * Compute aggregate statistics from the current state.
  */
 export function getStats(state: Readonly<AgentState>): Stats {
-  let totalMerged = 0;
-  let totalClosed = 0;
-  let totalTracked = 0;
-
-  for (const score of Object.values(state.repoScores)) {
-    if (isBelowMinStars(score.stargazersCount, state.config.minStars ?? 50)) continue;
-    totalTracked++;
-    totalMerged += score.mergedPRCount;
-    totalClosed += score.closedWithoutMergeCount;
-  }
-
-  const completed = totalMerged + totalClosed;
-  const mergeRate = completed > 0 ? (totalMerged / completed) * 100 : 0;
+  const { counted, totalMerged, totalClosed, mergeRate } = sumOutcomes(state.repoScores, state.config.minStars ?? 50);
 
   return {
     mergedPRs: totalMerged,
     closedPRs: totalClosed,
     activeIssues: 0,
     trustedProjects: state.config.trustedProjects.length,
-    mergeRate: mergeRate.toFixed(1) + '%',
-    totalTracked,
-    needsResponse: 0,
+    mergeRate: (mergeRate * 100).toFixed(1) + '%',
+    totalTracked: counted.length,
+    needsResponse: countNeedsResponse(state),
   };
 }

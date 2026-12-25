@@ -29,8 +29,6 @@ export const BRANCH_NAME_PATTERN = /^[\w.][\w./-]*$/;
 
 /** Maximum allowed URL length */
 const MAX_URL_LENGTH = 2048;
-/** Maximum allowed PR/issue number */
-const MAX_PR_NUMBER = 999_999;
 /** Maximum allowed message string length (comment, title) */
 const MAX_MESSAGE_LENGTH = 1000;
 /** GitHub's maximum allowed PR body length */
@@ -72,17 +70,6 @@ export function validateCommitSha(sha: string): string {
     throw new ValidationError(`Invalid commit SHA: ${sha}. Expected the full 40-character hex SHA`);
   }
   return sha.toLowerCase();
-}
-
-/**
- * Validate that a PR/issue number is a positive integer within bounds.
- * Returns the number if valid, throws if invalid.
- */
-export function validatePRNumber(num: number): number {
-  if (!Number.isInteger(num) || num < 1 || num > MAX_PR_NUMBER) {
-    throw new ValidationError(`PR number must be a positive integer up to ${MAX_PR_NUMBER}`);
-  }
-  return num;
 }
 
 /**

@@ -2284,19 +2284,29 @@ export class StateManager {
     if (repoScoring.restoreUnchangedEvaluations(this.state, snapshot) > 0) this.autoSave();
   }
 
-  /** Returns repository names that have at least one merged PR. */
+  /**
+   * Returns repository names that have at least one merged PR. Read `getState().repoScores` instead.
+   *
+   * @deprecated Since #2256; will be removed in the next major version.
+   */
   getReposWithMergedPRs(): string[] {
     return repoScoring.getReposWithMergedPRs(this.state);
   }
 
-  /** Returns repository names with open PRs but no merged PRs yet. */
+  /**
+   * Returns repository names with open PRs but no merged PRs yet. Read `getState().repoScores` instead.
+   *
+   * @deprecated Since #2256; will be removed in the next major version.
+   */
   getReposWithOpenPRs(): string[] {
     return repoScoring.getReposWithOpenPRs(this.state);
   }
 
   /**
-   * Returns repos above the score threshold.
+   * Returns repos above the score threshold. Read `getState().repoScores` instead.
    * @param minScore - Minimum score (default: config.minRepoScoreThreshold)
+   *
+   * @deprecated Since #2256; will be removed in the next major version.
    */
   getHighScoringRepos(minScore?: number): string[] {
     return repoScoring.getHighScoringRepos(this.state, minScore);

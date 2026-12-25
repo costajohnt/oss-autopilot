@@ -17,7 +17,10 @@ import {
   restoreUnchangedEvaluations,
 } from './repo-score-manager.js';
 import { renameRepo } from './repo-rename.js';
-import { makeAgentState, makeRepoScore } from './test-utils.js';
+import { issueRefKey } from './urls.js';
+import { computeContributionStats } from './stats.js';
+import type { FetchedPR } from './types.js';
+import { makeAgentState, makeDailyDigest, makeFetchedPR, makeRepoScore } from './test-utils.js';
 
 const MS_PER_DAY = 24 * 60 * 60 * 1000;
 
@@ -604,15 +607,67 @@ describe('getStats', () => {
     expect(stats.totalTracked).toBe(1);
   });
 
-  it('always returns 0 for activeIssues and needsResponse (v2)', () => {
+  it('returns 0 for needsResponse without a digest', () => {
+    expect(getStats(makeAgentState()).needsResponse).toBe(0);
+  });
+
+  it('counts the PRs of the last digest that need a response (#2253)', () => {
+    const pr = (number: number, overrides: Partial<FetchedPR>) =>
+      makeFetchedPR({ number, url: `https://github.com/o/r/pull/${number}`, status: 'needs_addressing', ...overrides });
+    const moved = pr(6, { status: 'waiting_on_maintainer', actionReason: undefined });
+    const answered = pr(7, { actionReason: 'needs_response' });
+    const shelved = pr(5, { actionReason: 'needs_response', lastMaintainerActivityAt: '2026-01-01T00:00:00Z' });
+    const override = (status: string) => ({ status, setAt: '2099-01-01', lastActivityAt: '2099-01-01' });
     const state = makeAgentState({
+      config: {
+        shelvedPRUrls: [shelved.url],
+        shelvedPRInfo: {
+          [issueRefKey(shelved.url) ?? '']: { at: '2026-02-01T00:00:00Z', reasons: ['needs_response'] },
+        },
+        statusOverrides: {
+          [moved.url]: override('needs_addressing'),
+          [answered.url]: override('waiting_on_maintainer'),
+        },
+      },
+      lastDigest: makeDailyDigest({
+        openPRs: [
+          pr(1, { actionReason: 'needs_response' }),
+          pr(2, { actionReason: 'failing_ci' }),
+          pr(3, { status: 'waiting_on_maintainer', actionReason: undefined }),
+          pr(4, { status: 'from-a-newer-release' as FetchedPR['status'], actionReason: undefined }),
+          shelved,
+          moved,
+          answered,
+          pr(8, { actionReason: 'needs_response' }),
+        ],
+        // Shelved at the last run, unshelved since: the current config decides.
+        shelvedPRs: [{ ...pr(8, {}), status: 'needs_addressing' }],
+      }),
+    });
+
+    // 1, the unknown status (4), the PR the user moved to attention (6) and the unshelved one (8).
+    expect(getStats(state).needsResponse).toBe(4);
+  });
+
+  it('reports the same totals as the stats command (#2253)', () => {
+    const state = makeAgentState({
+      config: { minStars: 50 },
       repoScores: {
-        'a/repo': makeRepoScore({ repo: 'a/repo', mergedPRCount: 10, stargazersCount: 100 }),
+        'a/popular': makeRepoScore({
+          repo: 'a/popular',
+          mergedPRCount: 3,
+          closedWithoutMergeCount: 1,
+          stargazersCount: 50,
+        }),
+        'b/small': makeRepoScore({ repo: 'b/small', closedWithoutMergeCount: 4, stargazersCount: 49 }),
+        'c/unknown': makeRepoScore({ repo: 'c/unknown', mergedPRCount: 9 }),
       },
     });
-    const stats = getStats(state);
-    expect(stats.activeIssues).toBe(0);
-    expect(stats.needsResponse).toBe(0);
+    const stats = computeContributionStats({ repoScores: state.repoScores, activePRCount: 0, minStars: 50 });
+
+    expect(getStats(state)).toMatchObject({ mergedPRs: 3, closedPRs: 1, mergeRate: '75.0%' });
+    expect(stats).toMatchObject({ totalMerged: 3, totalClosed: 1, mergeRate: 0.75, reposContributed: 1 });
+    expect(stats.topRepos).toEqual([{ repo: 'a/popular', mergedCount: 3 }]);
   });
 });
 

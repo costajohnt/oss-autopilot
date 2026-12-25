@@ -331,7 +331,8 @@ export const commands: CLICommandDef[] = [
               console.log(`Merged PRs: ${data.stats.mergedPRs}`);
               console.log(`Closed PRs: ${data.stats.closedPRs}`);
               console.log(`Merge Rate: ${data.stats.mergeRate}`);
-              console.log(`Needs Response: ${data.stats.needsResponse}`);
+              // Counted from the last digest, so it says nothing before the first one.
+              if (data.lastRunAt) console.log(`Needs Response: ${data.stats.needsResponse}`);
               const pacing = pacingLines(data.pacing ?? null);
               for (const line of pacing) console.log(`Pacing: ${line}`);
               if (data.offline) {

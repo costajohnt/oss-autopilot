@@ -24,18 +24,24 @@ describe('runStats', () => {
             repo: 'owner/repo-a',
             mergedPRCount: 5,
             closedWithoutMergeCount: 1,
+            stargazersCount: 100,
           },
           'owner/repo-b': {
             repo: 'owner/repo-b',
             mergedPRCount: 3,
             closedWithoutMergeCount: 0,
+            stargazersCount: 100,
           },
+          // Below minStars, and unknown: neither counts, as in `status` (#2253).
+          'owner/small': { repo: 'owner/small', mergedPRCount: 7, closedWithoutMergeCount: 2, stargazersCount: 10 },
+          'owner/unknown': { repo: 'owner/unknown', mergedPRCount: 4, closedWithoutMergeCount: 0 },
         },
         lastDigest: {
           summary: { totalActivePRs: 2 },
         },
         config: {
           githubUsername: 'testuser',
+          minStars: 50,
         },
       }),
     } as any);

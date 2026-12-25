@@ -212,7 +212,7 @@ Issue discovery, vetting, and scoring are handled by the `@oss-scout/core` packa
 Shared `Octokit` instance with `@octokit/plugin-throttling`:
 - Automatic retry on rate limits (up to 2 retries)
 - Token cached per session (singleton pattern)
-- `checkRateLimit()` for pre-flight quota checks
+- `getOctokit(token).rateLimit.get()` for quota checks (`doctor` uses it)
 
 ### HTTP Cache (`http-cache.ts`)
 

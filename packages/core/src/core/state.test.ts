@@ -226,9 +226,7 @@ describe('StateManager', () => {
       expect(stats.mergeRate).toBe('0.0%');
     });
 
-    it('should return 0 for needsResponse in v2 (PRs fetched fresh from GitHub)', () => {
-      // In v2, PRs are not tracked locally - they're fetched fresh
-      // needsResponse is always 0 in getStats()
+    it('should return 0 for needsResponse before the first digest', () => {
       const stats = stateManager.getStats();
       expect(stats.needsResponse).toBe(0);
     });

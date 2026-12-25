@@ -366,6 +366,7 @@ export const AgentConfigSchema = z
      */
     boostIssueTypes: z.array(z.string()).default([]),
 
+    /** Deprecated since #2256: only its length is read, for `stats.trustedProjects`. Remove both in the next major. */
     trustedProjects: z.array(z.string()).default([]),
 
     githubUsername: z.string().default(''),

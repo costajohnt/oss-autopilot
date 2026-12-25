@@ -9,8 +9,6 @@ import {
   PRMonitor,
   IssueConversationMonitor,
   getOctokit,
-  CRITICAL_STATUSES,
-  shouldAutoUnshelve,
   applyStatusOverrides,
   collectEngagedIssues,
   toShelvedPRRef,
@@ -26,6 +24,7 @@ import {
   MERGED_LEDGER_TRUNCATED_MESSAGE,
   type PRsSinceResult,
 } from '../core/github-stats.js';
+import { isShelvedForDisplay, type ShelvePartitionPR } from '../core/shelving.js';
 import { parseGitHubUrl, issueRefKey, isUntrackedOrg } from '../core/urls.js';
 import {
   isBelowMinStars,
@@ -154,42 +153,7 @@ export function buildDashboardStats(
   };
 }
 
-/**
- * A PR is shelved for display when the user explicitly shelved it, or the
- * dormant-auto-shelve rule applies (dormant + not needing attention). Mirrors
- * the partition built in fetchDashboardData (see the `freshShelved` filter).
- *
- * #1352: an explicitly shelved PR the daily check would auto-unshelve
- * (`shouldAutoUnshelve`: it needs addressing and a maintainer acted after the
- * shelve or the action reason is new, #1922) is NOT shelved for display, so the dashboard agrees
- * immediately rather than diverging from the CLI's headline count until the
- * next daily run.
- */
-export function isShelvedForDisplay(pr: ShelvePartitionPR, config: ShelveConfig): boolean {
-  const key = issueRefKey(pr.url);
-  const isExplicit = (config.shelvedPRUrls || []).some((url) => (key ? issueRefKey(url) === key : url === pr.url));
-  if (isExplicit) return !shouldAutoUnshelve(pr as FetchedPR, config.shelvedPRInfo);
-  return isDormantShelved(pr);
-}
-
-/** The dormant-auto-shelve rule on its own: shelved with or without a manual shelve. */
-export function isDormantShelved(pr: ShelvePartitionPR): boolean {
-  return pr.stalenessTier === 'dormant' && !CRITICAL_STATUSES.has(pr.status as FetchedPR['status']);
-}
-
-type ShelvePartitionPR = Pick<FetchedPR, 'url'> &
-  Partial<
-    Pick<
-      FetchedPR,
-      | 'stalenessTier'
-      | 'status'
-      | 'actionReason'
-      | 'actionReasons'
-      | 'lastMaintainerActivityAt'
-      | 'lastMaintainerComment'
-    >
-  >;
-type ShelveConfig = Pick<AgentState['config'], 'shelvedPRUrls' | 'shelvedPRInfo'>;
+export { isDormantShelved, isShelvedForDisplay } from '../core/shelving.js';
 
 /**
  * Re-derive `digest.shelvedPRs` and `summary.totalActivePRs` from the CURRENT
