@@ -554,6 +554,11 @@ export const DIFF_TOOLS: readonly DiffTool[] = DiffToolSchema.options;
 /** Priority tier for issue search results. Ordered: merged_pr > preferred_org > starred > normal. */
 export type SearchPriority = 'merged_pr' | 'preferred_org' | 'starred' | 'normal';
 
+/**
+ * Use the `IssueCandidate` type of `@oss-scout/core` instead.
+ *
+ * @deprecated Since #2256; will be removed in the next major version.
+ */
 export interface IssueCandidate {
   issue: TrackedIssue;
   vettingResult: IssueVettingResult;

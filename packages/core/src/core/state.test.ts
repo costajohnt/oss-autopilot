@@ -3,7 +3,8 @@
  */
 
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
-import { StateManager, getStateManager, resetStateManager, maybeCheckpoint, MAX_PICK_SNAPSHOTS } from './state.js';
+import { StateManager, getStateManager, resetStateManager, maybeCheckpoint } from './state.js';
+import { MAX_PICK_SNAPSHOTS } from './state-prune.js';
 import { GistConcurrencyError, GistFileSizeError } from './errors.js';
 import * as fs from 'node:fs';
 import * as path from 'node:path';
@@ -226,9 +227,7 @@ describe('StateManager', () => {
       expect(stats.mergeRate).toBe('0.0%');
     });
 
-    it('should return 0 for needsResponse in v2 (PRs fetched fresh from GitHub)', () => {
-      // In v2, PRs are not tracked locally - they're fetched fresh
-      // needsResponse is always 0 in getStats()
+    it('should return 0 for needsResponse before the first digest', () => {
       const stats = stateManager.getStats();
       expect(stats.needsResponse).toBe(0);
     });

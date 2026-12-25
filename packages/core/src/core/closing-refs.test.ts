@@ -206,14 +206,15 @@ describe('stripNonProse (#2048)', () => {
   });
 
   it.each([
-    ['unclosed comment openers', '<!-- x '.repeat(9000)],
-    ['unclosed fences', '``` x '.repeat(10_000)],
-    ['fence lines with no closer', '```a\n'.repeat(13_000)],
-    ['mid-line comments broken before their close', `${'x <!-- '.repeat(9000)}\n\n-->`],
-    ['backtick runs with no closer', '`` x ` '.repeat(9000)],
+    ['unclosed comment openers', '<!-- x '.repeat(45_000)],
+    ['unclosed fences', '``` x '.repeat(100_000)],
+    ['fence lines with no closer', '```a\n'.repeat(65_000)],
+    ['mid-line comments broken before their close', `${'x <!-- '.repeat(45_000)}\n\n-->`],
+    ['backtick runs with no closer', '`` x ` '.repeat(90_000)],
   ])('stays linear on %s', (_name, text) => {
     const start = performance.now();
     stripNonProse(text);
-    expect(performance.now() - start).toBeLessThan(200);
+    // About 10 ms when linear, seconds when quadratic (#2248).
+    expect(performance.now() - start).toBeLessThan(1000);
   });
 });

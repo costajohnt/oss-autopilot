@@ -50,20 +50,20 @@ function mergeDismissals(config: AgentState['config'], local: AgentState['config
   return added;
 }
 
-/** The same PR under any form of its URL. */
-function keyOf(url: string): string {
+/** The key of a PR in `shelvedPRInfo`, the same for any form of its URL. */
+export function shelveKeyOf(url: string): string {
   return issueRefKey(url) ?? url;
 }
 
 /** Shelved PRs the Gist lacks; returns their URLs. */
 function mergeShelves(config: AgentState['config'], local: AgentState['config']): string[] {
-  const shelved = new Set((config.shelvedPRUrls ?? []).map((url) => keyOf(url)));
-  const missing = (local.shelvedPRUrls ?? []).filter((url) => !shelved.has(keyOf(url)));
+  const shelved = new Set((config.shelvedPRUrls ?? []).map((url) => shelveKeyOf(url)));
+  const missing = (local.shelvedPRUrls ?? []).filter((url) => !shelved.has(shelveKeyOf(url)));
   if (missing.length === 0) return [];
   config.shelvedPRUrls = [...(config.shelvedPRUrls ?? []), ...missing];
   for (const url of missing) {
-    const info = local.shelvedPRInfo?.[keyOf(url)];
-    if (info) config.shelvedPRInfo = { ...config.shelvedPRInfo, [keyOf(url)]: info };
+    const info = local.shelvedPRInfo?.[shelveKeyOf(url)];
+    if (info) config.shelvedPRInfo = { ...config.shelvedPRInfo, [shelveKeyOf(url)]: info };
   }
   return missing;
 }

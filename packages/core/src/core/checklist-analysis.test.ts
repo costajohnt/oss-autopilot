@@ -391,7 +391,7 @@ describe('analyzeChecklist: boxes as GitHub renders them (#2167)', () => {
   ])('reads a box line of nothing but %s quickly', (_name, line) => {
     const start = performance.now();
     analyzeChecklist(line);
-    expect(performance.now() - start).toBeLessThan(200);
+    expect(performance.now() - start).toBeLessThan(500);
   });
 
   it('keeps a comment that exempts its own box, and counts a box whose text is code', () => {

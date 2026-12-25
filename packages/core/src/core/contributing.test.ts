@@ -3,7 +3,7 @@
  */
 
 import { describe, it, expect } from 'vitest';
-import { extractRequirements, dedupeByCategory } from './contributing.js';
+import { extractRequirements } from './contributing.js';
 
 describe('extractRequirements — categories', () => {
   it('detects a tests requirement from "add unit tests"', () => {
@@ -92,18 +92,5 @@ Keep PRs focused on one logical change.
     expect(new Set(cats)).toEqual(
       new Set(['tests', 'documentation', 'changelog', 'commit_format', 'cla_dco', 'branch_target', 'scope']),
     );
-  });
-});
-
-describe('dedupeByCategory', () => {
-  it('keeps the first entry per category', () => {
-    const reqs = [
-      { category: 'tests' as const, description: 'A', evidence: 'first' },
-      { category: 'tests' as const, description: 'B', evidence: 'second' },
-      { category: 'documentation' as const, description: 'C', evidence: 'third' },
-    ];
-    const r = dedupeByCategory(reqs);
-    expect(r).toHaveLength(2);
-    expect(r[0].evidence).toBe('first');
   });
 });

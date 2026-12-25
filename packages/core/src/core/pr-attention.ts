@@ -10,7 +10,7 @@
  *
  * Buckets (mutually exclusive, first match wins):
  * - `needs_attention` — the contributor has a concrete code-related next
- *   step today (`status === 'needs_addressing'`: response, changes, CI fix,
+ *   step today (any status but `waiting_on_maintainer`: response, changes, CI fix,
  *   conflict, checklist). This is the headline count on BOTH surfaces.
  * - `stuck_ci` — waiting PRs whose CI has been `pending` long past any
  *   normal run time. A "ping / investigate" workflow, not a coding one.
@@ -48,7 +48,8 @@ export type AttentionInput = Pick<FetchedPR, 'status' | 'ciStatus' | 'reviewDeci
  * diverge on what a count means.
  */
 export function classifyAttentionBucket(pr: AttentionInput): AttentionBucket {
-  if (pr.status === 'needs_addressing') return 'needs_attention';
+  // Not `=== 'needs_addressing'`: a stored digest can hold a status a newer release added (#2005).
+  if (pr.status !== 'waiting_on_maintainer') return 'needs_attention';
 
   // From here on the PR is waiting_on_maintainer — subdivide the wait.
   if (pr.ciStatus === 'pending' && pr.daysSinceActivity >= STUCK_CI_THRESHOLD_DAYS) {

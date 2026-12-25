@@ -26,7 +26,7 @@ import { activeWorkClaims, finishWorkClaim, workClaimKey } from './work-claims.j
 import { PACING_WINDOW_MS, isoAt } from './pacing.js';
 import { CACHES_FILE_NAME, withCaches, withNewestCaches } from './gist-caches.js';
 import { mergeStates, parseGistState } from './gist-merge.js';
-import { serializeState } from './state-prune.js';
+import { MAX_PICK_SNAPSHOTS, serializeState } from './state-prune.js';
 import {
   loadState,
   saveState,
@@ -158,9 +158,6 @@ function upgradeLedgerFields(existing: LedgerFields, incoming: LedgerFields): bo
   }
   return changed;
 }
-
-/** Cap on `state.pickSnapshots` (#1824): ~180 bytes each, so ~55 KB at the cap. */
-export const MAX_PICK_SNAPSHOTS = 300;
 
 /**
  * Push state to the backing Gist when Gist mode is active. Best-effort:
@@ -440,6 +437,10 @@ export class StateManager {
     }
     manager.gistStore = gistStore;
     manager.syncedState = gistStore.syncedState();
+    // Without this the next merge takes what that write added for new here, and undoes its removal elsewhere.
+    gistStore.onConfirmed = ({ content, replaced }) => {
+      if (manager.syncedState === replaced) manager.syncedState = content;
+    };
     // Without an ID the store cannot push: degraded, or the Gist was deleted during the merge.
     manager.gistDegraded = gistStore.getGistId() === null;
     manager.inMemoryOnly = false; // re-enable persistence
@@ -2284,19 +2285,29 @@ export class StateManager {
     if (repoScoring.restoreUnchangedEvaluations(this.state, snapshot) > 0) this.autoSave();
   }
 
-  /** Returns repository names that have at least one merged PR. */
+  /**
+   * Returns repository names that have at least one merged PR. Read `getState().repoScores` instead.
+   *
+   * @deprecated Since #2256; will be removed in the next major version.
+   */
   getReposWithMergedPRs(): string[] {
     return repoScoring.getReposWithMergedPRs(this.state);
   }
 
-  /** Returns repository names with open PRs but no merged PRs yet. */
+  /**
+   * Returns repository names with open PRs but no merged PRs yet. Read `getState().repoScores` instead.
+   *
+   * @deprecated Since #2256; will be removed in the next major version.
+   */
   getReposWithOpenPRs(): string[] {
     return repoScoring.getReposWithOpenPRs(this.state);
   }
 
   /**
-   * Returns repos above the score threshold.
+   * Returns repos above the score threshold. Read `getState().repoScores` instead.
    * @param minScore - Minimum score (default: config.minRepoScoreThreshold)
+   *
+   * @deprecated Since #2256; will be removed in the next major version.
    */
   getHighScoringRepos(minScore?: number): string[] {
     return repoScoring.getHighScoringRepos(this.state, minScore);

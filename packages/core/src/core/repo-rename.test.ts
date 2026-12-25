@@ -237,6 +237,15 @@ describe('renameRepo when both names have an entry', () => {
     expect(effectivePolicy(state, NEW)?.aiPolicy).toBe(kept);
   });
 
+  it.each([
+    ['old', null, policy()],
+    ['new', policy(), null],
+  ])('keeps the readable policy when the one under the %s name is null', (_, old, current) => {
+    const state = blank({ repoPolicies: { 'acme/widget': old, 'neworg/gadget': current } });
+    renameRepo(state, OLD, NEW);
+    expect(effectivePolicy(state, NEW)?.aiPolicy).toBe('banned');
+  });
+
   it('lists each item once, with the first prediction and the later claim stamp, and shows both work claims', () => {
     const state = blank({
       pickSnapshots: [pick(`${OLD_URL}/issues/5`, 8), pick(`${NEW_URL}/issues/5`, 3)],

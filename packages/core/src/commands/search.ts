@@ -6,22 +6,21 @@
 import * as fs from 'node:fs';
 import {
   adaptScoutLinkedPR,
-  buildCandidateLinkedPR,
   createAutopilotScout,
   SEARCH_DIVERSITY_RATIO,
   type ScoutBridgeDiagnostics,
 } from './scout-bridge.js';
+import { toSearchCandidate } from './search-candidate.js';
 import { SearchStrategySchema, type SearchStrategy } from '@oss-scout/core';
 import { classifyLinkedPR, getStateManager, maybeCheckpoint } from '../core/index.js';
 import { ValidationError, errorMessage } from '../core/errors.js';
 import { isSaveFailure } from '../core/state-persistence.js';
 import { type SearchOutput } from '../formatters/json.js';
-import { gradeFromCandidate, reconcileRecommendation } from '../core/issue-grading.js';
 import { computeStrategy } from '../core/strategy.js';
 import { refreshStarredReposIfStale } from '../core/starred-repos.js';
 import { debug, warn } from '../core/logger.js';
 import { reposAtCap as findReposAtCap } from '../core/repo-cap.js';
-import { policyField, storedBans, storedPolicy } from '../core/repo-policy.js';
+import { storedBans } from '../core/repo-policy.js';
 import { SCOUT_ROTATION_TTL_DAYS, SEARCH_SEEN_RETENTION_DAYS } from '../core/state-prune.js';
 
 export { type SearchOutput } from '../formatters/json.js';
@@ -138,38 +137,6 @@ export function parseSearchStrategies(raw: string | undefined): SearchStrategy[]
 }
 
 /**
- * Search GitHub for contributable issues using multi-phase discovery.
- *
- * @param options - Search configuration
- * @param options.maxResults - Maximum number of candidates to return
- * @returns Search results with scored candidates and exclusion lists
- * @throws {ConfigurationError} If no GitHub token is available
- *
- * @example
- * ```typescript
- * import { runSearch } from '@oss-autopilot/core/commands';
- *
- * const results = await runSearch({ maxResults: 10 });
- * for (const c of results.candidates) {
- *   console.log(`${c.issue.repo}#${c.issue.number} — ${c.viabilityScore}/100`);
- * }
- * ```
- */
-/**
- * Coerce scout's raw `viabilityScore` into a trustworthy 0–100 number.
- * Scout is supposed to emit a finite integer in range, but out-of-contract
- * values (NaN, Infinity, negative, >100, non-number) would otherwise flow
- * straight through to consumers. Defend at the boundary — see #1043.
- */
-function sanitizeViabilityScore(raw: unknown): number {
-  if (typeof raw !== 'number' || !Number.isFinite(raw) || raw < 0 || raw > 100) {
-    warn(MODULE, `Ignoring out-of-contract viabilityScore from scout: ${JSON.stringify(raw)}`);
-    return 0;
-  }
-  return raw;
-}
-
-/**
  * Read a non-negative integer scout-delay override from an env var.
  *
  * Scout can space its multi-phase `/search/issues` calls with an inter-phase
@@ -267,6 +234,24 @@ async function searchScout(
   }
 }
 
+/**
+ * Search GitHub for contributable issues using multi-phase discovery.
+ *
+ * @param options - Search configuration
+ * @param options.maxResults - Maximum number of candidates to return
+ * @returns Search results with scored candidates and exclusion lists
+ * @throws {ConfigurationError} If no GitHub token is available
+ *
+ * @example
+ * ```typescript
+ * import { runSearch } from '@oss-autopilot/core/commands';
+ *
+ * const results = await runSearch({ maxResults: 10 });
+ * for (const c of results.candidates) {
+ *   console.log(`${c.issue.repo}#${c.issue.number} — ${c.viabilityScore}/100`);
+ * }
+ * ```
+ */
 export async function runSearch(options: SearchOptions): Promise<SearchOutput> {
   // Collect bridge-level degradation signals (#1448): an unreadable skip file
   // means scout searched with an empty skip list, so explicitly-skipped
@@ -376,70 +361,7 @@ export async function runSearch(options: SearchOptions): Promise<SearchOutput> {
   }
 
   const searchOutput: SearchOutput = {
-    candidates: visibleCandidates.map((c) => {
-      const repoScoreRecord = stateManager.getRepoScore(c.issue.repo);
-      // Grade from the health scout fetched while vetting this candidate
-      // (#332). Search used to pass a `checkFailed` sentinel and grade from
-      // the user's own history alone, so every repo without a merged PR of
-      // ours scored the bottom band regardless of how healthy it was, and a
-      // grade-1 "approve" looked like a contradiction. `repoScore` is still
-      // the cached HISTORY score (#1465); `vet` re-grades with fresh health.
-      // Scout always supplies health; the fallback only serves bare fixtures.
-      const grade = gradeFromCandidate({
-        repo: c.issue.repo,
-        projectHealth: c.projectHealth ?? {
-          repo: c.issue.repo,
-          checkFailed: true,
-          failureReason: 'health not supplied by the caller',
-        },
-        getRepoScore: (repo) => {
-          const score = stateManager.getRepoScore(repo);
-          return score
-            ? {
-                mergedPRCount: score.mergedPRCount,
-                closedWithoutMergeCount: score.closedWithoutMergeCount,
-                avgResponseDays: score.avgResponseDays ?? null,
-              }
-            : undefined;
-        },
-      });
-      const linkedPR = buildCandidateLinkedPR(c.vettingResult?.linkedPR);
-      return {
-        issue: {
-          repo: c.issue.repo,
-          repoUrl: `https://github.com/${c.issue.repo}`,
-          number: c.issue.number,
-          title: c.issue.title,
-          url: c.issue.url,
-          labels: c.issue.labels,
-        },
-        recommendation: reconcileRecommendation(c.recommendation, grade),
-        reasonsToApprove: c.reasonsToApprove,
-        reasonsToSkip: c.reasonsToSkip,
-        searchPriority: c.searchPriority,
-        ...(c.complexityUnlocked && { complexityUnlocked: true as const }),
-        viabilityScore: sanitizeViabilityScore(c.viabilityScore),
-        grade,
-        repoScore: repoScoreRecord
-          ? {
-              score: repoScoreRecord.score,
-              mergedPRCount: repoScoreRecord.mergedPRCount,
-              closedWithoutMergeCount: repoScoreRecord.closedWithoutMergeCount,
-              isResponsive: repoScoreRecord.signals?.isResponsive ?? false,
-              lastMergedAt: repoScoreRecord.lastMergedAt,
-            }
-          : undefined,
-        ...(linkedPR && { linkedPR }),
-        // Scout 1.0 folded the boostScore/boostReasons/diversitySlot trio into a
-        // single `personalization` field (#158). Derive the flat output fields
-        // from it so this command's JSON shape is unchanged.
-        ...(c.personalization?.kind === 'boosted' && { boostScore: c.personalization.score }),
-        ...(c.personalization?.kind === 'boosted' &&
-          c.personalization.reasons.length > 0 && { boostReasons: c.personalization.reasons }),
-        ...(c.personalization?.kind === 'diversity' && { diversitySlot: true }),
-        ...policyField(storedPolicy(stateManager.getState(), c.issue.repo)),
-      };
-    }),
+    candidates: visibleCandidates.map((c) => toSearchCandidate(c, stateManager)),
     excludedRepos: result.excludedRepos,
     aiPolicyBlocklist: result.aiPolicyBlocklist,
     hiddenOwnPRCount,

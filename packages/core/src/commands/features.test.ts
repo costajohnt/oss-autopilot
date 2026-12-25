@@ -25,6 +25,7 @@ vi.mock('../core/index.js', async () => {
 });
 
 import { getStateManager } from '../core/index.js';
+import { FeaturesOutputSchema } from '../formatters/json.js';
 import { runFeatures } from './features.js';
 
 const mockGetStateManager = vi.mocked(getStateManager);
@@ -253,6 +254,35 @@ describe('runFeatures', () => {
       isResponsive: true,
       lastMergedAt: '2026-02-01T00:00:00Z',
     });
+  });
+
+  it('lists stored bans and gives candidates from an unreviewed-ban repo the policy summary (#2255)', async () => {
+    mockFeatures.mockResolvedValue({
+      quickWins: [makeScoutFeatureCandidate()],
+      biggerBets: [
+        makeScoutFeatureCandidate({
+          issue: { repo: 'other/repo', number: 1, title: 't', url: 'u', labels: [] },
+          horizon: 'bigger-bet',
+        }),
+      ],
+      anchorRepos: ['owner/repo', 'other/repo'],
+      message: null,
+    });
+    const ban = { aiPolicy: 'banned', cla: 'unknown', prGate: 'unknown', commitRules: [], reviewedByUser: false };
+    mockGetStateManager.mockReturnValue({
+      getState: vi.fn().mockReturnValue({
+        config: {},
+        repoPolicies: { 'owner/repo': { ...ban, source: [], updatedAt: '2026-11-20T00:00:00.000Z' } },
+      }),
+      getRepoScore: vi.fn().mockReturnValue(null),
+    } as never);
+
+    const result = await runFeatures({ maxResults: 3 });
+
+    expect(result.policyBannedRepos).toEqual([{ repo: 'owner/repo', reviewedByUser: false }]);
+    expect(result.quickWins[0].policy).toEqual(ban);
+    expect(result.biggerBets[0]).not.toHaveProperty('policy');
+    expect(FeaturesOutputSchema.parse(result)).toEqual(result);
   });
 
   it('propagates errors from scout.features (auth/rate-limit pass-through)', async () => {

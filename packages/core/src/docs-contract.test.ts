@@ -19,6 +19,8 @@
  *     registered in `cli-registry.ts` (deprecated ones may be absent) (#2002),
  *     and every subcommand of a command group, naming none that is not
  *     registered (#2052).
+ *   - SECURITY.md's Supported Versions table names no version number unless it
+ *     is the current major of core or the MCP server (#2257).
  *
  * Parsers are tolerant of formatting (whitespace, surrounding prose) but
  * strict on content (exact name sets, exact counts).
@@ -193,6 +195,27 @@ describe('README.md ↔ MCP tool registry parity (#1379)', () => {
         registered.length,
       );
     }
+  });
+});
+
+describe('SECURITY.md supported versions ↔ package.json (#2257)', () => {
+  it('names the latest major, and any version it does mark supported is the current major', () => {
+    const security = fs.readFileSync(path.join(REPO_ROOT, 'SECURITY.md'), 'utf8');
+    const rows = security
+      .slice(security.indexOf('## Supported Versions'))
+      .split('\n')
+      .filter((line) => line.startsWith('|') && /\|\s*Yes\s*\|/.test(line));
+    expect(rows.length, 'SECURITY.md has no supported row in "## Supported Versions"').toBeGreaterThan(0);
+    const majors = ['core', 'mcp-server'].map((name) => {
+      const manifest = path.join(REPO_ROOT, 'packages', name, 'package.json');
+      const { version } = JSON.parse(fs.readFileSync(manifest, 'utf8')) as { version: string };
+      return version.split('.', 1)[0];
+    });
+    const stale = rows.filter((row) => {
+      const named = Array.from(row.matchAll(/\b(\d+)\.(?:\d+|x)\b/g), (m) => m[1]);
+      return named.length > 0 ? !named.every((major) => majors.includes(major)) : !/latest major/i.test(row);
+    });
+    expect(stale, 'SECURITY.md marks a version supported that is not a current major').toEqual([]);
   });
 });
 

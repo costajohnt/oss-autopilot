@@ -212,7 +212,7 @@ Issue discovery, vetting, and scoring are handled by the `@oss-scout/core` packa
 Shared `Octokit` instance with `@octokit/plugin-throttling`:
 - Automatic retry on rate limits (up to 2 retries)
 - Token cached per session (singleton pattern)
-- `checkRateLimit()` for pre-flight quota checks
+- `getOctokit(token).rateLimit.get()` for quota checks (`doctor` uses it)
 
 ### HTTP Cache (`http-cache.ts`)
 
@@ -245,7 +245,7 @@ ETag-based caching for GitHub API responses:
 | `gist-state-store.ts` | Gist-based persistence layer for cross-machine state sync |
 | `state-copies.ts` | A Gist machine's own copies: `state-cache.json`, and `state-unsynced.json` for changes the Gist has not taken in yet |
 | `gist-caches.ts` | The last digest and the search seen-set, which have their own Gist file, `caches.json` (#1957) |
-| `gist-merge.ts` | `mergeStates` — three-way merge of `state.json` when another machine wrote it meanwhile; a removal on either side wins (#1957) |
+| `gist-merge.ts` | `mergeStates` — three-way merge of `state.json` when another machine wrote it meanwhile; a removal on either side wins (#1957), except over a shelve or status override set again since (#2247) |
 | `gist-adoption.ts` | Merges this machine's exclusions, bans, dismissals and shelves into the Gist it connects to |
 | `state-notices.ts` | What happened to the state (recovered, Gist recreated), kept until `startup` has shown it |
 | `machine-id.ts` | `getMachineId` — the random UUID in `~/.oss-autopilot/machine-id` (local only) that tells work claims which machine a worktree path is on (#1856) |
@@ -311,7 +311,7 @@ interface AgentState {
   lastRunAt: string;
   lastDigestAt?: string;
   lastStrategyAt?: string;          // Last strategy snapshot embedded in a daily run (#1270)
-  lastDigest?: DailyDigest;         // Cached for dashboard rendering
+  lastDigest?: DailyDigest;         // The last run's result, with its open PRs (see below)
   monthlyMergedCounts?: Record<string, number>;
   monthlyClosedCounts?: Record<string, number>;
   monthlyOpenedCounts?: Record<string, number>;
@@ -336,7 +336,7 @@ Shelving, overrides, and dismissing state lives inside `config: AgentConfig`:
 
 ### Gist files
 
-`state.json` holds the state without `lastDigest`, `lastDigestAt` and `searchSeen`. Every run derives those again, so they are in `caches.json` (#1957). A push of `state.json` is compared with the Gist first. When another machine changed it, a command that can redo its change does so on the new state; any other push (`daily`, a dashboard refresh, `state --sync`) is merged by entry against the state this machine last read, and an entry removed on either side stays removed. `caches.json` is never refused: what the Gist holds is merged in, and the newest digest is the one used. A run that changed only the caches writes only `caches.json`, so it cannot conflict with a change on another machine. An older release reads such a Gist as state without a digest; one it writes back into `state.json` is used while it is the newest. `~/.oss-autopilot/state-cache.json` holds both together.
+`state.json` holds the state without `lastDigest`, `lastDigestAt` and `searchSeen`. Every run derives those again, so they are in `caches.json` (#1957). A push of `state.json` is compared with the Gist first. When another machine changed it, a command that can redo its change does so on the new state; any other push (`daily`, a dashboard refresh, `state --sync`) is merged by entry against the state this machine last read, and an entry removed on either side stays removed, unless it is a shelve or a status override that was set again on the other side since then: there the newer action wins (#2247). `caches.json` is never refused: what the Gist holds is merged in, and the newest digest is the one used. A run that changed only the caches writes only `caches.json`, so it cannot conflict with a change on another machine. An older release reads such a Gist as state without a digest; one it writes back into `state.json` is used while it is the newest. `~/.oss-autopilot/state-cache.json` holds both together.
 
 ### Per-Machine Settings (`~/.oss-autopilot/local-config.json`)
 
@@ -355,9 +355,9 @@ Until every machine runs a release with this change, an older client can still o
 
 To correct a wrong local value (for example a path adopted or probed by mistake), run `setup --set issueListPath=<path>` or `setup --set skippedIssuesPath=<path>` on that machine; `=` with no value clears it. An explicit set overrides whatever was adopted. `config` with no arguments shows the two paths in effect on this machine, with their sources under `machinePathSources`. A `local-config.json` that cannot be parsed is renamed to `local-config.json.rejected-<timestamp>` and treated as empty.
 
-### What's NOT Stored (v2 Design)
+### Open PRs Are Fetched Fresh (v2 Design)
 
-PRs are **not** stored in state. On every `daily` run, all open PRs are fetched fresh from GitHub's Search API. This eliminates stale-state bugs — the only source of truth for PR status is GitHub itself.
+There is no tracked-PR list to maintain. Every `daily` run fetches all open PRs from GitHub's Search API and replaces `lastDigest`, which keeps that run's result, open PRs included. With Gist sync the digest is synced too (`caches.json`). The dashboard's first render, the per-repo open-PR caps in discovery, pacing, `strategy` and the `oss://prs` MCP resource read it, so they are as fresh as the last run. The old digest is not a source of PR status, with two exceptions: a PR that a partial fetch could not load is carried over (listed in `carriedPRs`), and a merge-conflict state GitHub leaves unknown keeps its previous value (#1915).
 
 ### File Layout
 

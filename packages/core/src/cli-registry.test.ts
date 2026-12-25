@@ -275,6 +275,7 @@ const mockGuidelinesStore = vi.fn();
 const mockGuidelinesReset = vi.fn();
 const mockFetchCorpus = vi.fn();
 const mockMarkProposed = vi.fn();
+const mockMarkExtracted = vi.fn();
 const mockPolicyGet = vi.fn();
 const mockPolicySet = vi.fn();
 const mockPolicyReset = vi.fn();
@@ -291,6 +292,7 @@ vi.mock('./commands/guidelines.js', () => ({
   runGuidelinesReset: mockGuidelinesReset,
   runFetchCorpus: mockFetchCorpus,
   runMarkProposed: mockMarkProposed,
+  runMarkExtracted: mockMarkExtracted,
 }));
 
 const mockReadApprovedDraft = vi.fn();
@@ -475,27 +477,25 @@ describe('retry of a state-only command after a concurrent write (#2200)', () =>
     expect(processExitSpy).not.toHaveBeenCalled();
   });
 
-  it('work claim runs again after a conflict too', async () => {
-    mockRunWorkClaim.mockRejectedValueOnce(conflict()).mockResolvedValueOnce({
-      outcome: 'claimed',
-      claim: { kind: 'pr', url: PR_URL, session: 's', expiresAt: '2026-01-02T00:00:00Z' },
-      synced: true,
-    });
+  it.each([
+    [['config', 'minStars', '5'], mockRunConfig],
+    [['setup', '--set', 'minStars=5'], mockRunSetup],
+    [['move', PR_URL, 'shelved'], mockRunMove],
+    [['dismiss', ISSUE_URL], mockRunDismiss],
+    [['undismiss', ISSUE_URL], mockRunUndismiss],
+    [['work', 'claim', PR_URL, '--kind', 'pr', '--session', 's'], mockRunWorkClaim],
+    [['work', 'finish', ISSUE_URL], mockRunWorkFinish],
+    [['work', 'release', ISSUE_URL], mockRunWorkRelease],
+    [['guidelines', 'mark-extracted', '--repo', 'o/r'], mockMarkExtracted],
+    [['guidelines', 'mark-proposed', '--repo', 'o/r'], mockMarkProposed],
+    [['policy', 'set', '--repo', 'o/r', '--ai-policy', 'allowed'], mockPolicySet],
+    [['policy', 'reset', '--repo', 'o/r'], mockPolicyReset],
+  ])('%j runs again after a conflict (#2248)', async (argv, run) => {
+    run.mockRejectedValueOnce(conflict()).mockResolvedValueOnce({});
 
-    await buildProgram('work').parseAsync([
-      'node',
-      'cli',
-      'work',
-      'claim',
-      PR_URL,
-      '--kind',
-      'pr',
-      '--session',
-      's',
-      '--json',
-    ]);
+    await buildProgram(argv[0]).parseAsync(['node', 'cli', ...argv, '--json']);
 
-    expect(mockRunWorkClaim).toHaveBeenCalledTimes(2);
+    expect(run).toHaveBeenCalledTimes(2);
     expect(processExitSpy).not.toHaveBeenCalled();
   });
 
@@ -1330,6 +1330,17 @@ describe('status command', () => {
     expect(consoleLogSpy).not.toHaveBeenCalled();
   });
 
+  it('prints Needs Response only once a digest exists (#2253)', async () => {
+    mockRunStatus.mockResolvedValue(statusData);
+    await buildProgram('status').parseAsync(['node', 'cli', 'status']);
+    expect(logged()).toContain('Needs Response: 2');
+
+    consoleLogSpy.mockClear();
+    mockRunStatus.mockResolvedValue({ ...statusData, lastRunAt: undefined });
+    await buildProgram('status').parseAsync(['node', 'cli', 'status']);
+    expect(logged()).not.toContain('Needs Response');
+  });
+
   it('renders a pacing line per set cap, and none without (#1911)', async () => {
     const pacing = { prs: { cap: 5, count: 5, atCap: true, freesAt: '2026-07-24T10:00:00.000Z' }, countedAt: null };
     mockRunStatus.mockResolvedValue({ ...statusData, pacing });
@@ -2050,10 +2061,6 @@ describe('features command', () => {
   });
 
   it('prints the empty-result fallbacks', async () => {
-    mockRunFeatures.mockResolvedValueOnce({ ...empty, rateLimitWarning: 'slow down' });
-    await buildProgram('features').parseAsync(['node', 'cli', 'features']);
-    expect(consoleWarnSpy).toHaveBeenCalledWith('\nslow down\n');
-
     mockRunFeatures.mockResolvedValueOnce({ ...empty, message: 'Need 3 merged PRs first.' });
     await buildProgram('features').parseAsync(['node', 'cli', 'features']);
     expect(logged()).toContain('Need 3 merged PRs first.');
@@ -2068,7 +2075,6 @@ describe('features command', () => {
       anchorRepos: ['octo/alpha'],
       quickWins: [candidate],
       biggerBets: [{ ...candidate, reasonsToApprove: [], reasonsToSkip: [] }],
-      rateLimitWarning: 'near limit',
     });
     const program = buildProgram('features');
 
@@ -2076,7 +2082,6 @@ describe('features command', () => {
 
     const out = logged();
     expect(out).toContain('Anchor repos (1): octo/alpha');
-    expect(consoleWarnSpy).toHaveBeenCalledWith('\nnear limit\n');
     expect(out).toContain('Quick wins (1):');
     expect(out).toContain('Bigger bets (1):');
     expect(out).toContain('[APPROVE] octo/alpha#3: Add flag');

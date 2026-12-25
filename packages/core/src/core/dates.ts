@@ -50,6 +50,8 @@ export function formatRelativeTime(dateStr: string): string {
  * const prs = [{ createdAt: '2024-01-01' }, { createdAt: '2024-06-15' }];
  * prs.sort(byDateDescending(pr => pr.createdAt));
  * // [{ createdAt: '2024-06-15' }, { createdAt: '2024-01-01' }]
+ *
+ * @deprecated Since #2256; compare the dates in your own sort callback. Will be removed in the next major version.
  */
 export function byDateDescending<T>(getDate: (item: T) => string | number | null | undefined) {
   return (a: T, b: T): number => {

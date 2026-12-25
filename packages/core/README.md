@@ -27,7 +27,7 @@ npx @oss-autopilot/core daily --json
 # Daily digest of your open PRs
 oss-autopilot daily --json
 
-# Check PR status
+# PR totals and merge rate from local state
 oss-autopilot status --json
 
 # Search for contributable issues (positional arg = max result count)

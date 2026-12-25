@@ -5,6 +5,7 @@
 
 import { reposAtCap } from '../core/repo-cap.js';
 import { bannedRepos } from '../core/repo-policy.js';
+import { getExpiredLowScoringRepos } from '../core/repo-score-manager.js';
 import { createScout, type LinkedPR as ScoutLinkedPR, type OssScout, type ScoutState } from '@oss-scout/core';
 import {
   activeWorkClaims,
@@ -268,21 +269,13 @@ export function buildScoutState(diagnostics?: ScoutBridgeDiagnostics, excludeUrl
       avoidRepos: config.avoidRepos ?? [],
       boostIssueTypes: config.boostIssueTypes ?? [],
     },
-    // CONTRACT (#1458): repoScores is passed BY REFERENCE, not copied. Scout's
-    // updateRepoScore mutates entries of this shared object in place, so scout
-    // calls that touch scores (e.g. search's hasActiveMaintainers feedback,
-    // scout #167) write straight into the in-memory AgentState. Those writes
-    // reach disk only if a later StateManager mutation triggers a save —
-    // scout's own checkpoint() persists nothing under persistence:'provided'.
-    // Nothing may RELY on this alias for persistence: daily's former Phase 3.5
-    // did, and was deleted in #1458 (its record* calls were also dedup no-ops
-    // against the ledger Phase 3 had just written; see
-    // scout-bridge.repo-scores.test.ts for the pinning tests). Also note scout
-    // recalculates `score` with its own formula (linear merge bonus, no
-    // recency term), which differs from autopilot's repo-score-manager
-    // formula; daily Phase 2 recomputes every repo it touches with the
-    // autopilot formula each run, so the persisted history scores reflect
-    // autopilot's model.
+    // CONTRACT (#1458): repoScores is passed BY REFERENCE, not copied. Scout
+    // adds or refreshes a record here for each repo a search finds, straight in
+    // the in-memory AgentState. Those reach disk only if a later StateManager
+    // mutation triggers a save; scout's own checkpoint() persists nothing under
+    // persistence:'provided', and nothing may RELY on this alias for
+    // persistence. Records of repos with merged or closed PRs are autopilot's:
+    // expireLowScores keeps scout's writes, which use another formula, out.
     repoScores: state.repoScores,
     // Scout #117 added tombstones (deletion records for gist merge). Autopilot
     // synthesizes a fresh ScoutState per operation and tracks no deletions, so
@@ -352,9 +345,34 @@ export async function createAutopilotScout(
   excludeUrls?: readonly string[],
 ): Promise<OssScout> {
   const token = requireGitHubToken();
-  return createScout({
+  const scout = await createScout({
     githubToken: token,
     persistence: 'provided',
     initialState: buildScoutState(diagnostics, excludeUrls),
   });
+  expireLowScores(scout);
+  return scout;
+}
+
+/**
+ * Make low scores expire in scout (#2252). It hides a repo with a low score and
+ * has no expiry of its own, so report an expired one to it as no score. The
+ * shared record keeps its merge and close counts, which scout reads elsewhere.
+ *
+ * Scout's search feedback is kept out of records that rest on the user's PRs:
+ * it rescores them with scout's formula and stamps them as just evaluated,
+ * which restarts the 30 days. All it adds there is `hasActiveMaintainers`,
+ * which only scout's formula reads. A record without PRs is scout's own
+ * observation, and its stamp keeps state-prune.ts from dropping it.
+ */
+function expireLowScores(scout: OssScout): void {
+  const expired = getExpiredLowScoringRepos(getStateManager().getState());
+  const getRepoScore = scout.getRepoScore.bind(scout);
+  const updateRepoScore = scout.updateRepoScore.bind(scout);
+  scout.getRepoScore = (repo) => (expired.has(repo) ? null : getRepoScore(repo));
+  scout.updateRepoScore = (repo, update) => {
+    const record = scout.getRepoScoreRecord(repo);
+    const hasPRs = record !== undefined && (record.mergedPRCount > 0 || record.closedWithoutMergeCount > 0);
+    if (!hasPRs && !expired.has(repo)) updateRepoScore(repo, update);
+  };
 }

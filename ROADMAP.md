@@ -8,21 +8,14 @@ Have an idea? Open a [Discussion](https://github.com/costajohnt/oss-autopilot/di
 
 ## Now (next 1-2 weeks)
 
-- [ ] Work through the issues filed by the 2026-11-27 audit ([open list](https://github.com/costajohnt/oss-autopilot/issues?q=is%3Aissue+is%3Aopen+%222026-11-27+audit%22+in%3Abody))
+Nothing is queued here; see the [open issues](https://github.com/costajohnt/oss-autopilot/issues).
 
 ## Next (next 1-2 months)
 
 - [ ] Gist sync: one sync state machine, merge by data class (phase 1, the caches in their own file, is done) ([#1957](https://github.com/costajohnt/oss-autopilot/issues/1957))
-- [ ] Fix `config` and the MCP `config` tool for setup-only keys: some report success without applying, others are advertised but rejected ([#1887](https://github.com/costajohnt/oss-autopilot/issues/1887), [#1913](https://github.com/costajohnt/oss-autopilot/issues/1913))
-- [ ] Get the nightly live-API E2E run passing again ([#1998](https://github.com/costajohnt/oss-autopilot/issues/1998))
 
 ## Later (no fixed timeline)
 
-- [ ] Fork prune command for forks that no longer back an open PR or unmerged work ([#1912](https://github.com/costajohnt/oss-autopilot/issues/1912))
-- [ ] Block opening a PR whose description is the empty upstream template or whose title has a WIP prefix ([#1910](https://github.com/costajohnt/oss-autopilot/issues/1910))
-- [ ] Block posting text written in a different language than the target repo ([#1909](https://github.com/costajohnt/oss-autopilot/issues/1909))
-- [ ] Optional pacing limits on new external PRs and forks per rolling 24 hours ([#1911](https://github.com/costajohnt/oss-autopilot/issues/1911))
-- [ ] Watch target-repo CI in the background after opening or pushing a PR instead of blocking ([#1907](https://github.com/costajohnt/oss-autopilot/issues/1907))
 - [ ] Co-maintainer recruitment — the project is currently solo-maintained (bus factor of 1)
 
 Have an idea? Open a [Discussion](https://github.com/costajohnt/oss-autopilot/discussions) or file an issue.
@@ -30,6 +23,14 @@ Have an idea? Open a [Discussion](https://github.com/costajohnt/oss-autopilot/di
 ## Shipped
 
 - [x] Remove deprecated commands, exports and retired config keys ([#2014](https://github.com/costajohnt/oss-autopilot/issues/2014))
+- [x] Work through the issues filed by the 2026-11-27 audit: [#2035](https://github.com/costajohnt/oss-autopilot/issues/2035) to [#2057](https://github.com/costajohnt/oss-autopilot/issues/2057) closed
+- [x] Fix the nightly live-API E2E run ([#1998](https://github.com/costajohnt/oss-autopilot/issues/1998))
+- [x] `fork-prune`: list and delete forks that no longer back an open PR or unmerged work ([#1912](https://github.com/costajohnt/oss-autopilot/issues/1912))
+- [x] Optional pacing limits on new external PRs and forks per rolling 24 hours ([#1911](https://github.com/costajohnt/oss-autopilot/issues/1911))
+- [x] Watch target-repo CI in the background after opening or pushing a PR instead of blocking ([#1907](https://github.com/costajohnt/oss-autopilot/issues/1907))
+- [x] Block posting text written in a different language than the target repo ([#1909](https://github.com/costajohnt/oss-autopilot/issues/1909))
+- [x] `config` and the MCP `config` tool apply setup-only keys instead of reporting success or rejecting them ([#1887](https://github.com/costajohnt/oss-autopilot/issues/1887), [#1913](https://github.com/costajohnt/oss-autopilot/issues/1913))
+- [x] Block opening a PR whose description is the empty upstream template or whose title has a WIP prefix ([#1910](https://github.com/costajohnt/oss-autopilot/issues/1910))
 - [x] Work through the issues filed by the 2026-11-19 audit: [#1915](https://github.com/costajohnt/oss-autopilot/issues/1915)–[#1954](https://github.com/costajohnt/oss-autopilot/issues/1954) closed; the Gist sync redesign ([#1957](https://github.com/costajohnt/oss-autopilot/issues/1957)) moved to Next
 - [x] `pr-preflight`: one tested gate for upstream drift, base and head branch, competing work and repo cap before a PR opens ([#1952](https://github.com/costajohnt/oss-autopilot/issues/1952))
 - [x] Per-repo contribution policy records (AI policy, disclosure, CLA, commit rules, PR gate), checked before a PR opens ([#1953](https://github.com/costajohnt/oss-autopilot/issues/1953), [#2013](https://github.com/costajohnt/oss-autopilot/issues/2013))

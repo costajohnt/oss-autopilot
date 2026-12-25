@@ -145,19 +145,3 @@ export function extractRequirements(content: string): ContributingRequirement[] 
   }
   return out;
 }
-
-/**
- * Convenience: dedupe a requirement list down to one entry per
- * category. Useful for top-line summaries where the agent doesn't
- * need to render every matched rule.
- */
-export function dedupeByCategory(requirements: readonly ContributingRequirement[]): ContributingRequirement[] {
-  const seen = new Set<ContributingCategory>();
-  const out: ContributingRequirement[] = [];
-  for (const r of requirements) {
-    if (seen.has(r.category)) continue;
-    seen.add(r.category);
-    out.push(r);
-  }
-  return out;
-}

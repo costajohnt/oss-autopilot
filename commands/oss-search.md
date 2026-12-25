@@ -94,7 +94,8 @@ Task(general-purpose, "Run the CLI search command and return the raw JSON output
      linkedPR?: { number, state, url, updatedAt?, isStalled },
      boostScore?: number,        // strategy-biased ranking (#1244)
      boostReasons?: string[],    // human-readable "why surfaced" lines
-     diversitySlot?: boolean     // filled a diversity slot outside the usual stack
+     diversitySlot?: boolean,    // filled a diversity slot outside the usual stack
+     policy?: { aiPolicy, reviewedByUser, ... }  // the repo's stored contribution policy (#1953)
    }
    ```
 3. Normalize to `{ repo, number, title, url, labels, source, metadata }` where `source` is derived from `searchPriority`:
@@ -105,10 +106,12 @@ Task(general-purpose, "Run the CLI search command and return the raw JSON output
 
    Present `diversitySlot: true` candidates normally inside their group with a short "(diversity pick — outside your usual languages/repos)" annotation; the standard skip-file threshold applies during tiering. The counterweight operates at selection time, so no special scoring treatment is needed here.
 
+   When a candidate's `policy.aiPolicy` is `"banned"`, a ban on AI-assisted contributions was read from the repo's docs and nobody has reviewed it (confirmed bans are left out of `search`). Say so next to the candidate; `vet` recommends `skip` for it.
+
 **If `data.candidates` is empty:**
 > "No matching issues found. Scout's search returned zero candidates — the skip list, exclude list, or filters may be too narrow."
 
-Add `data.noResultsMessage` or `data.rateLimitWarning` when present: it names any search phase that failed. A retry starts from the next rotation position, not the same one. When no phase completed (each one failed, for example with a timeout, or none had anything to search) and scout does not blame rate limits, the search returns `success: false` instead and a retry covers the same slice. With or without candidates, `data.seenRecordError` (#2200) means the surfaced issues and the rotation cursor could not be saved (another process wrote state at that moment, or the disk is full): the candidates are complete, the next search may show the same issues again; mention it in one line and do not re-run the search for it.
+From the `search --json` output, add `data.noResultsMessage` or `data.rateLimitWarning` when present: it names any search phase that failed. A retry starts from the next rotation position, not the same one. When no phase completed (each one failed, for example with a timeout, or none had anything to search) and scout does not blame rate limits, the search returns `success: false` instead and a retry covers the same slice. With or without candidates, `data.seenRecordError` (#2200) means the surfaced issues and the rotation cursor could not be saved (another process wrote state at that moment, or the disk is full): the candidates are complete, the next search may show the same issues again; mention it in one line and do not re-run the search for it.
 
 Use AskUserQuestion: "Retry" / "Done for now".
 
@@ -121,7 +124,7 @@ Task(general-purpose, "Run the CLI features command and return the raw JSON outp
   ```")
 ```
 
-Check `success` as in step 1 above. `data.quickWins` and `data.biggerBets` hold candidates in the same shape as `search` (step 2 above) plus `horizon: "quick-win" | "bigger-bet"`; `data.anchorRepos` lists the repos that qualified, and `data.rateLimitWarning` means rate limits cut the search short. When both buckets are empty, `data.message` says why (no anchor repos yet, or no open feature work in them): show it and offer "New issues across GitHub" / "Done for now". Otherwise normalize the candidates as in step 3, present them under **Present Results** as two groups, "### Quick wins" and "### Bigger bets", each entry prefixed with its repo, and continue at **Batch Vet Flow**. `features` does not yet apply the skip list (tracked in scout) and `vet` does not read it either, so an issue the user skipped before can come back here as a recommendation: say so when presenting these results, and let the user skip it again (`skip-add`) rather than vetting it twice.
+Check `success` as in step 1 above. `data.quickWins` and `data.biggerBets` hold candidates in the same shape as `search` (step 2 above) plus `horizon: "quick-win" | "bigger-bet"`; `data.anchorRepos` lists the repos that qualified. When both buckets are empty, `data.message` says why (no anchor repos yet, or no open feature work in them): show it and offer "New issues across GitHub" / "Done for now". Otherwise normalize the candidates as in step 3, present them under **Present Results** as two groups, "### Quick wins" and "### Bigger bets", each entry prefixed with its repo, and continue at **Batch Vet Flow**. `features` does not yet apply the skip list (tracked in scout) and `vet` does not read it either, so an issue the user skipped before can come back here as a recommendation: say so when presenting these results, and let the user skip it again (`skip-add`) rather than vetting it twice.
 
 ## Present Results
 

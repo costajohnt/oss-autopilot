@@ -93,7 +93,11 @@ function retryOnlyRepeatable(octokit: Pick<Octokit, 'hook'>): void {
 // rateLimitErrors goes last, outside all of them, to see only what they gave up on.
 const ThrottledOctokit = Octokit.plugin(retry, throttling, retryOnlyRepeatable, rateLimitErrors);
 
-/** Rate limit info returned by {@link checkRateLimit}. */
+/**
+ * Rate limit info returned by {@link checkRateLimit}.
+ *
+ * @deprecated Since #2256; will be removed in the next major version.
+ */
 export interface RateLimitInfo {
   /** Remaining search API requests in current window. */
   remaining: number;
@@ -181,10 +185,12 @@ export function getOctokit(token: string): Octokit {
 }
 
 /**
- * Check the GitHub Search API rate limit quota.
+ * Check the GitHub Search API rate limit quota. Use `getOctokit(token).rateLimit.get()` instead.
  *
  * @param token - GitHub personal access token
  * @returns Remaining requests, total limit, and reset time for the search endpoint
+ *
+ * @deprecated Since #2256; will be removed in the next major version.
  */
 export async function checkRateLimit(token: string): Promise<RateLimitInfo> {
   const octokit = getOctokit(token);

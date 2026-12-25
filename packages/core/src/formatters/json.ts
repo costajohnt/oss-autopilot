@@ -1078,6 +1078,7 @@ export const FeaturesOutputSchema = z.object({
   biggerBets: z.array(FeaturesCandidateSchema),
   anchorRepos: z.array(z.string()),
   message: z.string().nullable(),
+  policyBannedRepos: z.array(PolicyBanSchema).optional(),
   rateLimitWarning: z.string().optional(),
 });
 
@@ -1704,7 +1705,9 @@ export interface FeaturesOutput {
   anchorRepos: string[];
   /** Human-friendly explainer shown when neither bucket has results (no anchors, or anchors but no open feature opportunities). `null` on success. */
   message: string | null;
-  /** Present when rate limits affected the search. Mirrors `SearchOutput.rateLimitWarning`. */
+  /** Stored `banned` contribution policies, as in `SearchOutput.policyBannedRepos`. Absent when none. */
+  policyBannedRepos?: Array<{ repo: string; reviewedByUser: boolean }>;
+  /** @deprecated Never set: scout's features mode reports no rate-limit warning (#2255). */
   rateLimitWarning?: string;
 }
 
