@@ -178,11 +178,7 @@ describe('MCP tool results fence every string a stranger can write (#2250)', () 
       ['issueComments[].body', 'prTitle', 'reviewComments[].body', 'reviewComments[].path', 'reviews[].body'],
     ],
     ['issue-thread', () => runIssueThread({ issueUrl: ISSUE_URL }), ['body', 'comments[].body', 'title']],
-    [
-      'track',
-      () => runTrack({ prUrl: PR_URL }),
-      ['pr.ciCategorization.summary', 'pr.failingCheckNames[]', 'pr.title'],
-    ],
+    ['track', () => runTrack({ prUrl: PR_URL }), ['pr.ciCategorization.summary', 'pr.failingCheckNames[]', 'pr.title']],
     ['verify-issue', () => runVerifyIssue({ issueUrl: ISSUE_URL }), ['linkedPRs[].title', 'title']],
   ])('%s', async (_tool, run, expected) => {
     const result = fenceTitlesDeep(await run());
