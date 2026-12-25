@@ -186,7 +186,10 @@ export function registerPrompts(server: McpServer): void {
             .map((r) => `[REVIEW by ${r.author} (${r.authorAssociation})]\n${r.body}`)
             .join('\n\n');
           const inline = (b.reviewComments ?? [])
-            .map((c) => `[INLINE on ${wrapUntrustedContent(String(c.path), String(b.prUrl), { source: 'file-path' })} by ${c.author} (${c.authorAssociation})]\n${c.body}`)
+            .map(
+              (c) =>
+                `[INLINE on ${wrapUntrustedContent(String(c.path), String(b.prUrl), { source: 'file-path' })} by ${c.author} (${c.authorAssociation})]\n${c.body}`,
+            )
             .join('\n\n');
           const issue = (b.issueComments ?? [])
             .map((c) => `[COMMENT by ${c.author} (${c.authorAssociation})]\n${c.body}`)
