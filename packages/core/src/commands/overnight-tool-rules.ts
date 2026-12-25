@@ -50,22 +50,11 @@ const GIT_SUBCOMMANDS = [
 
 /**
  * The read side of `gh` only: no `gh api` (it can POST), no `gh auth` (it can
- * print the token), no `gh issue view` (raw output is unfenced; the
- * `issue-thread` CLI command is the fenced read, #1932), and `gh pr view` only
- * as {@link GH_PR_HEAD_READ}.
+ * print the token), no `gh issue view` or `gh pr view` (raw output is
+ * unfenced; the `issue-thread` and `comments` CLI commands are the fenced
+ * reads, #1932, #2250), no `gh pr list` (no step uses it).
  */
-const GH_READ_SUBCOMMANDS = ['pr checks', 'pr diff', 'pr list', 'run view', 'run list', 'repo view'];
-
-/**
- * The one `gh pr view` form the preparer uses: `<url> --json headRepositoryOwner,headRefName`.
- * Any other form, the bare one included, prints the PR body or comments
- * unfenced; the `comments` CLI command is the fenced read (#2250). The second
- * `*` stands for the comma, which would split the rule list.
- */
-const GH_PR_HEAD_READ = 'Bash(gh pr view * --json headRepositoryOwner*headRefName)';
-
-/** `--json` fields of `gh pr view` and `gh pr list` that return text other people wrote. */
-const GH_PROSE_FIELDS = ['body', 'comments', 'reviews', 'latestReviews', 'title'];
+const GH_READ_SUBCOMMANDS = ['pr checks', 'pr diff', 'run view', 'run list', 'repo view'];
 
 /** `git <tail>` as the first argument, and anywhere after it (`git -C <dir> <tail>`). */
 function gitAnywhere(tail: string): string[] {
@@ -95,12 +84,8 @@ export const OVERNIGHT_DISALLOWED_TOOLS = [
   'Bash(gh issue close *)',
   'Bash(gh issue view)',
   'Bash(gh issue view *)',
-  // Unfenced reads of a PR thread (#2250). A field counts only after `--json`,
-  // so a repository named `body-parser` in the URL does not match.
-  'Bash(gh pr view *--comments*)',
-  'Bash(gh pr view -c*)',
-  'Bash(gh pr view * -c*)',
-  ...['pr view', 'pr list'].flatMap((sub) => GH_PROSE_FIELDS.map((field) => `Bash(gh ${sub} *--json*${field}*)`)),
+  'Bash(gh pr view)',
+  'Bash(gh pr view *)',
   'Bash(gh run rerun *)',
   'Bash(gh api *)',
   // Registry writes: a token in ~/.npmrc would let them ship a release
@@ -212,7 +197,6 @@ export const OVERNIGHT_ALLOWED_TOOLS = [
     `Bash(git -C * ${sub} *)`,
   ]),
   ...GH_READ_SUBCOMMANDS.map((sub) => `Bash(gh ${sub} *)`),
-  GH_PR_HEAD_READ,
   'Bash(node *)',
   'Bash(pnpm *)',
   'Bash(npm *)',

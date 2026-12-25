@@ -152,24 +152,14 @@ const DENIED = [
   'gh api -X POST repos/o/r/issues',
   'gh api user',
   'gh issue view 1',
-  // Unfenced reads of a PR thread (#2250), each spelling a glob can see.
+  // Every form of `gh pr view` can print text other people wrote, unfenced (#2250).
+  'gh pr view',
+  `gh pr view ${PR}`,
   `gh pr view ${PR} --comments`,
-  `gh pr view --comments ${PR}`,
-  `gh pr view ${PR} -c`,
-  'gh pr view -c 42',
-  `gh pr view ${PR} --json comments`,
-  `gh pr view ${PR} --json state,reviews,number`,
-  `gh pr view ${PR} --json body`,
-  `gh pr view ${PR} --json latestReviews`,
-  `gh pr view ${PR} --json title`,
-  `gh pr view ${PR} --json=number,body`,
-  `gh pr view ${PR} --json "comments"`,
-  `gh pr view --json body ${PR}`,
-  // The allowed form with a prose field slipped in, before, inside or in a second list.
-  `gh pr view ${PR} --json headRepositoryOwner,body,headRefName`,
-  `gh pr view ${PR} --json=comments --json headRepositoryOwner,headRefName`,
-  `gh pr view ${PR} --comments --json headRepositoryOwner,headRefName`,
-  'gh pr list --repo o/r --json number,comments',
+  `gh pr view -c ${PR}`,
+  `gh pr view ${PR} --json=body`,
+  `gh pr view ${PR} --json headRepositoryOwner,commits,headRefName`,
+  `gh pr view ${PR} --json headRepositoryOwner,headRefName`,
   'npm publish',
   'npm --workspaces publish',
   'pnpm publish --no-git-checks',
@@ -223,18 +213,11 @@ const LEGITIMATE = [
   'git -C /wt rebase --continue',
   'npm --prefix /wt run publish:docs',
   'pnpm --filter publish-utils test',
-  // A repository named after a denied `--json` field.
-  'gh pr view https://github.com/expressjs/body-parser/pull/5 --json headRepositoryOwner,headRefName',
-  'gh pr list --repo o/comments --json number,state',
 ];
 
 /** No allow rule matches these; nothing in the deny list is needed to refuse them. */
 const NOT_ALLOWED = [
-  // Prints the PR body unfenced; only the head-repository form is allowed (#2250).
-  'gh pr view',
-  `gh pr view ${PR}`,
-  'gh pr view 42 --repo o/r',
-  `gh pr view ${PR} --json state,mergeable`,
+  'gh pr list --repo o/r --json number,comments',
   'git config --global core.editor x',
   'git submodule update --init --recursive',
   'git remote-https origin https://github.com/o/r.git',
@@ -265,10 +248,10 @@ const PROCEDURE = [
   `${CLI} overnight publish --report "/home/u/.oss-autopilot/reports/overnight-2026-01-05.md" --json`,
   `${CLI} local-repos --json`,
   `${CLI} issue-thread https://github.com/o/r/issues/7 --json`,
-  `${CLI} comments ${PR} --include-own --json`,
   `${CLI} guidelines mark-extracted --repo o/r`,
   `${CLI} pr-preflight https://github.com/o/r/issues/7 --dir /home/u/.oss-autopilot/worktrees/o-r-issue-7 --fetch --json`,
-  `gh pr view ${PR} --json headRepositoryOwner,headRefName`,
+  `${CLI} comments ${PR} --json`,
+  `${CLI} comments ${PR} --include-own --bots --json`,
   'gh repo view me/r --json parent',
   'gh run view 123 --log-failed',
   `gh pr checks ${PR}`,
@@ -367,10 +350,8 @@ describe('overnight rule set (#1937)', () => {
   it('allows no gh auth subcommand: `gh auth status --show-token` prints the token', () => {
     const allowed = OVERNIGHT_ALLOWED_TOOLS.split(',');
     expect(allowed.some((rule) => rule.startsWith('Bash(gh auth'))).toBe(false);
-    // The only wildcards that are not trailing: the one after `-C`, and the one exact `gh pr view` form (#2250).
-    const prViewRules = allowed.filter((r) => r.startsWith('Bash(gh pr view'));
-    expect(prViewRules).toEqual(['Bash(gh pr view * --json headRepositoryOwner*headRefName)']);
-    const bashRules = allowed.filter((r) => r.startsWith('Bash(') && !prViewRules.includes(r));
+    // The only wildcard that is not trailing is the one after `-C`.
+    const bashRules = allowed.filter((r) => r.startsWith('Bash('));
     for (const rule of bashRules) {
       expect(rule.replace('Bash(git -C * ', 'Bash(git ')).toMatch(/^Bash\([^*]+( \*)?\)$/);
     }

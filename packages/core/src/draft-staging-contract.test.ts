@@ -317,7 +317,8 @@ describe('stranger-written text stays inside its fence in the prompt files (#225
     const step = readPrompt('agents/overnight-preparer.md')
       .split('\n')
       .find((line) => line.includes('*Changes requested*:'));
-    expect(step).toContain('cli.bundle.cjs" comments <pr-url> --include-own --json`');
+    expect(step).toContain('cli.bundle.cjs" comments <pr-url> --include-own --bots --json`');
+    expect(readPrompt('agents/overnight-preparer.md')).not.toMatch(/`gh pr view [^`]/);
   });
 
   it('no prompt puts the issue title into instructions for another agent', () => {

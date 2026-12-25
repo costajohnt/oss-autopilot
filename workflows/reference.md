@@ -470,6 +470,8 @@ their body fields, so the fence arrives in the payload itself:
   fields. Use it (with `--include-own` when the user's own comments matter)
   instead of raw `gh pr view`, whose body and comments are NOT fenced.
   `pr.head`, `pr.base` and `reviewComments[].path` are fenced on MCP only.
+  `pr.headOwner` is the login that owns the head repository (null when the fork
+  is gone).
 - `daily` / `startup` (MCP tool + CLI `--json`): `commentedIssues[]`
   comment excerpts (`lastResponseBody`, `userLastCommentBody`), and
   `digest.openPRs[].lastMaintainerComment.body` (#1420).

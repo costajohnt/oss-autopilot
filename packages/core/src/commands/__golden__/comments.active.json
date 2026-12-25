@@ -5,6 +5,7 @@
     "state": "open",
     "mergeable": true,
     "head": "feature/fix-foo",
+    "headOwner": "testuser",
     "base": "main",
     "url": "https://github.com/owner/repo/pull/42"
   },

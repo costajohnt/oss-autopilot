@@ -189,6 +189,7 @@ export async function runComments(options: CommentsOptions): Promise<CommentsOut
       state: pr.state,
       mergeable: pr.mergeable,
       head: pr.head.ref,
+      headOwner: pr.head.repo?.owner.login ?? null,
       base: pr.base.ref,
       url: pr.html_url,
     },

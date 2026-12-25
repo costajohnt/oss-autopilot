@@ -1590,6 +1590,7 @@ describe('comments command', () => {
     state: 'open',
     mergeable: true,
     head: 'fix/flaky',
+    headOwner: 'me',
     base: 'main',
     url: PR_URL,
   };

@@ -5,6 +5,7 @@
     "state": "open",
     "mergeable": null,
     "head": "feature/quiet",
+    "headOwner": null,
     "base": "main",
     "url": "https://github.com/owner/repo/pull/99"
   },

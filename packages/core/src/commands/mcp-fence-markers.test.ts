@@ -6,7 +6,8 @@
  *
  * Each case lists the fields the marker must reach, so a new field fails the
  * test until it is fenced and listed. Not covered: `daily`, `status`,
- * `startup`, `search`, `features`, `vet`, `vet-list`, `repo-vet`, `policy-get`.
+ * `startup`, `search`, `features`, `vet`, `vet-list`, `repo-vet`, `policy-get`,
+ * `pr-create`, `state-show`, `work-list`, `strategy`.
  */
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { fakeOctokit } from '../test-lib/fake-fork-github.js';
