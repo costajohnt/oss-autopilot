@@ -174,9 +174,9 @@ const MOST = '(?:mostly|mainly|primarily|predominantly|overwhelmingly|largely|he
 const ALL_OR_MOST = `(?:entirely|fully|wholly|purely|solely|completely|exclusively|${MOST})`;
 const AMOUNT = `(?:${ALL_OR_MOST}|${SOME}|100%)`;
 
-/** What a rule can narrow itself to: prose and art, or one place in the code. */
+/** What a rule can narrow itself to: prose and art, or one place in the code. Not "modules", which is all of them. */
 const NARROW_PLACE =
-  '(?:text|body|titles?|wording|logs?|notes?|sections?|readme|wiki|newsletter|documents?|specifications?|locales?|music|sounds?|audio|assets|website|blog|modules?|director(?:y|ies)|folders?|packages?|crates?|components?|subsystems?|tests?|examples?|tutorials?)';
+  '(?:text|body|titles?|wording|logs?|notes?|sections?|readme|wiki|newsletter|documents?|specifications?|locales?|music|sounds?|audio|assets|website|blog|module|director(?:y|ies)|folders?|packages?|crates?|components?|subsystems?|tests?|examples?|tutorials?)';
 /**
  * The work a "must be" or "must not be" rule is about: "all code", "any code or
  * tests", "contributions to this project", "code you submit". Not a part of it
