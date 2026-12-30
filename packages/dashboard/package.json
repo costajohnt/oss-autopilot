@@ -34,7 +34,7 @@
   },
   "devDependencies": {
     "@fontsource/jetbrains-mono": "^6.0.1",
-    "@fontsource/plus-jakarta-sans": "^5.3.1",
+    "@fontsource/plus-jakarta-sans": "^6.0.1",
     "@preact/preset-vite": "^2.10.6",
     "@testing-library/preact": "^3.2.6",
     "@types/canvas-confetti": "^1.9.0",
