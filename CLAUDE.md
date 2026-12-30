@@ -118,8 +118,8 @@ pnpm run build            # Build all packages; the dashboard and MCP tests need
 pnpm test                 # Run all tests (vitest run)
 pnpm run test:watch       # Run tests in watch mode (vitest)
 pnpm run bundle           # Rebuild CLI bundle (esbuild → packages/core/dist/cli.bundle.cjs)
-pnpm start -- daily       # Run CLI via tsx (dev mode, no bundle needed)
-pnpm start -- daily --json  # Test JSON output format
+pnpm start daily       # Run CLI via tsx (dev mode, no bundle needed)
+pnpm start daily --json  # Test JSON output format
 ```
 
 ### Running a single test
@@ -137,8 +137,8 @@ npx vitest src/core/state.test.ts               # Watch mode for one file
 
 ```bash
 # Via tsx (development — no bundle needed):
-pnpm start -- status --json
-pnpm start -- daily --json
+pnpm start status --json
+pnpm start daily --json
 
 # Via bundle (production — must run pnpm run bundle first):
 GITHUB_TOKEN=$(gh auth token) node packages/core/dist/cli.bundle.cjs daily --json
