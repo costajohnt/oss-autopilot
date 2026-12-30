@@ -60,18 +60,16 @@ export function MergedPRList({ mergedPRs, repoMetadata, onBack }: MergedPRListPr
       <th
         class={className}
         scope="col"
-        onClick={() => toggleSort(key)}
-        onKeyDown={(e) => {
-          if (e.key === 'Enter' || e.key === ' ') {
-            e.preventDefault();
-            toggleSort(key);
-          }
-        }}
-        tabIndex={0}
-        role="button"
         aria-sort={sortKey === key ? (sortDir === 'asc' ? 'ascending' : 'descending') : undefined}
       >
-        {label} {arrow && <span class="sort-arrow">{arrow}</span>}
+        <button class="sortable-th-button" type="button" onClick={() => toggleSort(key)}>
+          {label}{' '}
+          {arrow && (
+            <span class="sort-arrow" aria-hidden="true">
+              {arrow}
+            </span>
+          )}
+        </button>
       </th>
     );
   }

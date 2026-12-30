@@ -153,37 +153,42 @@ describe('MergedPRList', () => {
   });
 
   it('sorts by stars descending on click', () => {
-    const { container } = render(<MergedPRList mergedPRs={prs} repoMetadata={repoMetadata} onBack={() => {}} />);
-    const starsHeader = container.querySelectorAll('.sortable-th')[1]!;
-    fireEvent.click(starsHeader);
+    const { container, getByRole } = render(
+      <MergedPRList mergedPRs={prs} repoMetadata={repoMetadata} onBack={() => {}} />,
+    );
+    fireEvent.click(getByRole('button', { name: 'Stars' }));
     const links = container.querySelectorAll('.merged-table-pr-link');
     expect(links[0]!.textContent).toBe('a/b#1'); // 5000 stars
     expect(links[1]!.textContent).toBe('c/d#2'); // 200 stars
   });
 
   it('toggles sort direction on second click', () => {
-    const { container } = render(<MergedPRList mergedPRs={prs} repoMetadata={repoMetadata} onBack={() => {}} />);
-    const starsHeader = container.querySelectorAll('.sortable-th')[1]!;
-    fireEvent.click(starsHeader); // desc
-    fireEvent.click(starsHeader); // asc
+    const { container, getByRole } = render(
+      <MergedPRList mergedPRs={prs} repoMetadata={repoMetadata} onBack={() => {}} />,
+    );
+    const starsButton = getByRole('button', { name: 'Stars' });
+    fireEvent.click(starsButton); // desc
+    fireEvent.click(starsButton); // asc
     const links = container.querySelectorAll('.merged-table-pr-link');
     expect(links[0]!.textContent).toBe('c/d#2'); // 200 stars (asc)
     expect(links[1]!.textContent).toBe('a/b#1'); // 5000 stars
   });
 
   it('sorts by repo name ascending on click', () => {
-    const { container } = render(<MergedPRList mergedPRs={prs} repoMetadata={repoMetadata} onBack={() => {}} />);
-    const prHeader = container.querySelectorAll('.sortable-th')[0]!;
-    fireEvent.click(prHeader);
+    const { container, getByRole } = render(
+      <MergedPRList mergedPRs={prs} repoMetadata={repoMetadata} onBack={() => {}} />,
+    );
+    fireEvent.click(getByRole('button', { name: 'PR' }));
     const links = container.querySelectorAll('.merged-table-pr-link');
     expect(links[0]!.textContent).toBe('a/b#1');
     expect(links[1]!.textContent).toBe('c/d#2');
   });
 
   it('sorts by language alphabetically on click', () => {
-    const { container } = render(<MergedPRList mergedPRs={prs} repoMetadata={repoMetadata} onBack={() => {}} />);
-    const langHeader = container.querySelectorAll('.sortable-th')[2]!;
-    fireEvent.click(langHeader);
+    const { container, getByRole } = render(
+      <MergedPRList mergedPRs={prs} repoMetadata={repoMetadata} onBack={() => {}} />,
+    );
+    fireEvent.click(getByRole('button', { name: 'Language' }));
     const links = container.querySelectorAll('.merged-table-pr-link');
     // Python < TypeScript alphabetically
     expect(links[0]!.textContent).toBe('c/d#2'); // Python
@@ -195,21 +200,32 @@ describe('MergedPRList', () => {
     const arrow = container.querySelector('.sort-arrow');
     expect(arrow).toBeTruthy();
     expect(arrow?.textContent).toBe('\u{25BC}'); // ▼ desc
+    expect(arrow?.getAttribute('aria-hidden')).toBe('true');
   });
 
   it('handles sorting without repoMetadata', () => {
-    const { container } = render(<MergedPRList mergedPRs={prs} onBack={() => {}} />);
-    const starsHeader = container.querySelectorAll('.sortable-th')[1]!;
-    fireEvent.click(starsHeader);
+    const { container, getByRole } = render(<MergedPRList mergedPRs={prs} onBack={() => {}} />);
+    fireEvent.click(getByRole('button', { name: 'Stars' }));
     // Should not crash — all stars default to 0
     const links = container.querySelectorAll('.merged-table-pr-link');
     expect(links).toHaveLength(2);
   });
 
-  it('sortable headers are keyboard-accessible', () => {
-    const { container } = render(<MergedPRList mergedPRs={prs} onBack={() => {}} />);
-    const th = container.querySelector('th.sortable-th');
-    expect(th?.getAttribute('tabindex')).toBe('0');
-    expect(th?.getAttribute('role')).toBe('button');
+  it('exposes four columnheader roles with aria-sort and inner sort buttons', () => {
+    const { getAllByRole, getByRole } = render(<MergedPRList mergedPRs={prs} onBack={() => {}} />);
+    const headers = getAllByRole('columnheader');
+    expect(headers).toHaveLength(4);
+    expect(headers[3]!.getAttribute('aria-sort')).toBe('descending');
+    expect(headers[0]!.getAttribute('aria-sort')).toBeNull();
+    expect(headers[0]!.getAttribute('role')).toBeNull();
+
+    const starsButton = getByRole('button', { name: 'Stars' });
+    expect(starsButton.getAttribute('type')).toBe('button');
+    fireEvent.click(starsButton);
+    expect(headers[1]!.getAttribute('aria-sort')).toBe('descending');
+    expect(headers[3]!.getAttribute('aria-sort')).toBeNull();
+
+    fireEvent.click(starsButton);
+    expect(headers[1]!.getAttribute('aria-sort')).toBe('ascending');
   });
 });
