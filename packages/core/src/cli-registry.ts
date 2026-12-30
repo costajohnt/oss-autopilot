@@ -758,7 +758,7 @@ export const commands: CLICommandDef[] = [
       program
         .command('vet-list')
         .description('Re-vet all available issues in your curated issue list (#764)')
-        .option('--path <file>', 'Path to issue list file (auto-detected if not specified)')
+        .option('--path <file>', 'Path to issue list file (defaults to the configured issueListPath)')
         .option('--concurrency <n>', 'Max parallel vet operations (default: 5)')
         .option('--prune', 'After vetting, remove completed/skipped/low-score items from the file')
         .option('--json', 'Output as JSON')
@@ -828,7 +828,7 @@ export const commands: CLICommandDef[] = [
         .description(
           'Fill missing outcome-ledger fields: opened date, closing issue, close reason, list vet score (#1824)',
         )
-        .option('--path <file>', 'Path to issue list file (auto-detected if not specified)')
+        .option('--path <file>', 'Path to issue list file (defaults to the configured issueListPath)')
         .option('--json', 'Output as JSON')
         .action((options) =>
           executeAction(

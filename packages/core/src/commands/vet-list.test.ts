@@ -3,6 +3,7 @@
  */
 
 import { describe, it, expect, vi, beforeEach } from 'vitest';
+import { ValidationError } from '../core/errors.js';
 import type { VetOutput } from '../formatters/json.js';
 
 const mockVetIssue = vi.fn();
@@ -778,7 +779,9 @@ describe('runVetList', () => {
   it('should throw when no issue list is found and no path provided', async () => {
     mockDetectIssueList.mockReturnValue(undefined);
 
-    await expect(runVetList()).rejects.toThrow('No issue list found');
+    const rejection = runVetList();
+    await expect(rejection).rejects.toThrow(ValidationError);
+    await expect(rejection).rejects.toThrow(/--path.*setup --set issueListPath=<absolute path>/);
   });
 
   it('should return empty results for an empty list', async () => {
