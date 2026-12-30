@@ -355,6 +355,7 @@ Bug fixes, new agents, CLI improvements, and documentation are all welcome. [CON
 git clone https://github.com/costajohnt/oss-autopilot.git
 cd oss-autopilot
 pnpm install
+pnpm run build                  # the dashboard and MCP tests need it
 pnpm test
 pnpm start -- daily --json      # run the CLI from source
 claude --plugin-dir .           # load your checkout as the plugin

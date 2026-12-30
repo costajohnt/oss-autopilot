@@ -114,6 +114,7 @@ This project uses **pnpm** for development. Root scripts delegate to `packages/c
 
 ```bash
 pnpm install              # Install all workspace dependencies
+pnpm run build            # Build all packages; the dashboard and MCP tests need it
 pnpm test                 # Run all tests (vitest run)
 pnpm run test:watch       # Run tests in watch mode (vitest)
 pnpm run bundle           # Rebuild CLI bundle (esbuild → packages/core/dist/cli.bundle.cjs)
