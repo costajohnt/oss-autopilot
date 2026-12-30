@@ -2,18 +2,27 @@
 
 Thanks for your interest in contributing! This project helps developers manage their open source contributions, and we welcome contributions of all kinds.
 
+## What to expect
+
+- I aim to reply to every issue and pull request within two days. If you've waited a week, comment on it. A
+  reminder is welcome.
+- A review says what has to change before merging. I may fix small leftovers myself afterwards.
+- If I can't take a change, I'll tell you why.
+- AI tools are fine, and I use them too. Read and run the change yourself first, and say what you tested.
+- Release notes credit the people whose changes are in them.
+
 ## Getting Started
 
 ### Prerequisites
 
 - Node.js 22+
-- [pnpm](https://pnpm.io/) (install: `corepack enable && corepack prepare pnpm@latest --activate`)
+- [pnpm](https://pnpm.io/) (install: `corepack enable`, or `npm install -g pnpm@10.27.0` if your Node.js has no corepack)
 - GitHub CLI (`gh`) authenticated: `gh auth login`
 
 ### Setup
 
 ```bash
-# Clone your fork
+# Fork the repository on GitHub, then clone your fork
 git clone https://github.com/YOUR_USERNAME/oss-autopilot.git
 cd oss-autopilot
 
@@ -53,7 +62,9 @@ oss-autopilot/
 ### 1. Find an Issue
 
 - Check [issues labeled "good first issue"](https://github.com/costajohnt/oss-autopilot/labels/good%20first%20issue)
-- Or [issues labeled "help wanted"](https://github.com/costajohnt/oss-autopilot/labels/help%20wanted)
+- Or [issues labeled "help wanted"](https://github.com/costajohnt/oss-autopilot/labels/help%20wanted), which are larger or need some digging
+
+Comment on the issue before you start, so two people don't do the same work. For something larger that has no issue yet, open one first.
 
 ### 2. Create a Branch
 
