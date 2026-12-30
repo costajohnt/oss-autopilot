@@ -52,7 +52,12 @@ function IssueItem({ issue, onAction }: IssueItemProps) {
         </p>
       )}
       {onAction && (
-        <button class="issue-item-dismiss" aria-label="Dismiss" disabled={busy} onClick={handleDismiss}>
+        <button
+          class="issue-item-dismiss"
+          aria-label={`Dismiss ${issue.repo}#${issue.number}`}
+          disabled={busy}
+          onClick={handleDismiss}
+        >
           ×
         </button>
       )}

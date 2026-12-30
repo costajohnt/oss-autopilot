@@ -63,12 +63,16 @@ describe('IssueList', () => {
     expect(container.textContent).toContain('7d since your comment');
   });
 
-  it('renders dismiss button for each issue', () => {
-    const issues = [makeIssueResponse()];
+  it('renders dismiss button with unique accessible name for each issue', () => {
+    const issues = [
+      makeIssueResponse({ repo: 'org/one', number: 12 }),
+      makeIssueResponse({ repo: 'org/two', number: 34, url: 'https://github.com/org/two/issues/34' }),
+    ];
     const { container } = render(<IssueList issues={issues} onAction={async () => {}} />);
-    const btn = container.querySelector('.issue-item-dismiss');
-    expect(btn).not.toBeNull();
-    expect(btn?.getAttribute('aria-label')).toBe('Dismiss');
+    const buttons = container.querySelectorAll('.issue-item-dismiss');
+    expect(buttons).toHaveLength(2);
+    expect(buttons[0]?.getAttribute('aria-label')).toBe('Dismiss org/one#12');
+    expect(buttons[1]?.getAttribute('aria-label')).toBe('Dismiss org/two#34');
   });
 
   it('calls onAction with dismiss_issue_response when dismiss is clicked', async () => {
