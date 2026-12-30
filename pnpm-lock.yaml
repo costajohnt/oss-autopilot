@@ -81,8 +81,8 @@ importers:
         specifier: ^22.0.1
         version: 22.0.1
       '@oss-scout/core':
-        specifier: ^1.14.2
-        version: 1.14.2(@octokit/core@7.0.6)
+        specifier: ^1.15.0
+        version: 1.15.0(@octokit/core@7.0.6)
       commander:
         specifier: ^15.1.0
         version: 15.1.0
@@ -121,8 +121,8 @@ importers:
         specifier: ^1.9.4
         version: 1.9.4
       chart.js:
-        specifier: ^4.6.3
-        version: 4.6.3
+        specifier: ^4.6.4
+        version: 4.6.4
       preact:
         specifier: ^11.3.0
         version: 11.3.0(preact-render-to-string@6.6.6)
@@ -722,8 +722,8 @@ packages:
     resolution: {integrity: sha512-gLyJlPHPZYdAk1JENA9LeHejZe1Ti77/pTeFm/nMXmQH/HFZlcS/O2XJB+L8fkbrNSqhdtlvjBVjxwUYanNH5Q==}
     engines: {node: '>=8.0.0'}
 
-  '@oss-scout/core@1.14.2':
-    resolution: {integrity: sha512-fvym6DCLJFhBdxHwmIRkN2N68K1h5reW2gXLRdxWEX3mRdujmf5B32G+B+46WRn/ARZHGZu7MtR7cRW1lWBQ5g==}
+  '@oss-scout/core@1.15.0':
+    resolution: {integrity: sha512-Uj0GU9SJRTcYP5comYa04NvkuMjU3xg0THT6RFNoyjhTkMLCzZY0mWvmkZK0ut6kA8IDEOpEvdh/h6reH9YTYg==}
     engines: {node: '>=20.0.0'}
     hasBin: true
 
@@ -1281,8 +1281,8 @@ packages:
   character-entities@2.0.2:
     resolution: {integrity: sha512-shx7oQ0Awen/BRIdkjkvz54PnEEI/EjwXDSIZp86/KKdbafHh1Df/RYGBhn4hbe2+uKC9FnT5UCEdyPz3ai9hQ==}
 
-  chart.js@4.6.3:
-    resolution: {integrity: sha512-KbF9XJ3USE/eqhh5yNJh5fNIu/yDtVabYaNk2SueG86wpmN4XPAp+EAiOsTMQWdvnhUEDfvqd3RJuM37cWEKXg==}
+  chart.js@4.6.4:
+    resolution: {integrity: sha512-gY/VvLgTTN1lLn3CPDjkaNp3SGj8rYbE0mQy3DAGJO4Gi8wyRz3045j8srUntjZpJCwErHBJ/bww1X9OGnZdAQ==}
     engines: {pnpm: '>=12'}
 
   ci-info@4.4.0:
@@ -2860,7 +2860,7 @@ snapshots:
 
   '@opentelemetry/api@1.9.1': {}
 
-  '@oss-scout/core@1.14.2(@octokit/core@7.0.6)':
+  '@oss-scout/core@1.15.0(@octokit/core@7.0.6)':
     dependencies:
       '@octokit/plugin-retry': 8.1.1(@octokit/core@7.0.6)
       '@octokit/plugin-throttling': 11.0.5(@octokit/core@7.0.6)
@@ -3351,7 +3351,7 @@ snapshots:
 
   character-entities@2.0.2: {}
 
-  chart.js@4.6.3:
+  chart.js@4.6.4:
     dependencies:
       '@kurkle/color': 0.6.6
 
