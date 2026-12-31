@@ -1740,11 +1740,18 @@ a:hover {
   user-select: none;
 }
 
+/* The button fills the cell, so the whole header stays clickable. */
+.merged-table .sortable-th {
+  padding: 0;
+}
+
 .sortable-th-button {
   appearance: none;
   background: none;
   border: 0;
-  padding: 0;
+  box-sizing: border-box;
+  width: 100%;
+  padding: var(--sp-2) var(--sp-4);
   margin: 0;
   font: inherit;
   color: inherit;
