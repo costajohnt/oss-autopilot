@@ -73,10 +73,11 @@ overrides:
   # GHSA-ghv9-86vm-4v8m, GHSA-m6qr-m48x-3xhh and GHSA-w3gc-668g-rf8f affect
   # < 7.1.1. Kept on 7.x: cross-spawn 8 is a new major.
   cross-spawn: '^7.1.1'
-  # Dev-only, transitive via eslint-plugin-import-x, which had 11.0.9
-  # locked. GHSA-3924-r96c-gp9w affects 11.0.6 to 11.0.9. Scoped to the 11.x
+  # Dev-only, transitive via eslint and several of its plugins.
+  # GHSA-3924-r96c-gp9w affects 11.0.6 to 11.0.9, and GHSA-p9q2-3w37-w9wr
+  # affects 11.x below 11.0.25. Scoped to the 11.x
   # line on purpose: typedoc asks for minimatch ^10 and calls an internal
   # (`matchOne`) that 11 removed, so forcing it up breaks `docs:check`. Its
   # 10.2.x copy stays until typedoc supports 11 (GHSA-g3hv-75wg-m249 and
   # GHSA-c859-jr93-m5j4 have no patched 10.x release).
-  'minimatch@>=11.0.0 <11.0.10': '^11.0.10'
+  'minimatch@^11.0.0': '^11.0.25'
