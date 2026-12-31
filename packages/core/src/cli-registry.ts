@@ -242,7 +242,7 @@ export const commands: CLICommandDef[] = [
     register(program) {
       program
         .command('manifest')
-        .description('Print the CLI contract (registered commands + version) for plugin/MCP introspection (#1190)')
+        .description('Print the CLI contract (registered commands + version) for plugin/MCP introspection')
         .option('--json', 'Output as JSON')
         .action(async (options) => {
           const { ManifestOutputSchema } = await import('./formatters/json.js');
@@ -357,7 +357,7 @@ export const commands: CLICommandDef[] = [
       program
         .command('strategy')
         .description(
-          'On-demand contribution-strategy snapshot via the typed `computeStrategy` function (#1243). ' +
+          'On-demand contribution-strategy snapshot via the typed `computeStrategy` function. ' +
             'Always runs against local state regardless of the auto-display cadence gate; returns ' +
             'null + message when fewer than the minimum tracked PRs are available.',
         )
@@ -419,7 +419,7 @@ export const commands: CLICommandDef[] = [
         .command('state')
         .description(
           'Manage state persistence (local/gist). Gist mode uses ETag-based optimistic concurrency: ' +
-            'a concurrent push from another machine surfaces as a CONCURRENCY error rather than silently overwriting (#1115).',
+            'a concurrent push from another machine surfaces as a CONCURRENCY error rather than silently overwriting.',
         )
         .option('--show', 'Display current persistence mode and Gist ID')
         .option('--sync', 'Force push state to Gist (no-op if not in Gist mode)')
@@ -691,7 +691,7 @@ export const commands: CLICommandDef[] = [
     register(program) {
       program
         .command('verify-issue <issue-url>')
-        .description('Deterministically verify issue state and linked-PR claims before vetting (#1353, #1354)')
+        .description('Deterministically verify issue state and linked-PR claims before vetting')
         .option('--json', 'Output as JSON')
         .action(async (issueUrl, options) => {
           const { VerifyIssueOutputSchema } = await import('./formatters/json.js');
@@ -724,7 +724,7 @@ export const commands: CLICommandDef[] = [
     register(program) {
       program
         .command('issue-thread <issue-url>')
-        .description('Read an issue title, body and comments, each fenced as untrusted content (#1932)')
+        .description('Read an issue title, body and comments, each fenced as untrusted content')
         .option('--json', 'Output as JSON')
         .action(async (issueUrl: string, options: { json?: boolean }) => {
           const { IssueThreadOutputSchema } = await import('./formatters/json.js');
@@ -757,7 +757,7 @@ export const commands: CLICommandDef[] = [
     register(program) {
       program
         .command('vet-list')
-        .description('Re-vet all available issues in your curated issue list (#764)')
+        .description('Re-vet all available issues in your curated issue list')
         .option('--path <file>', 'Path to issue list file (defaults to the configured issueListPath)')
         .option('--concurrency <n>', 'Max parallel vet operations (default: 5)')
         .option('--prune', 'After vetting, remove completed/skipped/low-score items from the file')
@@ -825,9 +825,7 @@ export const commands: CLICommandDef[] = [
     register(program) {
       program
         .command('ledger-backfill')
-        .description(
-          'Fill missing outcome-ledger fields: opened date, closing issue, close reason, list vet score (#1824)',
-        )
+        .description('Fill missing outcome-ledger fields: opened date, closing issue, close reason, list vet score')
         .option('--path <file>', 'Path to issue list file (defaults to the configured issueListPath)')
         .option('--json', 'Output as JSON')
         .action((options) =>
@@ -858,7 +856,7 @@ export const commands: CLICommandDef[] = [
     register(program) {
       program
         .command('eval')
-        .description('Calibration and outcome report from the outcome ledger (#1825)')
+        .description('Calibration and outcome report from the outcome ledger')
         .option('--json', 'Output as JSON')
         .action((options) =>
           executeAction(
@@ -910,7 +908,7 @@ export const commands: CLICommandDef[] = [
     register(program) {
       program
         .command('list-move-tier <issue-url>')
-        .description('Move an issue between Pursue / Maybe / Skip sections of a curated list (#1107)')
+        .description('Move an issue between Pursue / Maybe / Skip sections of a curated list')
         .requiredOption('--tier <tier>', 'Target tier: pursue, maybe, or skip')
         .option('--list-path <file>', 'Path to the markdown issue list (defaults to the configured issueListPath)')
         .option('--json', 'Output as JSON')
@@ -953,7 +951,7 @@ export const commands: CLICommandDef[] = [
     register(program) {
       program
         .command('list-mark-done <issue-url>')
-        .description('Mark an issue line in a curated list as done with strikethrough + Done sub-bullet (#1299)')
+        .description('Mark an issue line in a curated list as done with strikethrough + Done sub-bullet')
         .requiredOption('--pr-url <url>', 'PR URL to record on the Done sub-bullet')
         .requiredOption('--pr-status <text>', 'Trailing status, e.g. "merged" or "CI passing"')
         .option('--list-path <file>', 'Path to the markdown issue list (defaults to the configured issueListPath)')
@@ -1026,7 +1024,7 @@ export const commands: CLICommandDef[] = [
     register(program) {
       program
         .command('compliance-score <pr-url>')
-        .description('Score a PR against opensource.guide best practices (#1245)')
+        .description('Score a PR against opensource.guide best practices')
         .option('--json', 'Output as JSON')
         .action(async (prUrl, options) => {
           const { ComplianceScoreOutputSchema } = await import('./formatters/json.js');
@@ -1694,9 +1692,7 @@ export const commands: CLICommandDef[] = [
     register(program) {
       const group = program
         .command('work')
-        .description(
-          'Record which items are being worked on: background implementations and PRs under Tier 2 work (#1856, #1852)',
-        );
+        .description('Record which items are being worked on: background implementations and PRs under Tier 2 work');
 
       group
         .command('claim <url>')
@@ -2140,7 +2136,7 @@ export const commands: CLICommandDef[] = [
     register(program) {
       const group = program
         .command('overnight')
-        .description('Overnight prepare-and-queue run: daily check, morning report, no external side effects (#1574)');
+        .description('Overnight prepare-and-queue run: daily check, morning report, no external side effects');
 
       group
         .command('run', { isDefault: true })
@@ -2196,7 +2192,7 @@ export const commands: CLICommandDef[] = [
 
       group
         .command('implement-blocked')
-        .description("Record that tonight's list issue could not be implemented, so the next run moves on (#1715)")
+        .description("Record that tonight's list issue could not be implemented, so the next run moves on")
         .requiredOption('--url <url>', 'The issue URL from the report\'s "Implement tonight" line')
         .option('--note <text>', 'Why it was blocked')
         .option('--from-report <file>', "File holding the preparer's four-line report; supplies the note")
@@ -2240,7 +2236,7 @@ export const commands: CLICommandDef[] = [
       group
         .command('report')
         .description(
-          'Print the latest morning report: the local file, or the copy the overnight machine published to the Gist (#1698)',
+          'Print the latest morning report: the local file, or the copy the overnight machine published to the Gist',
         )
         .option('--json', 'Output as JSON')
         .action(async (options) => {
@@ -2266,7 +2262,7 @@ export const commands: CLICommandDef[] = [
       group
         .command('push-prep')
         .description(
-          'Push the prepared branches of the latest run to prep/* on your fork (#1698). Post-tick step for a scheduler; the model never runs it',
+          'Push the prepared branches of the latest run to prep/* on your fork. Post-tick step for a scheduler; the model never runs it',
         )
         .option('--dry-run', 'Resolve targets and print the plan without pushing')
         .option('--json', 'Output as JSON')
@@ -2437,7 +2433,7 @@ Load it with:
     register(program) {
       const group = program
         .command('guidelines')
-        .description('Manage per-repo learning guidelines extracted from PR feedback (#867)');
+        .description('Manage per-repo learning guidelines extracted from PR feedback');
 
       group
         .command('list')
@@ -2509,9 +2505,7 @@ Load it with:
 
       group
         .command('mark-extracted')
-        .description(
-          'Stamp learningsExtractedAt on fetched PRs of a repo so daily stops reporting them as unextracted (#1696)',
-        )
+        .description('Stamp learningsExtractedAt on fetched PRs of a repo so daily stops reporting them as unextracted')
         .requiredOption('--repo <owner/repo>', 'Repository identifier')
         .option('--json', 'Output as JSON')
         .action(async (options) => {
@@ -2529,7 +2523,7 @@ Load it with:
       group
         .command('mark-proposed')
         .description(
-          'Record that the guideline proposal file for a repo waits for review on this machine, so other machines do not re-extract it (#2041)',
+          'Record that the guideline proposal file for a repo waits for review on this machine, so other machines do not re-extract it',
         )
         .requiredOption('--repo <owner/repo>', 'Repository identifier')
         .option('--json', 'Output as JSON')
@@ -2622,7 +2616,7 @@ Load it with:
     register(program) {
       const group = program
         .command('policy')
-        .description('Per-repo contribution policy: AI policy, disclosure, CLA, commit rules, PR gate (#1953)');
+        .description('Per-repo contribution policy: AI policy, disclosure, CLA, commit rules, PR gate');
 
       group
         .command('get')
