@@ -449,6 +449,7 @@ describe('overnight git environment (#1937)', () => {
       expect(pushUrls).toHaveLength(5);
       expect(pushUrls.every((line) => line.includes(`\t${PUSH_DISABLED_URL}me/r.git `))).toBe(true);
     },
+    30_000, // Seven git processes; a loaded macOS runner took more than the default 5 s.
   );
 
   it('isScheduleCurrent accepts what this version renders and rejects an older rule set or environment', () => {
