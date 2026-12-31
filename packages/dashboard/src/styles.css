@@ -1737,12 +1737,27 @@ a:hover {
 /* === Sortable Table Headers === */
 
 .sortable-th {
-  cursor: pointer;
   user-select: none;
+}
+
+.sortable-th-button {
+  appearance: none;
+  background: none;
+  border: 0;
+  padding: 0;
+  margin: 0;
+  font: inherit;
+  color: inherit;
+  letter-spacing: inherit;
+  text-transform: inherit;
+  text-align: inherit;
+  cursor: pointer;
+  display: inline-flex;
+  align-items: center;
   transition: color 0.15s;
 }
 
-.sortable-th:hover {
+.sortable-th-button:hover {
   color: var(--text-primary);
 }
 
