@@ -589,6 +589,21 @@ describe('CLI argument parsing', () => {
     return undefined;
   }
 
+  it('no help text contains an internal issue number', () => {
+    const found: string[] = [];
+    const check = (cmd: Command, path: string): void => {
+      const texts = [
+        cmd.description(),
+        ...cmd.options.map((option) => option.description),
+        ...cmd.registeredArguments.map((argument) => argument.description),
+      ];
+      found.push(...texts.filter((text) => /#\d/.test(text)).map((text) => `${path}: ${text}`));
+      for (const sub of cmd.commands) check(sub, `${path} ${sub.name()}`);
+    };
+    check(program, program.name());
+    expect(found).toEqual([]);
+  });
+
   it('every command should have --json option (except serve and parent groups)', () => {
     const commandNames = commands.map((c) => c.name);
 
