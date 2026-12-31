@@ -901,8 +901,9 @@ export function reloadStateIfChanged(lastLoaded: StateFileIdentity | null): Load
     current = statIdentitySync(statePath);
   } catch (error) {
     if (errnoCode(error) !== 'ENOENT') throw error;
-    // File deleted: benign, keep the current in-memory state.
-    warn(MODULE, `Failed to reload state from disk: ${errorMessage(error)}`);
+    // Benign either way, keep the current in-memory state. Only a file that was
+    // loaded before can have gone missing: on a fresh install there never was one (#2282).
+    if (lastLoaded !== null) warn(MODULE, `Failed to reload state from disk: ${errorMessage(error)}`);
     return null;
   }
   if (lastLoaded !== null && isSameIdentity(current, lastLoaded)) return null;

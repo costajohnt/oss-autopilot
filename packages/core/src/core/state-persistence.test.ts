@@ -5,7 +5,7 @@
 
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import { StateManager, acquireLock, releaseLock, atomicWriteFileSync, resetStateManager } from './state.js';
-import { saveState, createFreshState, loadState } from './state-persistence.js';
+import { saveState, createFreshState, loadState, reloadStateIfChanged } from './state-persistence.js';
 import { ConcurrencyError } from './errors.js';
 import * as fs from 'node:fs';
 import * as path from 'node:path';
@@ -1113,6 +1113,35 @@ describe('reloadStateIfChanged additional edge cases', () => {
     expect(sm.reloadIfChanged()).toBe(false);
 
     fs.chmodSync(statePath, 0o600);
+  });
+
+  describe('when there is no state file (#2282)', () => {
+    let errorSpy: ReturnType<typeof vi.spyOn>;
+
+    beforeEach(() => {
+      errorSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
+    });
+
+    afterEach(() => {
+      errorSpy.mockRestore();
+    });
+
+    it('does not warn when no file was ever loaded', () => {
+      expect(reloadStateIfChanged(null)).toBeNull();
+      expect(errorSpy).not.toHaveBeenCalled();
+    });
+
+    it('warns when a file that was loaded has disappeared', () => {
+      const statePath = path.join(mockTmpDir, 'state.json');
+      fs.writeFileSync(statePath, JSON.stringify(makeCurrentState()), { mode: 0o600 });
+      const { fileId } = loadState();
+      expect(fileId).not.toBeNull();
+      fs.rmSync(statePath);
+      errorSpy.mockClear();
+
+      expect(reloadStateIfChanged(fileId)).toBeNull();
+      expect(errorSpy).toHaveBeenCalledWith(expect.stringContaining('Failed to reload state from disk'));
+    });
   });
 });
 

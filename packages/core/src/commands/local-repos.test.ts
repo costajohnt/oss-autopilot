@@ -438,6 +438,52 @@ describe('runLocalRepos', () => {
     expect(result).toEqual(expect.objectContaining({ fromCache: false }));
   });
 
+  describe('missing folders (#2283)', () => {
+    const real = path.resolve('/real');
+    const nope = path.resolve('/nope');
+    let errorSpy: ReturnType<typeof vi.spyOn>;
+
+    beforeEach(() => {
+      errorSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
+    });
+
+    afterEach(() => errorSpy.mockRestore());
+
+    it('warns when a --paths folder does not exist', async () => {
+      expect(await runLocalRepos({ paths: ['/nope'] })).toMatchObject({ repos: {}, scanPaths: [nope] });
+      expect(errorSpy.mock.calls).toEqual([[`Warning: folder not found: ${nope}`]]);
+    });
+
+    it('warns about the missing folder and still scans the real one', async () => {
+      mockExistsSync.mockImplementation((p) => p === real);
+      mockDirectoryTree({
+        [real]: [directoryEntry('my-repo')],
+        [path.join(real, 'my-repo')]: [directoryEntry('.git')],
+      });
+      mockExecFileSync.mockImplementation(((_cmd: string, args: string[]) =>
+        args.includes('remote') ? 'https://github.com/owner/my-repo.git\n' : 'main\n') as never);
+
+      const result = await runLocalRepos({ paths: ['/nope', '/real'] });
+
+      expect(Object.keys(result.repos)).toEqual(['owner/my-repo']);
+      expect(errorSpy.mock.calls).toEqual([[`Warning: folder not found: ${nope}`]]);
+    });
+
+    it('does not print this warning without --paths', async () => {
+      const localConfigPath = getLocalConfigPath();
+      actualFs.mkdirSync(path.dirname(localConfigPath), { recursive: true });
+      actualFs.writeFileSync(localConfigPath, JSON.stringify({ localRepoScanPaths: ['/gone'] }));
+      mockExistsSync.mockImplementation((p) => p === localConfigPath);
+
+      try {
+        expect(await runLocalRepos({ scan: true })).toMatchObject({ scanPaths: ['/gone'] });
+        expect(errorSpy).not.toHaveBeenCalledWith(expect.stringContaining('folder not found'));
+      } finally {
+        actualFs.rmSync(localConfigPath, { force: true });
+      }
+    });
+  });
+
   it('scans the local scan roots, not the synced ones (#2010)', async () => {
     const localConfigPath = getLocalConfigPath();
     actualFs.mkdirSync(path.dirname(localConfigPath), { recursive: true });
