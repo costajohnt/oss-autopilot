@@ -187,6 +187,14 @@ export async function runLocalRepos(options: LocalReposOptions): Promise<LocalRe
     };
   }
 
+  // A mistyped --paths folder must not look like one without clones (#2283).
+  // On stderr, so --json output on stdout stays valid.
+  if (options.paths) {
+    for (const missing of scanPaths.filter((p) => !fs.existsSync(p))) {
+      console.error(`Warning: folder not found: ${missing}`);
+    }
+  }
+
   const repos = scanForRepos(scanPaths);
   const cachedAt = new Date().toISOString();
 
