@@ -233,7 +233,9 @@ export async function runVetList(options: VetListOptions = {}): Promise<VetListO
   if (!issueListPath) {
     const detected = detectIssueList();
     if (!detected) {
-      throw new Error('No issue list found. Provide a path with --path or configure issueListPath in settings.');
+      throw new ValidationError(
+        'No issue list found. Provide a path with --path or run `oss-autopilot setup --set issueListPath=<absolute path>`.',
+      );
     }
     issueListPath = detected.path;
   }
