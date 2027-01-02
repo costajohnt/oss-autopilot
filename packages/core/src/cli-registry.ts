@@ -2348,7 +2348,8 @@ Load it with:
             } else if (options.json) {
               outputJson(data);
             } else {
-              console.log(`\nOSS Contribution Stats (@${data.username})\n`);
+              const user = data.username ? ` (@${data.username})` : '';
+              console.log(`\nOSS Contribution Stats${user}\n`);
               console.log(`  Merged PRs:        ${data.totalMerged}`);
               console.log(`  Closed PRs:        ${data.totalClosed}`);
               console.log(`  Merge Rate:        ${data.mergeRateFormatted}`);

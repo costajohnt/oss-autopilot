@@ -105,6 +105,12 @@ describe('formatStatsMarkdown', () => {
     expect(markdown).toContain('| Repos Contributed | 4 |');
   });
 
+  it('should leave the username out of the heading when none is set', () => {
+    const markdown = formatStatsMarkdown({ ...stats, username: '' });
+
+    expect(markdown).toMatch(/^# OSS Contribution Stats\n/);
+  });
+
   it('should include OSS Autopilot attribution link', () => {
     const markdown = formatStatsMarkdown(stats);
 
