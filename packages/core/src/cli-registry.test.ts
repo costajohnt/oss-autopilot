@@ -3163,6 +3163,14 @@ describe('stats command', () => {
     expect(out).toContain('Use --markdown for a shareable report');
   });
 
+  it('leaves the username out of the text report when none is set', async () => {
+    mockRunStats.mockResolvedValue({ ...stats, username: '' });
+
+    await buildProgram('stats').parseAsync(['node', 'cli', 'stats']);
+
+    expect(consoleLogSpy).toHaveBeenCalledWith('\nOSS Contribution Stats\n');
+  });
+
   it('--badge wins over --markdown and --json', async () => {
     mockRunStats.mockResolvedValue(stats);
 

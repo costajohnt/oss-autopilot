@@ -27,8 +27,9 @@ export async function runStats(): Promise<StatsOutput> {
 }
 
 export function formatStatsMarkdown(stats: StatsOutput): string {
+  const user = stats.username ? ` for @${stats.username}` : '';
   const lines: string[] = [
-    `# OSS Contribution Stats for @${stats.username}`,
+    `# OSS Contribution Stats${user}`,
     '',
     '| Metric | Value |',
     '|--------|-------|',
