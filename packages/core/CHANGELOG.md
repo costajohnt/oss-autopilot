@@ -5,6 +5,22 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [4.1.2](https://github.com/costajohnt/oss-autopilot/compare/core-v4.1.1...core-v4.1.2) (2027-01-02)
+
+
+### Bug Fixes
+
+* bump the production-dependencies group across 1 directory with 2 updates ([#2266](https://github.com/costajohnt/oss-autopilot/issues/2266)) ([27dc768](https://github.com/costajohnt/oss-autopilot/commit/27dc7686afc7d1e21e3a4c899312c98af469c573))
+* **cli:** clarify configured issueListPath in vet-list help and error ([#2278](https://github.com/costajohnt/oss-autopilot/issues/2278)) ([110c0a4](https://github.com/costajohnt/oss-autopilot/commit/110c0a4cc76fe3e59ef7b16109da42002172c677))
+* **cli:** remove issue numbers from the help text ([#2287](https://github.com/costajohnt/oss-autopilot/issues/2287)) ([1c1044f](https://github.com/costajohnt/oss-autopilot/commit/1c1044f32f50aef7545c92234a8046a745dd91bf))
+* **dashboard:** include repo and issue number in dismiss button aria-label ([#2277](https://github.com/costajohnt/oss-autopilot/issues/2277)) ([ed7a055](https://github.com/costajohnt/oss-autopilot/commit/ed7a055a4a8d957fb5ee4d4170696e7f09d4b803))
+* **dashboard:** make the whole merged PR header cell clickable again ([#2281](https://github.com/costajohnt/oss-autopilot/issues/2281)) ([22e4862](https://github.com/costajohnt/oss-autopilot/commit/22e486260a0256b64fc064ff614e842cffbcb31d))
+* **dashboard:** use button inside columnheader for merged PR sort ([#2279](https://github.com/costajohnt/oss-autopilot/issues/2279)) ([4cf0eeb](https://github.com/costajohnt/oss-autopilot/commit/4cf0eebf0ef6645635682cf703fd85b9c48d7c96))
+* **deps:** clear the minimatch advisory and give a slow git test more time ([#2280](https://github.com/costajohnt/oss-autopilot/issues/2280)) ([a62835b](https://github.com/costajohnt/oss-autopilot/commit/a62835becf875a64aa84781c60e98394c4f584c5))
+* leave the @ out of stats when no GitHub username is set ([#2288](https://github.com/costajohnt/oss-autopilot/issues/2288)) ([d2ccede](https://github.com/costajohnt/oss-autopilot/commit/d2ccedebd36487d33444e61d079007460ee1eaa0))
+* **local-repos:** warn when a --paths folder doesn't exist ([#2286](https://github.com/costajohnt/oss-autopilot/issues/2286)) ([4cd8926](https://github.com/costajohnt/oss-autopilot/commit/4cd8926b7fed7e4f74253798dfdeadf200047099))
+* **state:** don't warn about a missing state file on a fresh install ([#2285](https://github.com/costajohnt/oss-autopilot/issues/2285)) ([1b7bc04](https://github.com/costajohnt/oss-autopilot/commit/1b7bc04ab823e072db8f50e19041de15a24ef5b0))
+
 ## [4.1.1](https://github.com/costajohnt/oss-autopilot/compare/core-v4.1.0...core-v4.1.1) (2026-12-25)
 
 
